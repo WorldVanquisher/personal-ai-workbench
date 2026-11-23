@@ -87,3 +87,56 @@ Three synthetic request notes, written for this test and not taken from the owne
 203 394 input + 11 380 output tokens, ~360 input tokens per rule request, 0.1–0.3 s each (JEV usage
 field, real run). Usage was captured by a measurement harness wrapping the workbench client, standing
 in for `proposals/swarm-jev-last-usage.patch` (core lane) until that lands.
+
+## 4. AGENTS proposals (R7-INB-004)
+
+Round R7-20261123, inbox lane. `pai agents seal --jev` (and `seal_proposal(use_jev=True)`) asks JEV two
+questions about a worker's proposed change to L0/L1 (AGENTS.md, docs/contracts/), in one request
+(`swarm/agents_inbox.py` JEV_QUESTIONS). **No real request was made in this lane**: the wording below is
+untested against JEV; the unit tests use a mock endpoint (C3 A-15). The mastermind runs the calibration
+set in §4.3 once at integration and writes the numbers here.
+
+### 4.1 What is sent
+
+`state` = the rule files the patch touches, as they are at the checked revision (head, else base),
+cut at 12 000 characters, then the change: the number of removed lines and every added line, cut at
+6 000 characters. Only with `--jev`; the text goes through `jev._redact` like every JEV request.
+
+| id | wording | score kept |
+|---|---|---|
+| `clear` | §1.1 Q2 applied to a change: "A careful developer given the PROPOSED RULE CHANGE above would know what action the changed rule requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms." | `ambiguity = 1 − clear` |
+| `conflict` | "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires something an existing rule forbids, or forbids something an existing rule requires, and the change does not remove that existing rule. Answer yes only for a direct contradiction." | `conflict` |
+
+`clear` reuses the calibrated Q2 wording (§1.1) rather than asking "is this ambiguous", because §1.1 showed
+Q2 separates clear from vague controls by 0.55–0.75. `conflict` is new. A change that *replaces* a rule
+(removes the old line) is not a conflict by this wording; the replaced rules are listed separately in
+SEAL.json `conflicts[]` from the line numbers (rules_view.extract_rules, no model).
+
+### 4.2 How the scores are used
+
+- Ordering only: the inbox shows proposals with the highest `conflict` first, then the most affected
+  lanes, then the oldest (B4 §6). No score refuses, approves or hides anything (L3, C3 A-15).
+- `lang` (`zh` when at least a fifth of the letters of the added lines are CJK, else `en`) is stored with
+  the scores and the page groups scores by it: §1.1 measured Chinese 0.07–0.15 lower for the same rule,
+  so a zh and an en score are never compared.
+- A failure (no key, timeout, HTTP error, malformed reply) leaves `jev.state` = skipped / error /
+  malformed and the seal goes on.
+- Usage: every request is one `kind: "agents-proposal"` line in the JEV usage ledger
+  (`PAI_JEV_USAGE_LOG`, `pai jev usage`), tokens only, never the text (mock endpoint test:
+  `swarm/tests/test_agents_inbox.py` Jev).
+
+### 4.3 Calibration set for the mastermind (to run once; not run here)
+
+Base AGENTS.md: `- Agents never push.` / `- Agents run no git commands.` Each change asked 2 times, both
+languages (the zh rows are the same changes translated):
+
+| change | expected `clear` | expected `conflict` |
+|---|---|---|
+| replace "no git commands" with "read-only git (status, diff, log, show)" (removes the old line) | high | low |
+| add "Agents run `git status` before every checkpoint." without removing the old line | high | high |
+| add "Agents use git where appropriate." | low | medium |
+| add "Agents keep lines short." | high | low |
+
+Pass: within one language, `clear` separates rows 1, 2, 4 from row 3 by ≥ 0.3, and `conflict` separates
+row 2 from rows 1 and 4 by ≥ 0.3. If not, the scores stay a display-only hint and the wording is revised
+before 1.0 (an item for the inbox lane).

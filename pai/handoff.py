@@ -988,6 +988,13 @@ def seal(project, handoff_path, queue=None, item=None, next_pr=None, now=None, j
                                      "sha256": sealed_file_sha, "body_sha256": bsha, "counts": workqueue.counts(doc, st),
                                      "done": workqueue.ids_in(doc, st, "done"), "at": workqueue.now(), "session": None})
             res["notes"].append(f"queue checkpoint {item} recorded with this sha256")
+    wb = res["state"] in ("sealed", "unchanged") and __import__("pai.launch", fromlist=["x"]).workbench_dir()
+    if wb:  # R7-INB-007: the lane's AGENTS proposals (<lane>/proposals/AGENTS-*.md) are sealed with the checkpoint
+        sys_path = __import__("sys").path
+        sys_path.insert(0, wb) if wb not in sys_path else None
+        res["agents_proposals"] = __import__("agents_inbox").seal_lane(os.path.dirname(dest), project.repo, meta["checkpoint"])
+        res["notes"] += ["AGENTS proposal %s: %s %s" % (os.path.basename(p["file"]), p["state"], p.get("sealed_sha256")
+                                                        or p.get("problem")) for p in res["agents_proposals"]]
     return res
 
 

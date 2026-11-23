@@ -137,6 +137,11 @@ swarm/round_prplan.py
 swarm/round_status.py
 swarm/round_vault.py
 swarm/round_web.py
+# R7 inbox lane (R7-INB): the rules page and the one decision page on `pai worktree web`.
+swarm/rules_web.py
+swarm/mdserver/static/rules.html
+swarm/mdserver/static/rules.js
+swarm/mdserver/static/rules.css
 # R7 day 0: interface stubs (split plan, L2, rules page, proposal inbox); the R7 lanes fill them in.
 swarm/agents_plan.py
 swarm/lane_l2.py
