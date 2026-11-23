@@ -137,3 +137,8 @@ swarm/round_prplan.py
 swarm/round_status.py
 swarm/round_vault.py
 swarm/round_web.py
+# R7 day 0: interface stubs (split plan, L2, rules page, proposal inbox); the R7 lanes fill them in.
+swarm/agents_plan.py
+swarm/lane_l2.py
+swarm/rules_view.py
+swarm/agents_inbox.py
