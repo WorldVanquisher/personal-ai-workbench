@@ -1,0 +1,61 @@
+# R7-20261123 lanes, format pai-lanes/1 (B2 §1). Written by the mastermind on day 0 (C3 appendix A-11).
+# Real fixture for R7-RUL-002/003; `pai round new --lanes` reads it once R7-RUL-010 lands.
+# Workers: read only. A change goes to <handoff_dir>/proposals/LANES.toml.patch.
+# Owner decisions R7-D1..D5 (C3-DECISIONS.md): defaults in force until answered (deadline 2026-11-25):
+# D1 = A, D2 = A, D3 = A, D4 = A, D5 = B.
+format = "pai-lanes/1"
+round = "R7-20261123"
+
+[defaults]
+agent = "claude"
+permission_mode = "acceptEdits"
+decisions_worker = ["implementation", "testing", "design"]
+add_dirs = ["{handoff_dir}", "{work_dir}"]
+overrides = [
+  "Workers run no git writes: read-only git, and git inside test temp repos, only.",
+  "L0/L1 (AGENTS.md, CLAUDE.md, docs/contracts/, the R7-prep day-0 interface docs) are proposal-only: <handoff_dir>/proposals/AGENTS-<topic>.patch + .md.",
+  "No real Claude Code, Codex or JEV calls; the mastermind runs those at integration.",
+  "Unattended: decide by the recommended option, mark it 'by recommendation, pending owner'; nothing irreversible.",
+]
+
+[lanes.rules]
+prefix = "R7-RUL"
+goal = "L2 generation (LANES.toml -> each lane's CLAUDE.local.md / AGENTS.override.md), pai round wiring, rules-page data (effective_rules)"
+items = "R7-RUL-001..R7-RUL-020"
+scope.write = [
+  "swarm/lane_l2.py", "swarm/rules_view.py", "swarm/subcommands.py",
+  "pai/prompts/lane-l2.md", "pai/prompts/contracts/lane-l2.json",
+  "swarm/agentsmd.py", "swarm/round.py", "swarm/round_launch.py", "swarm/round_status.py", "swarm/round_vault.py",
+  "pai/launch.py", "swarm/workbench.py",
+  "docs/LANES.md", "docs/ROUND.md", "docs/AGENTS-LAYERS.md", "docs/AGENTS-LAYERS.zh-CN.md",
+  "docs/research/tools/verify_claude_local.py",
+  "swarm/tests/test_lane_l2.py", "swarm/tests/test_rules_view.py", "swarm/tests/test_round_l2.py", "swarm/tests/test_subcommands.py",
+]
+scope.append_only = ["release/allowlist.txt", "swarm/tests/test_r7_day0.py"]
+checks = [
+  ["day0", "python3 -B -m unittest swarm.tests.test_r7_day0"],
+  ["unit", "python3 -B -m unittest discover -s swarm/tests -p 'test_lane_l2.py'"],
+  ["verify", "python3 -B tools/verify.py"],
+]
+contracts = []
+
+[lanes.inbox]
+prefix = "R7-INB"
+goal = "AGENTS proposal inbox (seal/approve/modify/prplan), the one decision page (/api/round/decisions + page), pai guide --round, FIRST-USE section 10"
+items = "R7-INB-001..R7-INB-020"
+scope.write = [
+  "swarm/agents_inbox.py", "swarm/rules_web.py",
+  "swarm/mdserver/static/rules.html", "swarm/mdserver/static/rules.js", "swarm/mdserver/static/rules.css",
+  "swarm/round_web.py", "swarm/mdserver/static/round.html", "swarm/mdserver/static/round.js", "swarm/mdserver/static/round.css",
+  "swarm/guide.py",
+  "docs/RULES-PAGE.md", "docs/FIRST-USE.md", "docs/FIRST-USE.zh-CN.md", "docs/research/JEV-QUESTIONS.md",
+  "swarm/tests/test_agents_inbox.py", "swarm/tests/test_rules_web.py", "swarm/tests/test_round_decisions.py",
+  "swarm/tests/test_loop_two_lanes.py",
+]
+scope.append_only = ["pai/handoff.py", "swarm/wtweb.py", "swarm/subcommands.py", "release/allowlist.txt", "swarm/tests/test_r7_day0.py"]
+checks = [
+  ["day0", "python3 -B -m unittest swarm.tests.test_r7_day0"],
+  ["unit", "python3 -B -m unittest discover -s swarm/tests -p 'test_agents_inbox.py'"],
+  ["verify", "python3 -B tools/verify.py"],
+]
+contracts = []

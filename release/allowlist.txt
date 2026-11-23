@@ -142,3 +142,7 @@ swarm/agents_plan.py
 swarm/lane_l2.py
 swarm/rules_view.py
 swarm/agents_inbox.py
+# R7 rules lane (RUL): the workbench command registry (R7-RUL-001), the L2 template and its contract (R7-RUL-004).
+swarm/subcommands.py
+pai/prompts/lane-l2.md
+pai/prompts/contracts/lane-l2.json

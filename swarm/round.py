@@ -1,6 +1,6 @@
 """pai round: open a round of parallel lanes, see their state, hand them work, and close it.
 
-    pai round new PROJECT ROUND [--lane L ...] [--prompt FILE] [--write]   preview, or create
+    pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--prompt FILE] [--write]   preview, or create
     pai round status [ROUND.json] [--json]       one line per lane: session, window, state, worktree, checkpoint, queue
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
@@ -398,7 +398,13 @@ def plan_new(a, cfg):
         filled, missing = render(raw, values)
         if not missing:
             prompts = lane_prompts(filled, a.project)
-    lanes = a.lane or list(prompts) or pc.get("lanes") or []
+    import lane_l2  # R7-RUL-003: LANES.toml (pai-lanes/1) -> each lane's `def`
+    try:
+        lanes_path, lanes_how = lane_l2.find_lanes_file(sdir, getattr(a, "lanes", None))
+        ldoc = lane_l2.load_lanes(lanes_path) if lanes_path else None
+    except lane_l2.L2Error as e:
+        raise RoundError(str(e))
+    lanes = a.lane or (list(ldoc["lanes"]) if ldoc else []) or list(prompts) or pc.get("lanes") or []
     if not lanes:
         raise RoundError("no lanes: give --lane NAME (repeatable) or a prompt whose parts start with 线名：<lane>。")
     for ln in lanes:
@@ -422,6 +428,11 @@ def plan_new(a, cfg):
             "tmux_target": "%s:%s%s" % (session, prefix, ln),
             "prompt_file": pfile, "prompt_sha256": sha256_bytes(text.encode("utf-8")) if text is not None else None,
             "work_dir": os.path.join(work, ln), "handoff_dir": os.path.join(sdir, ln)})
+    if ldoc:
+        try:
+            lane_l2.attach_defs(r, ldoc, lanes_how)
+        except lane_l2.L2Error as e:
+            raise RoundError(str(e))
     actions = worktree_actions(r)
     return {"round": r, "prompts": prompts, "missing": missing, "actions": actions}
 
@@ -526,6 +537,11 @@ def render_new(p, write):
         lines.append("  prompt      %s  sha256 %s" % (r["prompt"]["file"], r["prompt"]["sha256"][:16]))
     if p["missing"]:
         lines.append("  REFUSED: placeholders left in the prompt: %s" % ", ".join(p["missing"]))
+    if r.get("lanes_file"):
+        lines.append("  lanes       %s  sha256 %s  (%s)" % (r["lanes_file"]["path"], r["lanes_file"]["sha256"][:16],
+                                                          r["lanes_file"]["how"]))
+    import lane_l2
+    l2 = lane_l2.preview_lines(r)
     by = {x["lane"]: x for x in p["actions"]}
     for ln in r["lanes"]:
         x = by.get(ln["name"], {"action": "?", "why": ""})
@@ -534,6 +550,8 @@ def render_new(p, write):
             "  prompt %s" % ln["prompt_sha256"][:12] if ln["prompt_sha256"] else ""))
         if x["action"] == "CONFLICT":
             lines.append("       CONFLICT: %s" % x["why"])
+        if ln["name"] in l2:
+            lines.append("       %s" % l2[ln["name"]])
     return "\n".join(lines)
 
 
@@ -558,6 +576,8 @@ def parser():
     n.add_argument("--tmux-session", help="tmux session (default {project}-{round})")
     n.add_argument("--window-prefix", help="tmux window name prefix (default none)")
     n.add_argument("--set", action="append", metavar="NAME=VALUE", help="an extra prompt placeholder value")
+    n.add_argument("--lanes", metavar="LANES.toml", help="the lane definitions (pai-lanes/1, docs/LANES.md; default: "
+                   "LANES.toml in the round folder when it is there)")
     n.add_argument("--json", action="store_true")
     n.add_argument("--write", action="store_true", help="create what the preview shows")
     s = sub.add_parser("status", help="one line per lane (reads tmux, /proc and files; no model)")

@@ -58,6 +58,10 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
 }
 ```
 
+With a LANES.toml (R7, [LANES.md](LANES.md)) the round also records `"lanes_file": {"path", "sha256", "how"}` and each
+lane gains `"def"` (its merged definition), `"def_sha256"` and `"l2"` (`null` until its L2 is written, then
+`{"target", "sha256", "l0_sha256", "def_sha256", "generated"}`).
+
 | field | meaning |
 |---|---|
 | `round` | the round id: letters, digits, `.`, `_` and `-` (`R6-20261122`) |
@@ -106,7 +110,7 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
 ```
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
@@ -139,6 +143,11 @@ Without `--write` it only previews, and the exit code is 1 when something is in 
      trusted root. Nothing is written while any lane is in conflict.
 6. **Files**: per-lane work and handoff folders (an existing handoff folder is never touched),
    ROUND.json, and the board.
+7. **Lane definitions** (R7): `--lanes FILE`, else `<vault>/Agent Inbox/<ROUND>/LANES.toml` when it is there
+   (format `pai-lanes/1`, [LANES.md](LANES.md)). Without `--lane`, the lanes are the file's. Every lane must be defined
+   in it, and its `round` must be ROUND; any problem in the file refuses the whole command. The preview prints, under
+   each lane, the L2 file it will get (`CLAUDE.local.md` / `AGENTS.override.md`), whether it imports or copies
+   AGENTS.md, and the warnings (a CLAUDE.md symbolic link, Claude and Codex reading different rules, ...).
 
 ## pai round status
 

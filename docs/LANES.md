@@ -1,0 +1,88 @@
+# LANES.toml: the lanes of a round (`pai-lanes/1`)
+
+A round's lanes are defined once, in `LANES.toml`, by whoever splits the work (the mastermind, on day 0). `pai round new`
+copies each lane's definition into ROUND.json and generates the lane's **L2**: the instructions for this round and this
+lane only, in a git-excluded file of the lane's worktree (see [AGENTS-LAYERS.md](AGENTS-LAYERS.md) for L0–L3).
+
+Where it lives: `<vault>/Agent Inbox/<ROUND>/LANES.toml`. `pai round new` reads it from there when it is present, or from
+`--lanes PATH`. Workers read it, never edit it: a change is a proposal (`<handoff_dir>/proposals/LANES.toml.patch`).
+
+## Example
+
+```toml
+format = "pai-lanes/1"
+round = "R7-20261123"
+
+[defaults]                       # merged into every lane; a lane's own key wins
+agent = "claude"                 # claude | codex
+permission_mode = "acceptEdits"
+decisions_worker = ["implementation", "testing", "design"]
+add_dirs = ["{handoff_dir}", "{work_dir}"]          # passed to `claude --add-dir`
+overrides = ["Unattended: decide by the recommended option, mark it 'by recommendation, pending owner'."]
+
+[lanes.rules]
+prefix = "R7-RUL"
+goal = "L2 generation, pai round wiring, rules-page data"
+items = "R7-RUL-001..R7-RUL-020"
+scope.write = ["swarm/lane_l2.py", "swarm/rules_view.py", "docs/LANES.md"]
+scope.append_only = ["release/allowlist.txt"]       # hot files: add your own lines only
+checks = [["unit", "python3 -B -m unittest discover -s swarm/tests -p 'test_lane_l2.py'"]]
+contracts = []                                       # empty: taken from AGENTS-SPLIT.json (dests[].paths x scope.write)
+```
+
+## Keys
+
+| Key | Where | Required | Meaning |
+| --- | --- | --- | --- |
+| `format` | top | yes | `"pai-lanes/1"` |
+| `round` | top | yes | the round id; must equal `pai round new`'s ROUND |
+| `[defaults]` | top | no | any lane key; merged into each lane (tables such as `scope` one level deep) |
+| `prefix` | lane | yes | item-ID prefix, unique across lanes: capitals and digits in dash-separated parts (`R7-RUL`) |
+| `goal` | lane | yes | one line: what the lane delivers |
+| `items` | lane | yes | `"PREFIX-001..PREFIX-020"` (same prefix, same width) or a list of full IDs |
+| `scope.write` | lane | yes* | repository-relative files or folders the lane may change (*or `scope.append_only`) |
+| `scope.append_only` | lane | no | hot files where the lane only adds its own lines (registrations, allowlist) |
+| `scope.read` | lane | no | reference paths worth reading |
+| `checks` | lane | no | `[["name", "command"], ...]`, run before every checkpoint |
+| `contracts` | lane | no | L1 contract files for this lane; empty = derived from the repository's `AGENTS-SPLIT.json` |
+| `agent` | lane | no | `claude` (default) or `codex` |
+| `permission_mode`, `model`, `effort` | lane | no | for `pai round launch` |
+| `decisions_worker` | lane | no | which of implementation, testing, design the worker decides; the rest is the owner's |
+| `add_dirs` | lane | no | folders outside the worktree the agent may use; `{handoff_dir}`, `{work_dir}`, `{worktree}`, `{state_dir}`, `{vault}` are filled in |
+| `overrides` | lane | no | the owner's temporary rules for this round, shown last in the L2 |
+
+`pai round new` refuses the file, listing every problem at once, when: a scope path is absolute, uses `..` or
+backslashes, points into `.git` or has a `{placeholder}`; `items` are not full IDs of the lane's prefix; two lanes share a
+prefix; a key is unknown (a typo such as `scope.wirte` is an error, not ignored); `agent` is not claude or codex.
+
+## What it becomes
+
+ROUND.json, per lane (format `pai-round/1`, see [ROUND.md](ROUND.md)):
+
+```json
+"def": { ...the lane's merged definition, without "name"... },
+"def_sha256": "sha256 of the canonical JSON of def (sorted keys, no spaces, UTF-8)",
+"l2": {"target": "CLAUDE.local.md", "sha256": "…", "l0_sha256": "…", "def_sha256": "…", "generated": "UTC"}
+```
+
+and at the round level `"lanes_file": {"path", "sha256", "how"}`. `l2` stays `null` until the L2 is written.
+
+The L2 itself (`pai-lane-l2/1`):
+
+| Lane agent | File in the worktree (git-excluded) | First part | Evidence |
+| --- | --- | --- | --- |
+| claude | `CLAUDE.local.md` | `@AGENTS.md` when the repository has no `CLAUDE.md` / `.claude/CLAUDE.md` (a CLAUDE.local.md turns off Claude's AGENTS.md fallback), or when CLAUDE.md cannot be read (a symbolic link checked out as text) | docs + real run (Claude Code 2.1.330) |
+| codex | `AGENTS.override.md` | a verbatim copy of `AGENTS.md` (the override replaces it), then the L2; at most 32 KiB in all, else refused | docs only: **not verified by a real run** |
+
+Then one managed block from the template `pai/prompts/lane-l2.md` (goal, items, scope, contracts, checks, where handoffs
+and proposals go, decisions, owner overrides), between `<!-- pai:managed:begin pai-lane-l2/1 round=… lane=… l0=… def=… -->`
+and `<!-- pai:managed:end -->`. The repository's own rules are never copied rule by rule.
+
+The file name goes into the repository's shared `info/exclude` before the file exists, so `git status` stays empty and
+`git add -A` never stages it; pai checks `git status --porcelain -- FILE` after writing and rolls back if git still sees it.
+The same bytes are kept outside the worktree in `<work_dir>/L2.md`, with the record `<work_dir>/L2.json`, so a worktree that
+was removed (`git worktree remove` deletes excluded files too) gets its L2 back with `pai round l2 LANE --write`.
+
+pai refuses to write when the target file is tracked by git, is a symbolic link, or exists without a pai marker (your
+own CLAUDE.local.md is never replaced); a pai-written file that was edited by hand is replaced, and the edited copy is
+kept as `<work_dir>/L2.replaced-<time>.md`.

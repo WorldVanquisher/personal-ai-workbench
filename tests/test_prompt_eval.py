@@ -102,7 +102,7 @@ class Base(unittest.TestCase):
 class Contracts(Base):
     def test_every_packaged_contract_loads_and_names_a_library_prompt(self):
         names = sorted(f[:-5] for f in os.listdir(prompteval.CONTRACTS) if f.endswith(".json"))
-        self.assertEqual(names, ["decision-sheet", "first-reply", "handoff-v1", "handoff-v2", "intake", "next-pr",
+        self.assertEqual(names, ["decision-sheet", "first-reply", "handoff-v1", "handoff-v2", "intake", "lane-l2", "next-pr",
                                  "request", "research-report", "restart-reply"])
         lib = set(promptlib.library_files(promptlib.PACKAGED)) | {"SESSION_START"}
         for n in names:

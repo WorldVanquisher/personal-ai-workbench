@@ -1,0 +1,29 @@
+{
+ "format": "pai-contract/1",
+ "name": "lane-l2",
+ "version": 1,
+ "desc": "A lane's L2 file (CLAUDE.local.md or AGENTS.override.md) as `pai round new` writes it from lane-l2.md (pai-lane-l2/1).",
+ "source_prompt": "lane-l2",
+ "checks": [
+  {"id": "managed-begin", "type": "regex", "pattern": "^<!-- pai:managed:begin pai-lane-l2/1 round=\\S+ lane=\\S+ l0=\\S+ def=[0-9a-f]{12} ", "desc": "the managed block's begin marker with the round, lane, L0 and def digests"},
+  {"id": "managed-end", "type": "regex", "pattern": "^<!-- pai:managed:end -->$"},
+  {"id": "lane-heading", "type": "section", "pattern": "^## This lane \\(pai\\): "},
+  {"id": "goal", "type": "regex", "pattern": "^- Goal: \\S"},
+  {"id": "items", "type": "regex", "pattern": "^- Items: \\S"},
+  {"id": "scope", "type": "section", "pattern": "^### Scope"},
+  {"id": "scope-write", "type": "regex", "section": "^### Scope", "pattern": "^- (Write|Append your own lines only)"},
+  {"id": "contracts", "type": "section", "pattern": "^### Contracts for this lane"},
+  {"id": "checks", "type": "section", "pattern": "^### Checks"},
+  {"id": "where", "type": "section", "pattern": "^### Where things go"},
+  {"id": "proposal-path", "type": "regex", "section": "^### Where things go", "pattern": "proposals/AGENTS-<topic>\\.patch"},
+  {"id": "decisions", "type": "section", "pattern": "^### Decisions you own"},
+  {"id": "overrides", "type": "section", "pattern": "^### Owner overrides"},
+  {"id": "no-inherited-copy", "type": "absent", "pattern": "^### Repository rules \\(inherited", "desc": "L0 is read (Claude) or embedded whole (Codex), never copied rule by rule (B2 §4)"},
+  {"id": "no-placeholder", "type": "absent", "pattern": "\\{\\{[A-Z_]+\\}\\}"},
+  {"id": "no-session-link", "type": "absent", "pattern": "claude\\.ai/(?:code/)?(?:session|chat)[_/]|chatgpt\\.com/c/"},
+  {"id": "no-ai-attribution", "type": "absent", "pattern": "(?i)co-authored-by:\\s*claude|generated with \\[?claude"}
+ ],
+ "jev": [
+  {"id": "clear", "instructions": "A worker reading only this lane section knows its goal, which files it may write, which checks to run and where its handoffs and rule proposals go.", "maps_to": "scope-write"}
+ ]
+}

@@ -469,9 +469,10 @@ TARGETS = {"agents": "AGENTS.md", "claude-local": "CLAUDE.local.md"}
 LOCAL_FILE = "CLAUDE.local.md"
 
 
-def exclude_local(wt, name=LOCAL_FILE):
+def exclude_local(wt, name=LOCAL_FILE, why="per-worktree Claude instructions, never committed (R6-COR-059)"):
     """Add `/NAME` to the repository's info/exclude (shared by its worktrees) unless git already ignores
-    it; returns True when a line was added. NAME is then never staged by `git add -A` either."""
+    it; returns True when a line was added. NAME is then never staged by `git add -A` either. WHY is the
+    comment line written above it (lane_l2 names its own, R7-RUL-008)."""
     if subprocess.run([gitprep.git_bin(), "-C", wt, "check-ignore", "-q", "--no-index", name],
                       capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
         return False  # already ignored (an earlier run, or the repository's own .gitignore)
@@ -484,7 +485,7 @@ def exclude_local(wt, name=LOCAL_FILE):
             old = f.read()
     with open(path, "a", encoding="utf-8") as f:
         f.write(("" if not old or old.endswith("\n") else "\n") +
-                "# pai: per-worktree Claude instructions, never committed (R6-COR-059)\n/%s\n" % name)
+                "# pai: %s\n/%s\n" % (why, name))
         f.flush()
         os.fsync(f.fileno())
     return True

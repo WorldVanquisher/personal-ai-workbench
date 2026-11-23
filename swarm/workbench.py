@@ -40,6 +40,7 @@ import agents  # noqa: E402
 import gitprep  # noqa: E402
 import notes  # noqa: E402
 import rc  # noqa: E402
+import subcommands  # noqa: E402
 import wbconfig  # noqa: E402
 import wtlock  # noqa: E402
 
@@ -1943,12 +1944,8 @@ def parser():
     jv.add_argument("--yes", action="store_true", help="send the check request without asking")
     sv = p("server", "EXPERIMENTAL Markdown server: start | status | stop | token | uninstall", run=False)
     sv.add_argument("server_cmd", choices=("start", "status", "stop", "token", "uninstall"))
-    wk = sub.add_parser("worktree", add_help=False, help="list | refresh | verify | preview | publish | init: one "
-                        "worktree after a merge, its PR, its AGENTS.md")
-    wk.add_argument("rest", nargs=argparse.REMAINDER)
-    sp = sub.add_parser("plan", add_help=False, help="propose | check | assign | accept: split a goal into worker "
-                        "slices and queue them")
-    sp.add_argument("rest", nargs=argparse.REMAINDER)
+    for name, (_, text) in subcommands.COMMANDS.items():  # their own parsers (swarm/subcommands.py, R7-RUL-001)
+        sub.add_parser(name, add_help=False, help=text).add_argument("rest", nargs=argparse.REMAINDER)
     cf = p("config", "edit | show --effective | check the workbench defaults", run=False)
     cf.add_argument("config_cmd", choices=("edit", "show", "check"))
     cf.add_argument("--global", dest="global_", action="store_true", help="the defaults shared by every project")
@@ -1970,14 +1967,8 @@ COMMANDS = {"init": cmd_init, "doctor": cmd_doctor, "setup": cmd_setup, "run": c
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv and argv[0] in ("round", "decide"):  # R6 round lane: own parsers (swarm/round.py, swarm/decide.py)
-        return __import__(argv[0]).main(argv[1:])
-    if argv and argv[0] in ("worktree", "plan"):  # their own parsers, `--help` included
-        if argv[0] == "worktree":
-            import refresh
-            return refresh.main(argv[1:])
-        import splitplan
-        return splitplan.main(argv[1:])
+    if argv and argv[0] in subcommands.COMMANDS:  # own parsers, `--help` included (swarm/subcommands.py)
+        return subcommands.run(argv[0], argv[1:])
     a = parser().parse_args(argv)
     try:
         return (COMMANDS[a.cmd] or cmd_config)(a)

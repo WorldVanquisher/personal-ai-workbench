@@ -56,6 +56,30 @@ def workbench_dir():
     return None
 
 
+def registered(d=None):
+    """The workbench commands with their own parser, from swarm/subcommands.py (R7-RUL-001): a lane adding one
+    adds a line there, not here. Read by path, without importing the workbench; empty when it is not there."""
+    import importlib.util
+    d = workbench_dir() if d is None else d
+    path = os.path.join(d, "subcommands.py") if d else None
+    if not path or not os.path.isfile(path):
+        return set()
+    spec = importlib.util.spec_from_file_location("_pai_subcommands", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return set(mod.COMMANDS)
+
+
+WORKBENCH |= registered()
+LISTED = {"worktree", "plan", "round", "decide"}  # named in the hand-written `pai --help` lines below
+
+
+def _more():
+    """The `pai --help` line for registered commands that the hand-written list does not name yet."""
+    more = [n for n in sorted(registered()) if n not in LISTED]
+    return "    %s (`pai COMMAND --help`)\n" % ", ".join(more) if more else ""
+
+
 def editor():
     """edit.py of the one-file browser editor (the workbench's mdserver/), or None."""
     d = workbench_dir()
@@ -173,6 +197,7 @@ def _route(argv=None):
                   "    edit (one Markdown file in your browser; also on native Windows),\n"
                   "    worktree (list, refresh, verify, preview, publish, init), plan,\n"
                   "    round, decide (a round of parallel lanes and its decision sheets; `pai round --help`)\n"
+                  "%s"
                   "  (`pai init PROJECT --vault ...`, `pai doctor PROJECT` and `pai doctor --agents` are PAI's own\n"
                   "  context and handoff commands, listed above)\n\n"
                   "exit codes (every command; scripts may rely on them across upgrades):\n"
@@ -180,7 +205,7 @@ def _route(argv=None):
                   "  1  refused or needs a person (a REFUSED / CONFLICT / MISMATCH line says what to do);\n"
                   "     pai status: a lane waits for you, has no task yet, or its agent has exited\n"
                   "     (0 while every agent runs with its task, even busy); pai doctor: an ESSENTIAL gap (0.5.0)\n"
-                  "  2  usage error, or input that cannot be read; nothing was changed")
+                  "  2  usage error, or input that cannot be read; nothing was changed" % _more())
     if args in (["-h"], ["--help"]) and NATIVE_WINDOWS:
         print(WINDOWS_NOTE + "\n")
     return _core()
