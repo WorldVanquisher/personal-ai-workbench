@@ -18,6 +18,11 @@
   <div id="error" class="banner error" role="alert" hidden></div>
   <p class="hint">本轮所有要你决定的事都在这一页：AGENTS 提议、封存的交接、决策单。每个按钮只批你在这一页上看到的那份字节（sha256）；
     内容变了，按钮会被拒绝，刷新后重看。这一页不聊天、不改代码，也不替你批。</p>
+  <section class="panel" aria-labelledby="h-boss">
+    <h2 id="h-boss">老板视角 <span class="muted">做完没有 · 能不能验收 · 要你做哪一步</span></h2>
+    <div class="table-wrap"><table id="boss"><thead><tr><th>Lane</th><th>做完没有</th><th>能不能验收</th><th>要你做什么</th></tr></thead><tbody></tbody></table></div>
+    <p class="hint">细节（item、测试、sha、证据）在下面的待决和规则面板里。批注写在每份封存交接的卡片上，存成 round 目录里的纯 Markdown，不改交接本身。</p>
+  </section>
   <main class="rules-main">
     <section class="panel" aria-labelledby="h-pending">
       <h2 id="h-pending">待决 <span id="counts" class="muted"></span> <button type="button" id="reload" class="ghost">刷新</button></h2>

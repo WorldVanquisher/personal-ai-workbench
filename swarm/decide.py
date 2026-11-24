@@ -1,7 +1,7 @@
 """pai decide: read and answer a decision sheet (Markdown), approving exactly what was read.
 
     pai decide list FILE.md [--open] [--json]
-    pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--note TEXT] [--write]
+    pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--by owner|mastermind --quote WORDS] [--note TEXT] [--write]
     pai decide answer --from-note PAI/decisions/<ROUND>-<ID>.md [--write]   (the owner filled `choice:` in Obsidian)
 
 A decision sheet is any Markdown file whose decisions are checkbox items with a bold ID:
@@ -16,8 +16,9 @@ A decision sheet is any Markdown file whose decisions are checkbox items with a 
 line and its indented lines. `answer` needs that sha: if the block changed since it was listed
 (a mastermind rewrote the options, someone else answered), nothing is written and the new sha
 is shown, so an approval always refers to the text the person saw. Answering ticks the box and
-adds one indented line `- 回答：CHOICE（by pai decide, UTC time）`; nothing else in the file
-changes. Preview unless --write; the write is atomic and refused if the file changed while
+adds one indented line `- 回答：CHOICE（by pai decide, UTC time, by owner[, via web|note]）`; nothing else in the file
+changes. In an agent session (CLAUDECODE set) only `--by mastermind --quote "<owner's words>"` is accepted; the
+record keeps who answered and the words. Preview unless --write; the write is atomic and refused if the file changed while
 answering.
 """
 import argparse
@@ -35,8 +36,38 @@ FIELDS = {"选项": "options", "options": "options", "推荐": "recommendation",
           "取舍": "tradeoffs", "tradeoffs": "tradeoffs", "回答": "answer", "answer": "answer", "问题": "question"}
 
 
+AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX")
+BY = ("owner", "mastermind")
+_via = None  # set by main() around --from-note: round_vault.answer_from_note calls answer() itself
+
+
 class DecideError(Exception):
     pass
+
+
+def in_agent_session(env=None):
+    env = os.environ if env is None else env
+    return any(env.get(k) for k in AGENT_ENV)
+
+
+def check_by(by, quote, env=None):
+    """F14: who answers. In an agent session only `--by mastermind --quote "<owner's words>"` is accepted."""
+    by = by or "owner"
+    if by not in BY:
+        raise DecideError("--by is owner or mastermind, not %r" % by)
+    quote = (quote or "").strip()
+    if "\n" in quote:
+        raise DecideError("--quote must be one line")
+    if by == "mastermind" and not quote:
+        raise DecideError("--by mastermind needs --quote \"<the owner's words>\": a mastermind answers only what the "
+                          "owner said, and the record keeps the words")
+    if by == "owner" and quote:
+        raise DecideError("--quote goes with --by mastermind; the owner answers in their own name")
+    if in_agent_session(env) and by != "mastermind":
+        raise DecideError("REFUSED: this looks like an agent session (%s is set). An agent does not answer as the owner: "
+                          "use --by mastermind --quote \"<the owner's words>\", or have the owner answer on the "
+                          "page or in the Obsidian decision note" % "/".join(k for k in AGENT_ENV if (env or os.environ).get(k)))
+    return by, quote
 
 
 def block_sha(lines):
@@ -88,7 +119,7 @@ def open_items(path):
     return [d for d in parse(read(path)[1]) if not d["answered"]]
 
 
-def answer(path, did, sha, choice, note=None, write=False, at=None):
+def answer(path, did, sha, choice, note=None, write=False, at=None, by="owner", quote=None, via=None):
     """(new text, decision). Raises DecideError (nothing written) on any mismatch."""
     if not choice or "\n" in choice or (note and "\n" in note):
         raise DecideError("--choice (and --note) must be one non-empty line")
@@ -112,7 +143,12 @@ def answer(path, did, sha, choice, note=None, write=False, at=None):
     lines[d["line"] - 1] = re.sub(r"\[ \]", "[x]", first, count=1)
     indent = re.match(r"^\s*", first).group(0) + "  "
     stamp = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    lines.insert(d["end"], "%s- 回答：%s（by pai decide, %s%s）" % (indent, choice, stamp, "；" + note if note else ""))
+    who = ", by %s" % by + (", via %s" % (via or _via) if (via or _via) else "")
+    if by == "mastermind":
+        if not (quote or "").strip() or "\n" in quote:
+            raise DecideError("--by mastermind needs the owner's words as one line (--quote)")
+        who += "；owner said: “%s”" % quote.strip().replace("”", "\"")
+    lines.insert(d["end"], "%s- 回答：%s（by pai decide, %s%s%s）" % (indent, choice, stamp, who, "；" + note if note else ""))
     new = "\n".join(lines)
     if write:
         _, now = read(path)
@@ -154,6 +190,8 @@ def main(argv=None):
     an.add_argument("--from-note", "--decision-note", dest="from_note", metavar="PATH",
                     help="answer from PAI/decisions/<ROUND>-<ID>.md: its choice, checked against the sha it was made from")
     an.add_argument("--note")
+    an.add_argument("--by", choices=BY, help="who answers (default owner; in an agent session it must be mastermind)")
+    an.add_argument("--quote", help="with --by mastermind: the owner's words, kept in the record")
     an.add_argument("--write", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -166,12 +204,20 @@ def main(argv=None):
         if a.from_note:
             if a.file or a.id or a.sha or a.choice:
                 raise DecideError("--from-note takes the choice and sha from the note; give no FILE, ID, --sha or --choice")
+            if a.by or a.quote:
+                raise DecideError("--from-note is the owner's own answer; --by and --quote do not apply")
             import round_vault
-            round_vault.answer_from_note(a.from_note, a.write)
+            global _via
+            _via = "note"
+            try:
+                round_vault.answer_from_note(a.from_note, a.write)
+            finally:
+                _via = None
             return 0
         if not (a.file and a.id and a.sha and a.choice):
             raise DecideError("answer needs FILE ID --sha SHA --choice TEXT, or --from-note PATH")
-        new, d = answer(a.file, a.id, a.sha, a.choice, a.note, a.write)
+        by, quote = check_by(a.by, a.quote)
+        new, d = answer(a.file, a.id, a.sha, a.choice, a.note, a.write, by=by, quote=quote)
         added = new.split("\n")[d["end"]]
         print("%s %s: [x] and\n%s" % ("answered" if a.write else "preview (add --write):", d["id"], added))
         return 0

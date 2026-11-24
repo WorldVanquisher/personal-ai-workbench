@@ -10,6 +10,9 @@
                                    with answer {sheet, sha} the proposal's decision sheet item is answered too
     POST /api/round/handoff        {dir, expect_sha, action, reason?}: pai handoff approve / reject
     POST /api/round/answer         {sheet, id, sha, choice, note?}: pai decide answer --write
+    GET  /api/round/boss           the boss view: one row per lane, done / can I accept / what do I do (R7-INB-027)
+    GET  /api/round/notes          [?dir=lane/cp]: the developer notes on handoffs (docs/REVIEW-NOTES.md)
+    POST /api/round/note           {dir, expect_sha, text, target_ref?}: write one note (a new file; the handoff is not touched)
 
 wtweb.WorktreeWeb.install calls install(app, web) once (one line, a hot file: C2 §2). The routes use
 the server's sign-in, session cookie, CSRF header on every POST and Host/Origin checks unchanged
@@ -119,6 +122,31 @@ class RulesWeb:
     def decisions(self, q, sid):
         return round_decisions(self.round(q, required=True))
 
+    # -- the boss view and developer notes (R7-INB-027) ----------------------------------------
+    def boss(self, q, sid):
+        import review_notes
+        r = self.round(q, required=True)
+        return review_notes.boss(r, round_decisions(r)["pending"])
+
+    def notes(self, q, sid):
+        import review_notes
+        r = self.round(q, required=True)
+        try:
+            return {"format": "pai-round-notes", "version": 1, "round": r["round"],
+                    "notes": review_notes.notes(r["state_dir"], q.get("dir", [""])[0] or None)}
+        except review_notes.NoteError as e:
+            raise server.Refused(e.status, str(e))
+
+    def note(self, d, sid):
+        import review_notes
+        r = self.round({"round": [d.get("round") or ""]}, required=True)
+        try:  # the author is the signed-in owner; the page cannot claim to be the mastermind
+            return review_notes.write_note(r["state_dir"], str(d.get("dir") or ""), str(d.get("expect_sha") or ""),
+                                           str(d.get("text") or ""), author="owner", via="web",
+                                           target_ref=str(d.get("target_ref") or ""))
+        except review_notes.NoteError as e:
+            raise server.Refused(e.status, str(e))
+
     # -- POST routes (R7-INB-012) --------------------------------------------------------------
     def _proposal_path(self, r, d):
         rel = str(d.get("file") or "")
@@ -165,7 +193,7 @@ class RulesWeb:
         path = self._sheet(r, str(d.get("sheet") or ""))
         try:
             new, item = decide.answer(path, str(d.get("id") or ""), str(d.get("sha") or ""), str(d.get("choice") or ""),
-                                      d.get("note") or None, write=True)
+                                      d.get("note") or None, write=True, via="web")
         except decide.DecideError as e:
             if soft:
                 return {"state": "not answered", "why": str(e)}
@@ -239,7 +267,8 @@ def install(app, web):
     server.STATIC.update(STATIC)  # the page's own script and style, served like the editor's
     app.pages = dict(app.pages, **{"/rules": "rules.html"})
     app.get_routes.update({"/api/rules/effective": rw.effective, "/api/rules/inbox": rw.inbox,
-                           "/api/round/decisions": rw.decisions})
+                           "/api/round/decisions": rw.decisions, "/api/round/boss": rw.boss,
+                           "/api/round/notes": rw.notes})
     app.post_routes.update({"/api/rules/decide": rw.decide, "/api/round/handoff": rw.handoff,
-                            "/api/round/answer": rw.answer})
+                            "/api/round/answer": rw.answer, "/api/round/note": rw.note})
     return rw

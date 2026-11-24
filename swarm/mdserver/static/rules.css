@@ -26,3 +26,12 @@
 td.unloaded { color: var(--muted); }
 .warnings li.red { color: var(--del); font-weight: 600; }
 .lang { font-family: var(--ef-mono); font-size: 11px; border: 1px solid var(--border-strong); padding: 0 3px; }
+#boss { border-collapse: collapse; width: 100%; font-size: 13px; }
+#boss th, #boss td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+#boss .st { font-weight: 700; }
+#boss .st.done, #boss .yes { color: #00805f; } #boss .st.waiting { color: #b0007a; } #boss .st.unknown { color: var(--del); }
+.notes { margin: 8px 0 0; border-top: 1px dashed var(--border); padding-top: 6px; }
+.note { font-size: 13px; margin: 4px 0; padding-left: 8px; border-left: 3px solid var(--border-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note .src { color: var(--muted); font-family: var(--ef-mono); font-size: 11px; display: block; }
+.note.old { opacity: .6; }
+.notes textarea { width: 100%; min-height: 4rem; font-size: 13px; }

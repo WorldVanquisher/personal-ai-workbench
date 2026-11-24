@@ -134,7 +134,63 @@
     acts.appendChild(button("拒绝", "", () => act("reject")));
     c.appendChild(reason);
     c.appendChild(acts);
+    c.appendChild(notesBlock(h));
     return c;
+  }
+  // ---- developer notes on a sealed handoff (docs/REVIEW-NOTES.md): a new Markdown file, the handoff is not touched ----
+  let allNotes = [];
+  function notesBlock(h) {
+    const box = el("div", null, "notes");
+    box.appendChild(el("strong", "批注"));
+    const mine = allNotes.filter((n) => n.lane + "/" + n.checkpoint === h.dir);
+    mine.forEach((n) => {
+      const d = el("div", null, "note" + (n.current ? "" : " old"));
+      d.appendChild(el("span", n.author + " · " + n.at + (n.current ? "" : " · 写在旧版本上"), "src"));
+      d.appendChild(document.createTextNode(n.text));
+      box.appendChild(d);
+    });
+    if (!mine.length) box.appendChild(el("p", "还没有批注。", "muted"));
+    const ta = el("textarea"); ta.placeholder = "写一条批注：下一步会读到它（不改交接本身）";
+    const acts = el("div", null, "actions");
+    acts.appendChild(button("保存批注", "ghost", async () => {
+      if (!ta.value.trim()) { ta.focus(); throw new Error("批注不能是空的"); }
+      const r = await post("/api/round/note", { dir: h.dir, expect_sha: h.sha, text: ta.value });
+      status("批注已保存：" + r.id);
+      await loadPending();
+    }));
+    box.appendChild(ta); box.appendChild(acts);
+    return box;
+  }
+  async function loadBoss() {
+    const b = await get("/api/round/boss");
+    const tb = $("boss").querySelector("tbody");
+    tb.textContent = "";
+    b.lanes.forEach((l) => {
+      const tr = el("tr");
+      const c1 = el("td"); c1.appendChild(el("strong", l.lane)); if (l.goal) c1.appendChild(el("div", l.goal, "muted")); tr.appendChild(c1);
+      const c2 = el("td");
+      c2.appendChild(el("span", { done: "做完了", working: "还在做", "waiting for you": "等你", "no handoff yet": "还没交接", unknown: "读不出来" }[l.state] || l.state,
+        "st " + (l.state === "waiting for you" ? "waiting" : l.state)));
+      if (l.items) c2.appendChild(el("div", l.items.done + " / " + l.items.total + " 条（" + l.checkpoint + "）", "muted"));
+      tr.appendChild(c2);
+      const c3 = el("td");
+      c3.appendChild(el("span", { yes: "能", "not yet": "还不能", "already accepted": "已验收", unknown: "不知道" }[l.accept.state] || l.accept.state,
+        "st " + (l.accept.state === "yes" ? "yes" : "")));
+      c3.appendChild(el("div", l.accept.reason, "muted"));
+      tr.appendChild(c3);
+      const c4 = el("td");
+      if (!l.todo.length) c4.appendChild(el("span", "不用你做什么", "muted"));
+      l.todo.slice(0, 1).forEach((t) => {
+        c4.appendChild(el("div", t.text));
+        c4.appendChild(button("去处理" + (l.todo.length > 1 ? "（共 " + l.todo.length + " 件）" : ""), "primary", () => {
+          const card = document.querySelector('[data-key="' + t.kind + ":" + (t.dir || t.id) + '"]');
+          (card || $("h-pending")).scrollIntoView({ behavior: "smooth", block: "start" });
+        }));
+      });
+      if (l.notes) c4.appendChild(el("div", l.notes + " 条批注", "muted"));
+      tr.appendChild(c4);
+      tb.appendChild(tr);
+    });
   }
   function decisionCard(d) {
     const c = el("article", null, "card");
@@ -169,7 +225,8 @@
     const items = d.pending || [];
     const sheetFor = {};
     items.filter((x) => x.kind === "decision" && x.proposal).forEach((x) => { sheetFor[x.proposal] = x; });
-    const fill = (id, list, make) => { const box = $(id); box.textContent = ""; list.forEach((x) => box.appendChild(make(x))); if (!list.length) box.appendChild(el("p", "无", "muted")); };
+    allNotes = ((await get("/api/round/notes")).notes) || [];
+    const fill = (id, list, make) => { const box = $(id); box.textContent = ""; list.forEach((x) => { const c = make(x); c.dataset.key = x.kind + ":" + (x.dir || x.id); box.appendChild(c); }); if (!list.length) box.appendChild(el("p", "无", "muted")); };
     fill("proposals", items.filter((x) => x.kind === "proposal"), (p) => proposalCard(p, sheetFor[p.id]));
     fill("handoffs", items.filter((x) => x.kind === "handoff"), handoffCard);
     fill("decisions", items.filter((x) => x.kind === "decision" && !x.proposal), decisionCard);
@@ -178,6 +235,7 @@
     $("unsealed-box").hidden = !un.length;
     $("unsealed").textContent = "";
     un.forEach((u) => $("unsealed").appendChild(el("li", (u.id || "?") + " · " + u.file + " · " + u.why)));
+    await loadBoss();
   }
 
   // ---- the rules panel -------------------------------------------------------------------------
