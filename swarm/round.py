@@ -520,7 +520,8 @@ def status_watch(a, out, sleep=None, count=None):
 def core_plan(r, key=None, skip=False):
     """What `pai handoff seal` needs and `pai round` never made: the project in PAI's core configuration (PAI_CONFIG, else
     pai.local.toml / the user config). -> {"path", "project", "state": ok | add | create | skipped | problem, "text", "problem",
-    "command"}; "text" is the [projects.KEY] table that would be written. Reads only."""
+    "command", "args"}; "text" is the file as it would be written. Reads only. The table and its checks are the one-step
+    `pai init`'s (pai/initcfg.py core_project, R7-INIT-013), so both commands write the same thing."""
     key = key or r["project"]
     out = {"project": key, "path": None, "state": "skipped", "text": None, "problem": None, "command": None}
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -528,30 +529,16 @@ def core_plan(r, key=None, skip=False):
         sys.path.insert(0, root)
     from pai import config as core, initcfg
     out["path"] = core.config_path()
-    args = {"name": key, "repo": r["repo"], "vault": r["vault"], "memory": "%s/%s" % (INBOX, r["round"]), "inbox": INBOX,
-            "instructions": [n for n in ("AGENTS.md", "README.md") if os.path.isfile(os.path.join(r["repo"], n))][:1],
-            "repo_docs": [], "instruction_always": [], "markdown_roots": [], "project_notes": [],
-            "proposal_files": ["knowledge-proposals.md"], "budget": 16000}
+    out["args"] = {"repo": r["repo"], "vault": r["vault"], "memory": "%s/%s" % (INBOX, r["round"]), "inbox": INBOX,
+                   "note": "`pai round new` for round %s (R7-RUL-033)" % r["round"]}
     out["command"] = "pai init %s --repo %s --vault %s --memory %s --inbox %s --config %s --write" % (
-        key, r["repo"], r["vault"], args["memory"], INBOX, out["path"])
+        key, r["repo"], r["vault"], out["args"]["memory"], INBOX, out["path"])
     if skip:
         return out
-    exists = os.path.isfile(out["path"])
-    if exists:
-        try:
-            _, data = core.read(out["path"])
-        except core.ConfigError as e:
-            out.update(state="problem", problem=str(e))
-            return out
-        if key in (data.get("projects") or {}):
-            out["state"] = "ok"
-            return out
-    try:
-        out["text"], _ = initcfg.prepare(key, args)
-    except core.ConfigError as e:
-        out.update(state="problem", problem="cannot build [projects.%s] from this round: %s" % (key, e))
-        return out
-    out["state"] = "add" if exists else "create"
+    res = initcfg.core_project(out["path"], key, **out["args"])
+    out.update(state=res["state"], text=res["text"])
+    if res["state"] == "problem":
+        out["problem"] = "cannot build [projects.%s] from this round: %s" % (key, res["problem"])
     return out
 
 
@@ -563,12 +550,9 @@ def core_apply(core, log):
     if core["state"] not in ("add", "create"):
         return
     from pai import initcfg
-    if core["state"] == "create":
-        initcfg.write(core["path"], core["text"])
-    else:
-        table = "[projects." + core["text"].split("[projects.", 1)[1]
-        with open(core["path"], "a", encoding="utf-8", newline="\n") as f:
-            f.write("\n# added by `pai round new` for round %s (R7-RUL-033)\n%s" % (core.get("round", ""), table))
+    res = initcfg.core_project(core["path"], core["project"], write=True, **core["args"])
+    if res["state"] == "problem":
+        raise RoundError("%s\n  Fix it, or create the project by hand:  %s" % (res["problem"], core["command"]))
     log("  core config %s: [projects.%s] %s" % (core["path"], core["project"], "created" if core["state"] == "create" else "added"))
 
 
