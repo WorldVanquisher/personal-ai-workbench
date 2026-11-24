@@ -195,6 +195,8 @@ them with line numbers. Edit with `pai config edit`; change single values with `
 | `run.tasks` | path | not set | task notes folder |
 | `run.worktree_root` | path | beside the checkout | lane worktrees of `pai run` |
 | `run.tmux_socket` | text | `pai-NAME` | tmux socket |
+| `run.add_dirs` | list of paths | none | folders every Claude lane may read and write, besides its worktree and the task notes folder (also `--add-dir`, `PAI_RUN_ADD_DIRS`) |
+| `run.guard` | true/false | true | run Remote Control Claude lanes under the guard (`pai run --no-guard` turns it off once) |
 | `run.wait` | number | 10.0 | seconds to wait for lanes to start |
 | `run.dispatch` | true/false | true | send each lane its task when ready |
 | `review.checks` | table `NAME = [command]` | none | approved checks; only these ever run |

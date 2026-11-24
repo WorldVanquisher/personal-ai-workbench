@@ -175,6 +175,8 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `run.tasks` | 路径 | 未设置 | 任务笔记目录 |
 | `run.worktree_root` | 路径 | checkout 旁边 | `pai run` 的 lane worktree 放在哪里 |
 | `run.tmux_socket` | 文字 | `pai-NAME` | tmux socket |
+| `run.add_dirs` | 路径列表 | 无 | 每条 Claude lane 除了自己的 worktree 和任务笔记目录以外还能读写的目录（也可以用 `--add-dir`、`PAI_RUN_ADD_DIRS`） |
+| `run.guard` | true/false | true | Remote Control 的 Claude lane 在守卫下运行（`pai run --no-guard` 只关这一次） |
 | `run.wait` | 数字 | 10.0 | 等 lane 启动的秒数 |
 | `run.dispatch` | true/false | true | lane 准备好后把任务发给它 |
 | `review.checks` | 表 `NAME = [command]` | 无 | 批准过的检查；只有这些会被运行 |
