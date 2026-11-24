@@ -46,7 +46,8 @@ class Inject(unittest.TestCase):
         return "\n".join(self.lines)
 
     def events(self):
-        return rnd.load_round(self.r["_path"])["lanes"][0].get("events") or []
+        evs = rnd.load_round(self.r["_path"])["lanes"][0].get("events") or []
+        return [e for e in evs if e.get("kind") != "launch"]  # R7-RUL-028: launch records its model/effort too
 
     def test_idle_lane_gets_it_once_and_the_event_is_recorded(self):
         self.start()

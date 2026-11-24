@@ -35,9 +35,12 @@ Stale data (refused): a lane whose queue (<work_dir>/queue.log) records a checkp
   resolved content at "path", checked against "sha256" when given). "patch" (optional) limits the
   entry to one patch name. A settled file is `ok (resolved: HOW)` and listed in INTEGRATION.md.
 --test
-  On the merged copy: `tools/verify.py` (which runs tests/ and swarm/tests strictly, and the rest
-  this machine can run), with a test-only git identity (example.invalid). The summary and exit
-  code are kept; the full logs stay in .../verify/.
+  On the merged copy, the project's approved test check: the `test` entry of the project's
+  [review.checks] (what `pai init --check test=COMMAND` sets), with a test-only git identity
+  (example.invalid). Without one, a tree with tools/verify.py (PAI's own repository) still runs
+  `tools/verify.py` (tests/ and swarm/tests strictly, and the rest this machine can run); otherwise it
+  stops and prints the command that sets one. The summary and exit code are kept; verify's full logs
+  stay in .../verify/ (another check's output is in test.out).
 --write
   INTEGRATION.md (a managed note, kind integration/1) and INTEGRATION.json in the round's state
   folder: patch sha256s, order, conflicts, hot files, test results, open dependencies, and a merge
@@ -54,6 +57,7 @@ import time
 
 import gitprep
 import round as rnd
+import wbconfig
 import round_status as rs
 
 LINE_SETS = ("release/allowlist.txt",)  # files that are a set of lines: a conflict is merged as a union
@@ -417,6 +421,48 @@ def _specials(folder, names):
     return out
 
 
+def test_command(r, tree):
+    """(label, argv) of the check `--test` runs on the merged copy (R7-RUL-025, F27).
+    The `test` entry of the project's approved [review.checks] (pai init --check test=COMMAND) wins;
+    without one, a tree that has tools/verify.py (PAI's own repository) runs that; else a RoundError that
+    names the command to set."""
+    path = wbconfig.project_path(r["project"])
+    try:
+        argv = (wbconfig.get(wbconfig.load(path), "review", "checks") or {}).get("test")
+    except Exception:  # an unreadable config is the same as no approved check here; the message names the file
+        argv = None
+    if isinstance(argv, str):
+        import shlex
+        argv = shlex.split(argv)
+    if not argv and os.path.isfile(os.path.join(tree, "tools", "verify.py")):
+        return "tools/verify.py", ["python3", "-B", "tools/verify.py"]
+    if not argv or not isinstance(argv, list):
+        raise rnd.RoundError(
+            "--test: project %s has no approved test check (review.checks.test in %s), and the merged copy has no "
+            "tools/verify.py (PAI's own repository).\n  Set it, then run again:  pai init --check 'test=COMMAND'   (for example "
+            "test=make test)\n  Or run the tests yourself in the merged copy and leave --test out." % (r["project"], path))
+    return " ".join(str(x) for x in argv), [str(x) for x in argv]
+
+
+def run_check(tree, out_dir, label, argv, timeout=3600):
+    """A project's own approved test command on the merged copy: exit code, seconds, output tail."""
+    env = dict(_git_env(tree), **IDENT)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    t0 = time.time()
+    try:
+        p = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=timeout)
+        code, text = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        code, text = None, "timed out after %ds" % timeout
+    except OSError as e:
+        code, text = 127, "cannot run %s: %s" % (label, e)
+    with open(os.path.join(out_dir, "test.out"), "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"command": label, "exit": code, "seconds": round(time.time() - t0),
+            "steps": {label: {"status": "PASS" if code == 0 else "FAIL", "seconds": round(time.time() - t0), "summary": None}},
+            "summary": text.splitlines()[-25:]}
+
+
 def run_tests(tree, out_dir, timeout=3600):
     env = dict(_git_env(tree), **IDENT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -455,7 +501,7 @@ def run_tests(tree, out_dir, timeout=3600):
     except (OSError, ValueError):
         pass
     tail = [l for l in text.splitlines() if re.search(r"\b(PASS|FAIL|SKIPPED|passed|failed|skipped)\b", l)][-25:]
-    return {"exit": code, "seconds": round(time.time() - t0), "steps": steps, "summary": tail}
+    return {"command": "tools/verify.py", "exit": code, "seconds": round(time.time() - t0), "steps": steps, "summary": tail}
 
 
 def last_checkpoint_event(ln):
@@ -577,9 +623,10 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
         log("  STALE     %s" % why)
     leftover = [p for p in glob.glob(os.path.join(glob.escape(tree), "**", "__pycache__"), recursive=True)]
     if test:
-        log("  running tools/verify.py on the merged copy (this takes a while)")
-        report["test"] = run_tests(tree, out_dir)
-        log("  verify exit %s in %ss%s" % (report["test"]["exit"], report["test"]["seconds"], "  (WARNING: %d conflict(s) were "
+        check = test_command(r, tree)  # after the patches: tools/verify.py may come from one of them
+        log("  running %s on the merged copy (this takes a while)" % check[0])
+        report["test"] = run_tests(tree, out_dir) if check[0] == "tools/verify.py" else run_check(tree, out_dir, *check)
+        log("  %s exit %s in %ss%s" % (check[0], report["test"]["exit"], report["test"]["seconds"], "  (WARNING: %d conflict(s) were "
             "applied partially; failures may come from that)" % len(report["conflicts"]) if report["conflicts"] else ""))
     report["pycache_before_tests"] = len(leftover)
     with open(os.path.join(out_dir, "INTEGRATION.json"), "w", encoding="utf-8") as f:
@@ -623,13 +670,13 @@ def render(r, rep):
     t = rep.get("test")
     L += ["", "## 测试（合并后的副本）", ""]
     if t:
-        L += ["`tools/verify.py` 退出码 **%s**，%s 秒。" % (t["exit"], t["seconds"])]
+        L += ["`%s` 退出码 **%s**，%s 秒。" % (t.get("command") or "tools/verify.py", t["exit"], t["seconds"])]
         if rep["conflicts"]:
             L += ["", "> [!warning] 副本里还有 %d 个冲突：有冲突的补丁只打上了一部分（--reject），测试失败可能只是部分打上造成的，"
                   "不代表合并后的真实结果。先解决冲突，或者换一个不含冲突补丁的 --order 再测。" % len(rep["conflicts"])]
         L += ["", "| 步骤 | 结果 | 说明 |", "|---|---|---|"]
         L += ["| %s | %s | %s |" % (c(k), c(v.get("status")), c(v.get("summary") or v.get("reason") or "")) for k, v in t["steps"].items()] \
-            or ["| （verify-report.json 读不到） | | |"]
+            or ["| （没有步骤报告） | | |"]
         if t["summary"]:
             L += ["", "```"] + t["summary"][-12:] + ["```"]
     else:

@@ -1,0 +1,42 @@
+import math
+import statistics
+import unittest
+
+from dispersion import stdev, variance
+
+DATA = [2, 4, 4, 4, 5, 5, 7, 9]
+
+
+class VarianceTest(unittest.TestCase):
+    def test_known_value(self):
+        self.assertAlmostEqual(variance(DATA), 32 / 7)
+
+    def test_matches_statistics_variance(self):
+        for xs in (DATA, [1, 2], [1.5, 2.5, 10.0], [-3, 0, 3, 6]):
+            self.assertAlmostEqual(variance(xs), statistics.variance(xs))
+
+    def test_empty_raises(self):
+        with self.assertRaises(ValueError):
+            variance([])
+
+    def test_single_element_raises(self):
+        with self.assertRaises(ValueError):
+            variance([5])
+
+
+class StdevTest(unittest.TestCase):
+    def test_known_value(self):
+        self.assertAlmostEqual(stdev(DATA), math.sqrt(32 / 7))
+
+    def test_matches_statistics_stdev(self):
+        self.assertAlmostEqual(stdev(DATA), statistics.stdev(DATA))
+
+    def test_empty_and_single_raise(self):
+        with self.assertRaises(ValueError):
+            stdev([])
+        with self.assertRaises(ValueError):
+            stdev([5])
+
+
+if __name__ == "__main__":
+    unittest.main()

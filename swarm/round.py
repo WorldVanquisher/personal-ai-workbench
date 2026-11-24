@@ -6,6 +6,7 @@
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
+    pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
     pai round brief                              a 1-2k token handover package for a fresh mastermind
     pai round log "DECISION" --why "REASON"      one line in COORDINATOR-LOG.md
     pai round close [--only-re RE] [--write]     acceptance checklist, then reclaim clean, idle worktrees
@@ -98,8 +99,26 @@ def write_atomic(path, data, mode=0o644):
 
 
 # -- configuration ---------------------------------------------------------------------------
+def round_home():
+    """PAI_ROUND_HOME (R7-RUL-032, F13): one folder that holds a whole round's private area: round.toml, workers/{round}
+    (the worktrees) and cache/{project}-{round} (the work folders). Unset: the old per-user defaults."""
+    h = os.environ.get("PAI_ROUND_HOME")
+    return expand(h) if h else None
+
+
+def default_roots():
+    """(trusted_root template, work_root template) when neither --trusted-root / --work-root nor the project's
+    round.toml gives one."""
+    h = round_home()
+    if h:
+        return os.path.join(h, "workers", "{round}"), os.path.join(h, "cache", "{project}-{round}")
+    return "~/workspace/{project}-workers/{round}", "~/.cache/{project}-{round}"
+
+
 def config_path(explicit=None):
-    return expand(explicit or os.environ.get("PAI_ROUND_CONFIG") or os.path.join("~", ".config", "pai", "round.toml"))
+    h = round_home()
+    return expand(explicit or os.environ.get("PAI_ROUND_CONFIG")
+                  or (os.path.join(h, "round.toml") if h else os.path.join("~", ".config", "pai", "round.toml")))
 
 
 def load_config(explicit=None):
@@ -108,7 +127,8 @@ def load_config(explicit=None):
     path = config_path(explicit)
     if not os.path.isfile(path):
         if explicit or os.environ.get("PAI_ROUND_CONFIG"):
-            raise RoundError("round configuration %s does not exist" % path)
+            raise RoundError("round configuration %s does not exist.\n  pai init writes a commented sample round.toml: run `pai init` "
+                             "(in your project), or create the file, or point PAI_ROUND_CONFIG / --config at an existing one" % path)
         return {}, None
     if tomllib is None:
         raise RoundError("reading %s needs Python 3.11 or later (tomllib)" % path)
@@ -147,37 +167,45 @@ def _walk_git_dirs(root, depth):
                 stack.append((e.path, level + 1))
 
 
-def find_clones(github, roots, depth=5):
+def find_clones(github, roots, depth=5, origin_url=None):
     """Every main clone under `roots` whose `origin` points at GitHub repository `github`
-    (OWNER/NAME, case-insensitive), sorted."""
-    want = github.lower().removesuffix(".git")
+    (OWNER/NAME, case-insensitive), or, with `origin_url` (R7-RUL-031, F4), whose origin is exactly that URL
+    (a local or non-GitHub remote; gitprep.identity_problem's expect_url rule). Sorted."""
+    want = (github or "").lower().removesuffix(".git")
     found = set()
     for r in roots:
         for d in _walk_git_dirs(r, depth):
             url = gitprep.out(d, "config", "--get", "remote.origin.url")
-            if url and gitprep.github_slug(url) == want:
+            if not url:
+                continue
+            if origin_url:
+                if gitprep.identity_problem(url, None, origin_url) is None:
+                    found.add(gitprep.canon(d))
+            elif gitprep.github_slug(url) == want:
                 found.add(gitprep.canon(d))
     return sorted(found)
 
 
-def pick_clone(github, roots, explicit=None, depth=5):
-    """(path, how). An explicit --repo must be a main clone whose origin is `github`."""
+def pick_clone(github, roots, explicit=None, depth=5, origin_url=None):
+    """(path, how). An explicit --repo must be a main clone whose origin is `github` (or exactly `origin_url`)."""
+    what = origin_url or "github.com/%s" % github
     if explicit:
         path = gitprep.canon(explicit)
         if not os.path.isdir(os.path.join(path, ".git")):
             raise RoundError("--repo %s is not a main clone (no .git directory; a linked worktree is not accepted)" % path)
         url = gitprep.out(path, "config", "--get", "remote.origin.url")
-        if gitprep.github_slug(url or "") != github.lower():
-            raise RoundError("--repo %s: its origin is %s, not github.com/%s" % (
-                path, gitprep.redact_url(url) if url else "(none)", github))
+        bad = (gitprep.identity_problem(url or "", None, origin_url) if origin_url
+               else None if gitprep.github_slug(url or "") == github.lower() else "x")
+        if bad:
+            raise RoundError("--repo %s: its origin is %s, not %s" % (path, gitprep.redact_url(url) if url else "(none)",
+                                                                       gitprep.redact_url(what)))
         return path, "--repo"
-    clones = find_clones(github, roots, depth)
+    clones = find_clones(github, roots, depth, origin_url)
     if not clones:
-        raise RoundError("no main clone of github.com/%s under %s; clone it, or give --repo PATH" % (
-            github, ", ".join(roots)))
+        raise RoundError("no main clone of %s under %s; clone it, or give --repo PATH" % (gitprep.redact_url(what), ", ".join(roots)))
     if len(clones) > 1:
-        raise RoundError("%d main clones of github.com/%s found; choose one with --repo:\n  %s" % (
-            len(clones), github, "\n  ".join(clones)))
+        raise RoundError("%d main clones of %s found; choose one with --repo:\n  %s" % (
+            len(clones), gitprep.redact_url(what), "\n  ".join(clones)))
     return clones[0], "found under %s" % ", ".join(roots)
 
 
@@ -355,15 +383,21 @@ def plan_new(a, cfg):
     pc = project_config(cfg, a.project)
     if not ROUND_RE.match(a.round):
         raise RoundError("round id %r: letters, digits, . _ - only" % a.round)
+    origin_url = getattr(a, "origin_url", None) or pc.get("origin_url")  # R7-RUL-031 (F4): exact origin, any host
     github = a.github or pc.get("github")
-    if not github or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github):
+    if origin_url and not isinstance(origin_url, str):
+        raise RoundError("origin_url must be a string (an exact remote URL)")
+    if github and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github):
+        raise RoundError("--github %r: OWNER/NAME" % github)
+    if not origin_url and not github:
         # names the file to edit (R6-FIN-005, docs N7)
         raise RoundError("which GitHub repository? give --github OWNER/NAME, or add github = \"OWNER/NAME\" under "
-                         "[project.%s] in %s" % (
+                         "[project.%s] in %s; a local or non-GitHub remote: origin_url = \"URL\" there, or --origin-url URL" % (
                              a.project, getattr(a, "config", None) or os.environ.get("PAI_ROUND_CONFIG")
-                             or "~/.config/pai/round.toml"))
+                             or (os.path.join(os.environ["PAI_ROUND_HOME"], "round.toml") if os.environ.get("PAI_ROUND_HOME")
+                                 else "~/.config/pai/round.toml")))
     roots = a.search or cfg.get("search") or ["~", "/srv"]
-    repo, repo_how = pick_clone(github, roots, a.repo, depth=int(cfg.get("search_depth") or 5))
+    repo, repo_how = pick_clone(github, roots, a.repo, depth=int(cfg.get("search_depth") or 5), origin_url=origin_url)
     branch = a.base_branch or pc.get("base_branch") or "main"
     base, base_how = read_base(repo, branch, a.base)
     prompt = a.prompt or pc.get("prompt")
@@ -372,11 +406,11 @@ def plan_new(a, cfg):
     vault, vault_src = resolve_vault(a.vault, cfg, prompt_abs)
     if prompt and not prompt_abs:
         prompt_abs = os.path.join(vault, prompt)
-    trusted = expand(fmt(a.trusted_root or pc.get("trusted_root") or "~/workspace/{project}-workers/{round}",
-                         project=a.project, round=a.round))
+    def_trusted, def_work = default_roots()
+    trusted = expand(fmt(a.trusted_root or pc.get("trusted_root") or def_trusted, project=a.project, round=a.round))
     if "{round}" not in (a.trusted_root or pc.get("trusted_root") or "{round}"):
         trusted = os.path.join(trusted, a.round)
-    work = expand(fmt(a.work_root or pc.get("work_root") or "~/.cache/{project}-{round}", project=a.project, round=a.round))
+    work = expand(fmt(a.work_root or pc.get("work_root") or def_work, project=a.project, round=a.round))
     sdir = state_dir(vault, a.round)
     session = a.tmux_session or pc.get("tmux_session") or "%s-%s" % (a.project, a.round)
     prefix = a.window_prefix if a.window_prefix is not None else pc.get("window_prefix", "")
@@ -396,9 +430,16 @@ def plan_new(a, cfg):
             if not re.fullmatch(r"[A-Z_]+", k):
                 raise RoundError("--set %r: NAME=VALUE with NAME in upper case" % kv)
             values[k] = v
-        filled, missing = render(raw, values)
-        if not missing:
-            prompts = lane_prompts(filled, a.project)
+        # R7-RUL-027 (F9): the per-lane placeholders worker-base uses are filled lane by lane, after the split
+        repo_url = origin_url or "https://github.com/%s" % github
+        miss = set()
+        for ln, text in lane_prompts(raw, a.project).items():
+            lane_values = {"LANE": ln, "WORKTREE": os.path.join(trusted, ln), "BRANCH": "worker/%s/%s" % (a.round, ln),
+                           "WORK_DIR": os.path.join(work, ln), "REPO_URL": repo_url}
+            filled, m = render(text, dict(lane_values, **values))
+            prompts[ln] = filled
+            miss.update(m)
+        missing = sorted(miss)  # with any left, apply_new refuses and render_new names them
     import lane_l2  # R7-RUL-003: LANES.toml (pai-lanes/1) -> each lane's `def`
     try:
         lanes_path, lanes_how = lane_l2.find_lanes_file(sdir, getattr(a, "lanes", None))
@@ -415,8 +456,8 @@ def plan_new(a, cfg):
         unknown = [ln for ln in a.lane if ln not in prompts]
         if unknown:
             raise RoundError("the prompt has no part for lane(s) %s (it has: %s)" % (", ".join(unknown), ", ".join(prompts)))
-    r = {"format": FORMAT, "version": VERSION, "round": a.round, "project": a.project, "github": github.lower(),
-         "repo": repo, "repo_found": repo_how, "base_branch": branch, "base_sha": base, "base_source": base_how,
+    r = {"format": FORMAT, "version": VERSION, "round": a.round, "project": a.project, "github": (github or "").lower(),
+         **({"origin_url": origin_url} if origin_url else {}), "repo": repo, "repo_found": repo_how, "base_branch": branch, "base_sha": base, "base_source": base_how,
          "vault": vault, "vault_source": vault_src, "trusted_root": trusted, "work_root": work, "state_dir": sdir,
          "tmux_session": session, "prompt": {"file": prompt_abs, "sha256": prompt_sha} if prompt_abs else None,
          "created": now(), "status": "open", "lanes": []}
@@ -630,6 +671,8 @@ def parser():
     n.add_argument("--lane", action="append", help="lane name (repeatable; default: the prompt's parts)")
     n.add_argument("--prompt", help="the round prompt note (absolute, or relative to the vault)")
     n.add_argument("--github", help="OWNER/NAME of the GitHub repository")
+    n.add_argument("--origin-url", help="the main clone's exact origin URL (a local or non-GitHub remote; or origin_url under "
+                   "[project.NAME] in round.toml). Without --github the repository is identified by this URL alone")
     n.add_argument("--repo", help="the main clone (default: found by its GitHub remote under --search)")
     n.add_argument("--search", action="append", help="where to look for the main clone (repeatable; default ~ and /srv)")
     n.add_argument("--base", help="the owner-confirmed base SHA (default: git ls-remote origin BASE_BRANCH)")
@@ -688,6 +731,12 @@ def parser():
     ij.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready")
     ij.add_argument("--allow-unbracketed", action="store_true", help="paste even when this tmux cannot tell whether the program asked for bracketed paste and it is not "
                     "claude, node or codex (each line may then be entered on its own)")
+    sp = sub.add_parser("stop", help="end a sealed, idle lane's session: /exit, wait, close the window (preview unless --write)")
+    sp.add_argument("lane")
+    sp.add_argument("--round-file")
+    sp.add_argument("--write", action="store_true", help="do it (the default only previews)")
+    sp.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready for /exit")
+    sp.add_argument("--exit-wait", type=float, default=30.0, help="seconds to wait for Claude to exit after /exit")
     b = sub.add_parser("brief", help="a 1-2k token package for a fresh mastermind")
     b.add_argument("round_file", nargs="?")
     b.add_argument("--out", help="also write it to this file")
@@ -776,6 +825,10 @@ def main(argv=None):
             print(json.dumps(round_status.as_json(r, rows), indent=1, ensure_ascii=False) if a.json
                   else round_status.render(r, rows))
             return 0
+        if a.cmd == "stop":
+            import round_stop
+            r = load_round(find_round(a.round_file))
+            return round_stop.main(a, r, cfg, out)
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
             r = load_round(find_round(a.round_file))

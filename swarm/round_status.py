@@ -287,7 +287,7 @@ def latest_checkpoint(handoff_dir):
     has = lambda n: os.path.isfile(os.path.join(e.path, n))  # noqa: E731
     restart = os.path.join(e.path, "RESTART.md") if has("RESTART.md") else None
     return {"name": e.name, "path": e.path, "handoff": has("HANDOFF.md"), "next_pr": has("NEXT-PR.md"),
-            "restart": restart, "sums": has("SHA256SUMS")}
+            "restart": restart, "sums": has("SEAL.json") or has("SHA256SUMS")}
 
 
 def queue_totals(work_dir):

@@ -1,0 +1,34 @@
+{
+ "base_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
+ "body_sha256": "0ca01ccc7997ef7a132bcaf8004154d92712278b5d02ccb774c979298578a9a9",
+ "checkpoint": "cp-A",
+ "checks": [
+  "pai-handoff/2 form",
+  "privacy filter and AI attribution",
+  "NEXT-PR.md sections and item ids",
+  "items and totals against the queue log"
+ ],
+ "evidence": {
+  "evidence/full-test.out": "e370c111a98df15085a51db84a4800db4905f4468cc42b60a06c44b78e22f3e1",
+  "evidence/spread.py.txt": "1aae53d028bd43c7333e5ca941cab9757c5b321ce0edd8cd49b3bcebab81662e",
+  "evidence/sr001.out": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+  "evidence/sr002.out": "67814c44a568edff87b03d152abd396453a5482a310fd70974325c8ca7abd234",
+  "evidence/test_spread.py.txt": "a54feb5b2642d43ade58878a1572925675f8ac0df8566cd4226b953e02612de4"
+ },
+ "format": "pai-seal/1",
+ "generator": "pai 0.5.0",
+ "handoff_sha256": "17797233e943a438e45322ccaf41e1fbc620e8cd1c43b14711dcdec1e3a14d10",
+ "head_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
+ "items": 4,
+ "lane": "spread",
+ "next_pr_sha256": "928e485df91a589a3a44f08555ada4ee9ed288347ea4df3ea1686f21390f4d3f",
+ "notes": [],
+ "project": "practice",
+ "queue": "<DOGFOOD_HOME>/cache/practice-DF1-20261123/spread/queue",
+ "queue_item": "DF1-SPR-004",
+ "round": "DF1-20261123",
+ "sealed_at": "2026-11-24T00:32:57Z",
+ "source": "<DOGFOOD_HOME>/cache/practice-DF1-20261123/spread/draft-cp-A/HANDOFF.md",
+ "source_sha256": "0009a0a64fcb80f7ba790e0b70df22335ec4c19bd76cdba57ebb3915fdc3aa94",
+ "task": null
+}

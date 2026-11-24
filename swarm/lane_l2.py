@@ -221,6 +221,9 @@ def load_lanes(path):
         if not isinstance(v, dict):
             problems.append("lanes.%s must be a table" % n)
             continue
+        if n == "defaults":  # `@L2:defaults` in a split plan means the [defaults] table (agents NOTES-FOR-rules)
+            problems.append("lanes.defaults: 'defaults' is the name split plans use for the [defaults] table; call the lane something else")
+            continue
         merged = dict(merge_defaults(base, v), name=n)
         problems += ["lanes.%s: %s" % (n, p) for p in validate_lane(n, merged)]
         if isinstance(merged.get("prefix"), str):

@@ -1,0 +1,9 @@
+"""Spread (range) helper for the PAI practice project."""
+
+
+def spread(xs):
+    """Return max(xs) - min(xs); raise ValueError on empty input."""
+    xs = list(xs)
+    if not xs:
+        raise ValueError("spread of empty input")
+    return max(xs) - min(xs)

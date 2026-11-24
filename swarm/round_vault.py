@@ -191,7 +191,7 @@ def lane_facts(row, col):
     if col and str(col.get("jev_verdict", "")).startswith("DISAGREES"):
         why.append("JEV: the handoff's claims and its evidence disagree")
     if col and col.get("sums") == "MISMATCH":
-        why.append("SHA256SUMS mismatch in %s" % col.get("checkpoint"))
+        why.append("seal check (SEAL.json / SHA256SUMS) mismatch in %s" % col.get("checkpoint"))
     if blockers:
         why.append("%d blocked item(s)" % len(blockers))
     if q.get("owner-only"):

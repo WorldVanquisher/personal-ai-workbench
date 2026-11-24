@@ -15,7 +15,7 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
   DECISIONS.md          the mastermind's decision sheet (pai decide)
   COORDINATOR-LOG.md    one line per mastermind decision (pai round log)
   COLLECT.json          the last pai round collect
-  <lane>/cp-<X>/        each lane's checkpoints: HANDOFF.md, NEXT-PR.md, RESTART.md, SHA256SUMS
+  <lane>/cp-<X>/        each lane's checkpoints: HANDOFF.md, NEXT-PR.md, RESTART.md, SEAL.json (older rounds: SHA256SUMS)
 <trusted root>/<lane>   the lane's worktree, branch worker/<ROUND>/<lane>
 <work root>/<lane>/     the lane's logs, queue (pai queue), jev-usage.jsonl, STATUS.md
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
@@ -89,7 +89,16 @@ a different base or repository (`MISMATCH`): a round keeps its base.
 
 ## Configuration: `round.toml` (optional)
 
-`$PAI_ROUND_CONFIG`, else `~/.config/pai/round.toml`:
+`$PAI_ROUND_CONFIG`, else `$PAI_ROUND_HOME/round.toml` when `PAI_ROUND_HOME` is set, else `~/.config/pai/round.toml`.
+A missing file named by `PAI_ROUND_CONFIG` / `--config` is an error that points at `pai init` (it writes a commented sample).
+`PAI_ROUND_HOME` (R7-RUL-032) is one folder for a round's private area: the default `trusted_root` becomes
+`$PAI_ROUND_HOME/workers/{round}` and `work_root` `$PAI_ROUND_HOME/cache/{project}-{round}`; an explicit `--trusted-root`,
+`--work-root` or the project's own keys still win. Unset: `~/workspace/{project}-workers/{round}` and `~/.cache/{project}-{round}`.
+A project whose remote is not on GitHub (a local bare repository, a mirror) sets `origin_url = "URL"` under `[project.NAME]`
+(or `pai round new --origin-url URL`): the main clone is the one whose `origin` is exactly that URL, `--repo` is checked the same
+way, `github` may then be left out, and ROUND.json records `origin_url`.
+Model and effort per lane (R7-RUL-028): `[routing.lanes.NAME] model = "...", effort = "..."`, or `default_model` / `default_effort`
+under `[routing]`; a lane's `model` / `effort` in LANES.toml wins over both.
 
 ```toml
 vault = "<vault>"   # host path; not a Syncthing container path
@@ -269,6 +278,11 @@ prompt.
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 ```
 
+- `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
+  `[routing]` `default_model` / `default_effort`; none set: claude's own default. The values and where each came from are printed
+  and recorded in ROUND.json (the lane's `events`, kind `launch`). `--effort` is `claude --help`'s own flag (low, medium, high,
+  xhigh, max).
+- A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
   working directories" prompt. Launch refuses (exit 1, nothing started) while `pai round l2 LANE --check` has an error;
@@ -332,6 +346,19 @@ Builds a short resume message from the lane's newest `cp-*/RESTART.md`, falling 
 "下一个是 R6-XXX-NNN"), and the lane's queue. It is printed. `--send` sends it through
 `pai round inject` (same checks, records and Enter; `--no-enter` pastes only).
 
+## pai round stop
+
+```
+pai round stop LANE [--wait SECONDS] [--exit-wait SECONDS] [--write]
+```
+
+Ends one lane's worker session cleanly (R7-RUL-026). Without `--write` it only prints the plan. It checks, from the data
+`pai round status` reads (never the screen text): the lane's newest checkpoint is sealed and `SEAL.json` still matches; Claude is idle with an empty
+input box (not working, no dialog, no owner draft). Then it sends `/exit` through the same guarded, recorded paste as
+`pai round inject`, waits until no Claude process runs under the pane, closes the tmux window, and logs the stop (the lane's `events`
+and COORDINATOR-LOG.md). A lane whose Claude already exited just has its window closed. It never signals a running Claude: if it
+does not leave within `--exit-wait` the window stays and the exit code is 1.
+
 ## pai round brief
 
 ```
@@ -376,7 +403,7 @@ pai round close [ROUND.json] [--only-re RE] [--all-worktrees] [--write]
 ```
 
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
-   the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SHA256SUMS, and an empty
+   the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SEAL.json (or an older SHA256SUMS), and an empty
    queue. The checklist only informs; it decides nothing.
 2. Then it reclaims worktrees using r6-worktrees.sh's rules. The candidates are this round's
    lane worktrees; with `--all-worktrees`, every linked worktree of the round's repository.
@@ -463,7 +490,9 @@ pai round collect [ROUND.json] [--jev] [--json] [--write]
 ```
 
 For each lane's newest `cp-*`:
-- **SHA256SUMS** is checked line by line: `ok`, `MISMATCH` (names the file), or `missing`.
+- **The seal** (column `sums`): the checkpoint's `SEAL.json` (what `pai handoff seal` writes) is checked against HANDOFF.md,
+  NEXT-PR.md and every evidence file: `ok`, `MISMATCH` (names the file), or `missing`. A checkpoint folder with only an older
+  `SHA256SUMS` is still checked line by line.
 - **Items** are HANDOFF.md's `| ID | state |` rows and Totals line, compared with the lane's
   queue as it was when that handoff was checkpointed (its sha256 in the queue log). This uses
   the `pai queue check` rules.
@@ -486,8 +515,8 @@ any lane has a MISMATCH or a DISAGREES.
 pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 ```
 
-Turns the lane's NEXT-PR.md (branch, numbered commits `` 1. `message` `` with a `git add …`
-line, and a PR body draft) into a `pai worktree preview` plan for commit N:
+Turns the lane's NEXT-PR.md, in the shape `pai/prompts/next-pr.md` prescribes (`## Branch`; `## Commits` with `### Commit N`,
+`git add list:` + one path per line, `Commit message:`; `## PR body`; the older one-line form `` 1. `message` `` + `git add …` still parses) into a `pai worktree preview` plan for commit N:
 - the paths are exactly that commit's; a folder stands for the files under it;
 - the commit message, the first commit's subject as the PR title, and the body draft come from
   NEXT-PR.md.
@@ -719,7 +748,9 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
 - a **merge plan draft**: the lanes in order, each with its branch, NEXT-PR sha, commits and
   pre-merge checks.
 
-`--test` runs `tools/verify.py` on the merged copy. **Read the result together with the
+`--test` runs the project's approved test check on the merged copy: the `test` entry of its `[review.checks]` (`pai init --check
+test=COMMAND`); without one, a tree that has `tools/verify.py` (PAI itself) runs that, and any other tree stops with the command that
+sets one (R7-RUL-025). The output of a configured check is in `test.out`. **Read the result together with the
 conflicts.** A conflicting patch is applied partially, so the copy can be broken in ways the real
 merge would not be. This happened in the R6 rehearsal: prompts' `pai/cli.py` hunk adding
 `from pai import promptlib` was rejected while its `promptlib.add_parser(sub)` went in, and every

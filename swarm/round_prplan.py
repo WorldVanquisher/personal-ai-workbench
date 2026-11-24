@@ -2,8 +2,9 @@
 
     pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 
-NEXT-PR.md (written by the worker in its newest checkpoint) holds the branch, the commits in
-order (a message in backticks, then a `git add PATH ...` line) and a PR body draft. A wtpr plan
+NEXT-PR.md (written by the worker in its newest checkpoint, in the shape pai/prompts/next-pr.md
+prescribes: ## Branch, ## Commits with '### Commit N' / 'git add list:' / 'Commit message:', ## PR body)
+holds the branch, the commits in order and a PR body draft. The older one-line form still parses. A wtpr plan
 is one commit, so this previews commit N (default 1) of the lane's worktree with exactly that
 commit's paths (a folder stands for the files under it), its message, the PR title (the first
 commit's subject) and the body draft.
@@ -31,31 +32,114 @@ ADD_RE = re.compile(r"^\s*git add\s+(.+)$")
 BRANCH_RE = re.compile(r"(?:分支|branch)\s*[：:]\s*`?([A-Za-z0-9._/-]+)`?", re.I)
 
 
-def parse(text):
-    """{"branch", "commits": [{"n", "message", "paths"}], "body"} from NEXT-PR.md."""
-    out = {"branch": None, "commits": [], "body": ""}
-    m = BRANCH_RE.search(text)
-    if m:
-        out["branch"] = m.group(1)
-    lines = text.splitlines()
-    cur = None
+COMMIT_HEAD_RE = re.compile(r"^#{2,4}\s*(?:commit\s*)?(\d+)\b", re.I)
+ADD_LIST_RE = re.compile(r"^\s*git add list\s*[:：]?\s*$", re.I)
+MSG_RE = re.compile(r"^\s*commit message\s*[:：]?\s*$", re.I)
+END_MSG_RE = re.compile(r"^\s*(?:publish metadata|items\s*:|checks?\s*:)", re.I)
+
+
+def _sections(text):
+    """[(heading, [lines])] for the '## ' sections (### subsections stay inside their section)."""
+    out, cur = [], None
+    for line in text.splitlines():
+        if line.startswith("## ") and not line.startswith("### "):
+            cur = (line[3:].strip(), [])
+            out.append(cur)
+        elif cur is not None:
+            cur[1].append(line)
+    return out
+
+
+def _branch_from_section(lines):
+    """The template's '## Branch' section: 'worker/x; base SHA; target main' -> the first word."""
     for line in lines:
-        c = COMMIT_RE.match(line)
-        if c:
-            cur = {"n": int(c.group(1)), "message": c.group(2).strip(), "paths": []}
-            out["commits"].append(cur)
+        w = re.split(r"[\s,;，；]+", line.strip().strip("`"))[0].strip("`") if line.strip() else ""
+        if w and re.match(r"^[A-Za-z0-9._/-]+$", w):
+            return w
+    return None
+
+
+def _template_commits(lines):
+    """Commits in the next-pr.md template shape: '### Commit N', 'git add list:' + one path per line,
+    'Commit message:' + the message (indented or not) up to the publish-metadata line."""
+    commits, cur, mode, msg = [], None, None, []
+
+    def close():
+        if cur is not None:
+            text = "\n".join(msg).rstrip()
+            lines_ = text.splitlines()
+            ind = min([len(l) - len(l.lstrip()) for l in lines_ if l.strip()] or [0])
+            text = "\n".join(l[ind:] for l in lines_).strip()
+            cur["message"] = text.splitlines()[0].strip() if text else cur.get("message", "")
+            cur["full_message"] = text or cur.get("message", "")
+    for line in lines:
+        h = COMMIT_HEAD_RE.match(line)
+        if h:
+            close()
+            cur, mode, msg = {"n": int(h.group(1)), "message": "", "paths": []}, None, []
+            commits.append(cur)
+            continue
+        if cur is None:
+            continue
+        if ADD_LIST_RE.match(line):
+            mode = "add"
+            continue
+        if MSG_RE.match(line):
+            mode = "msg"
+            continue
+        if mode == "msg" and END_MSG_RE.match(line):
+            mode = None
             continue
         a = ADD_RE.match(line)
-        if a and cur is not None:
+        if a:
             cur["paths"] += a.group(1).split()
-    body, on = [], False
-    for line in lines:
-        if line.startswith("## "):
-            on = "正文" in line or "body" in line.lower()
             continue
-        if on:
-            body.append(line)
-    out["body"] = "\n".join(body).strip()
+        if mode == "add":
+            if not line.strip():
+                if cur["paths"]:
+                    mode = None
+            else:
+                cur["paths"].append(line.strip().strip("`"))
+        elif mode == "msg":
+            if line.strip() or msg:
+                msg.append(line)
+    close()
+    return commits
+
+
+def parse(text):
+    """{"branch", "commits": [{"n", "message" (subject), "full_message", "paths"}], "body"} from NEXT-PR.md.
+    Reads the shape pai/prompts/next-pr.md prescribes (R7-RUL-024); the older one-line form
+    ('1. `message`' then 'git add PATH ...', 'Branch: x') still works."""
+    out = {"branch": None, "commits": [], "body": ""}
+    secs = _sections(text)
+    for head, lines in secs:
+        if head.lower().startswith("branch") and not out["branch"]:
+            out["branch"] = _branch_from_section(lines)
+    if not out["branch"]:
+        m = BRANCH_RE.search(text)
+        if m:
+            out["branch"] = m.group(1)
+    for head, lines in secs:
+        if head.lower().startswith("commits"):
+            out["commits"] = _template_commits(lines)
+    if not out["commits"]:
+        cur = None
+        for line in text.splitlines():
+            c = COMMIT_RE.match(line)
+            if c:
+                cur = {"n": int(c.group(1)), "message": c.group(2).strip(), "paths": []}
+                out["commits"].append(cur)
+                continue
+            a = ADD_RE.match(line)
+            if a and cur is not None:
+                cur["paths"] += a.group(1).split()
+    for c in out["commits"]:
+        c.setdefault("full_message", c["message"])
+    for head, lines in secs:
+        if "正文" in head or "body" in head.lower():
+            out["body"] = "\n".join(lines).strip()
+            break
     return out
 
 
@@ -95,7 +179,7 @@ def plan(r, ln, n=1, next_pr=None, offline=False):
         raise rnd.RoundError("NEXT-PR.md names branch %s, but lane %s is on %s" % (d["branch"], ln["name"], ln["branch"]))
     paths = expand(ln["worktree"], c["paths"])
     try:
-        pv = wtpr.preview(ln["worktree"], paths, d["commits"][0]["message"], d["body"], c["message"], ln["branch"],
+        pv = wtpr.preview(ln["worktree"], paths, d["commits"][0]["message"], d["body"], c["full_message"], ln["branch"],
                           r.get("base_branch") or "main", "origin", offline)
     except wtpr.PlanError as e:
         raise rnd.RoundError("wtpr: %s" % e)

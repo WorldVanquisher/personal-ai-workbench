@@ -155,3 +155,5 @@ pai/prompts/contracts/lane-l2.json
 docs/AGENTS-PLAN.md
 docs/AGENTS-PLAN.zh-CN.md
 docs/agents-split.schema.json
+# R7 rules lane (RUL) Block C: pai round stop.
+swarm/round_stop.py

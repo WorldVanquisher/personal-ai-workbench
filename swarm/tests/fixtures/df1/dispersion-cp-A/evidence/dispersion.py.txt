@@ -1,0 +1,21 @@
+"""Dispersion helpers: sample variance and standard deviation."""
+
+import math
+
+
+def variance(xs):
+    """Sample variance (divides by n - 1), like statistics.variance.
+
+    Raises ValueError for empty input or input with a single element.
+    """
+    xs = list(xs)
+    n = len(xs)
+    if n < 2:
+        raise ValueError("variance requires at least two data points")
+    m = sum(xs) / n
+    return sum((x - m) ** 2 for x in xs) / (n - 1)
+
+
+def stdev(xs):
+    """Sample standard deviation: the square root of variance(xs)."""
+    return math.sqrt(variance(xs))

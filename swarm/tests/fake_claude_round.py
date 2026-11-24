@@ -6,7 +6,7 @@ $FAKE_ROUND_DIR/behavior.json: {"trust": true} shows a 2.1-style folder-trust di
 line "1" trusts, anything else exits); {"busy_after_submit": seconds} keeps the footer at
 "esc to interrupt" that long after a prompt is submitted; {"dialog": true} shows a "Teach auto
 mode about your environment?" dialog first (a line "2" closes it); {"draft": TEXT} shows TEXT typed
-(not dim) in the input box; {"busy": true} stays working: a submitted prompt is queued (logged
+(not dim) in the input box; {"ignore_exit": true} keeps running after /exit; {"busy": true} stays working: a submitted prompt is queued (logged
 with "queued": true) and the screen shows "Press up to edit queued messages".
 
 Logs, one JSON line each, in $FAKE_ROUND_DIR:
@@ -94,6 +94,10 @@ try:
                 pasting, buf = True, buf[i + 6:]
                 continue
             if j >= 0:
+                said = pending if pasted else buf[:j].decode("utf-8", "replace")
+                if said.strip() == "/exit" and not behavior.get("ignore_exit"):  # R7-RUL-026: leave, as Claude does
+                    log("received.jsonl", {"text": said, "bracketed": pasted, "queued": False, "exit": True})
+                    sys.exit(0)
                 q = bool(behavior.get("busy"))
                 if pasted:
                     log("received.jsonl", {"text": pending, "bracketed": True, "queued": q})

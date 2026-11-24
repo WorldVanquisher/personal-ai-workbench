@@ -7,6 +7,10 @@ launch LANE [--write] [--paste-prompt]
   and keeps the login shell when Claude exits (so the window stays and `status` says exited).
   A window whose Claude is still running is never touched. A window left with only its shell
   is restarted in place (`respawn-pane`) only with --write.
+  Model and effort (R7-RUL-028): `--model` and `--effort` come from the lane's `model` / `effort` in LANES.toml,
+  else [routing.lanes.<lane>] or default_model / default_effort in round.toml; none set = claude's default.
+  The values used go into ROUND.json (the lane's `events`, kind launch). Every lane also gets `--add-dir` for
+  its handoff and work folders, with or without a LANES.toml (R7-RUL-029).
   Folder trust: when the dialog shows, launch reports it and stops. It never answers it.
 
   --paste-prompt (off by default) pastes the lane's rendered prompt once Claude's input box is
@@ -46,9 +50,36 @@ def login_shell():
     return os.environ.get("PAI_ROUND_SHELL") or os.environ.get("SHELL") or "/bin/bash"
 
 
-def window_command(ln, add_dirs=()):
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort <level>` (claude 2.1.330 --help)
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")
+
+
+def launch_settings(r, ln, cfg=None):
+    """{"model", "effort", "model_source", "effort_source"} for a lane (R7-RUL-028, F17). Order: the lane's
+    definition in LANES.toml (its own key, then [defaults]; ROUND.json lane `def`), [routing.lanes.<lane>] in
+    round.toml, [routing] default_model / default_effort. A key nowhere set stays None: claude's own default."""
+    out = {"model": None, "effort": None, "model_source": None, "effort_source": None}
+    routing = (cfg or {}).get("routing") or {}
+    by_lane = (routing.get("lanes") or {}).get(ln["name"]) or {}
+    sources = (("LANES.toml", ln.get("def") or {}), ("round.toml [routing.lanes.%s]" % ln["name"], by_lane),
+               ("round.toml [routing]", {"model": routing.get("default_model"), "effort": routing.get("default_effort")}))
+    for key in ("model", "effort"):
+        for src, d in sources:
+            v = d.get(key) if isinstance(d, dict) else None
+            if v:
+                out[key], out[key + "_source"] = str(v), src
+                break
+    if out["model"] and not MODEL_RE.match(out["model"]):
+        raise rnd.RoundError("model %r (%s) is not a model name claude accepts" % (out["model"], out["model_source"]))
+    if out["effort"] and out["effort"] not in EFFORTS:
+        raise rnd.RoundError("effort %r (%s): one of %s" % (out["effort"], out["effort_source"], ", ".join(EFFORTS)))
+    return out
+
+
+def window_command(ln, add_dirs=(), model=None, effort=None):
     sh = login_shell()
     extra = "".join(" --add-dir %s" % shlex.quote(d) for d in add_dirs)  # R7-RUL-013 (A3 P13)
+    extra += (" --model %s" % shlex.quote(model) if model else "") + (" --effort %s" % shlex.quote(effort) if effort else "")
     inner = "%s --remote-control --name %s%s; exec %s -l" % (
         shlex.quote(claude_program()), shlex.quote(ln["session_name"]), extra, shlex.quote(sh))
     return "%s -lc %s" % (shlex.quote(sh), shlex.quote(inner))
@@ -241,8 +272,12 @@ def deliver(tmux, ln, text, kind, enter=True, wait=60.0, log=print, queue_ok=Fal
 def l2_gate(r, ln, log, allow_stale_l2=False):
     """(add_dirs, refused) for a lane with a LANES.toml definition (R7-RUL-013): its existing add_dirs, and whether
     its L2 has an error (missing, stale, dirty, ...) that refuses the start; a pre-R7 lane gets ([], False)."""
-    if ln.get("def") is None:
-        return [], False
+    if ln.get("def") is None:  # no LANES.toml for this round (R7-RUL-029, F10): the two folders a worker writes to
+        dirs = [d for d in (ln.get("handoff_dir"), ln.get("work_dir")) if d]
+        for d in dirs:
+            if not os.path.isdir(d):
+                log("  add-dir  %s does not exist; left out" % d)
+        return [d for d in dirs if os.path.isdir(d)], False
     import lane_l2
     dirs = lane_l2.l2_add_dirs(r, ln["name"])
     for d in dirs:
@@ -254,7 +289,7 @@ def l2_gate(r, ln, log, allow_stale_l2=False):
     return [d for d in dirs if os.path.isdir(d)], bool(errors) and not allow_stale_l2
 
 
-def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False):
+def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False, cfg=None):
     tmux = tmux or tmux_for()
     if not tmux.bin:
         raise rnd.RoundError("tmux is not installed")
@@ -265,7 +300,10 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
     row, w = lane_state(tmux, ln)
     log("pai round launch %s%s" % (ln["name"], "" if write else "  (preview: add --write)"))
     add_dirs, l2_refused = l2_gate(r, ln, log, allow_stale_l2)
-    cmd = window_command(ln, add_dirs)
+    st = launch_settings(r, ln, cfg)
+    cmd = window_command(ln, add_dirs, st["model"], st["effort"])
+    log("  model    %s%s" % (st["model"] or "(claude's default)", " (%s)" % st["model_source"] if st["model"] else ""))
+    log("  effort   %s%s" % (st["effort"] or "(claude's default)", " (%s)" % st["effort_source"] if st["effort"] else ""))
     log("  window   %s  in %s" % (ln["tmux_target"], ln["worktree"]))
     log("  command  %s" % cmd)
     if w and row["agent_pid"]:
@@ -294,6 +332,8 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
     if p.returncode != 0:
         raise rnd.RoundError("tmux could not start the window: %s" % p.stderr.strip())
     log("  started  %s" % ln["tmux_target"])
+    record_event(r, ln["name"], {"kind": "launch", "model": st["model"], "model_source": st["model_source"], "effort": st["effort"],
+                                 "effort_source": st["effort_source"], "add_dirs": add_dirs, "state": "started"})
     deadline = time.time() + min(max(wait, 0.0), 15.0)
     while time.time() < deadline:
         row, _ = lane_state(tmux, ln)
@@ -368,7 +408,7 @@ def main(a, r, cfg, out):
     ln = rnd.lane(r, a.lane)
     if a.cmd == "launch":
         return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
-                      allow_stale_l2=getattr(a, "allow_stale_l2", False))
+                      allow_stale_l2=getattr(a, "allow_stale_l2", False), cfg=cfg)
     if a.cmd == "inject":
         try:
             with open(a.file, encoding="utf-8") as f:

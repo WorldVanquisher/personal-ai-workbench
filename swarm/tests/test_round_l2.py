@@ -312,10 +312,12 @@ class LaunchL2(unittest.TestCase):
         self.assertIn("ALLOWED  L2 stale-l0", "\n".join(lines))
         self.assertEqual(len(self.jsonl("starts.jsonl")), 1)
 
-    def test_a_pre_r7_lane_is_launched_as_before(self):
+    def test_a_pre_r7_lane_is_launched_without_l2_checks_but_with_its_two_folders(self):  # R7-RUL-029 (F10)
         lines = []
         self.assertEqual(trl.rl.launch(self.r, self.ln, False, False, 1.0, lines.append, tmux=self.tmux), 0)
-        self.assertNotIn("--add-dir", "\n".join(lines))
+        text = "\n".join(lines)
+        self.assertNotIn("L2", text)
+        self.assertIn("--add-dir %s" % self.ln["work_dir"], text)
 
 
 @needs_git

@@ -2,7 +2,8 @@
 
 collect [--jev] [--write]
   For each lane's newest checkpoint folder (<handoff_dir>/cp-*):
-    sums       SHA256SUMS checked line by line: ok | MISMATCH (names the file) | missing
+    sums       the checkpoint's SEAL.json (what pai handoff seal writes: HANDOFF.md, NEXT-PR.md, evidence sha256),
+               else an older SHA256SUMS line by line: ok | MISMATCH (names the file) | missing
     items      HANDOFF.md's `| ID | state |` rows and Totals line against the lane's queue
                (pai queue check rules): ok | DIFFERS | no queue
     evidence   how many Evidence rows carry a 64-hex sha256, and whether a Totals line is there
@@ -93,6 +94,10 @@ def jev_ask(state, questions, usage_file, what, timeout=None):
     rec["seconds"] = round(time.time() - t0, 3)
     usage = data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {}
     rec.update({k: v for k, v in usage.items() if isinstance(v, (int, float))})
+    # F28: also the one ledger (PAI_JEV_USAGE_LOG, else $PAI_SWARM_HOME/jev-usage.jsonl) that `pai jev usage` reads.
+    # This file's own lines stay: the per-lane and round totals read them.
+    jev.record_usage("collect", usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
+                     ("timeout" if rec.get("error") in ("timeout", "TimeoutError") else "error"))
     os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
     with open(usage_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -107,7 +112,43 @@ def noul(ans, k):
 
 
 # -- collect ---------------------------------------------------------------------------------
+def check_seal(folder):
+    """The checkpoint folder against the SEAL.json `pai handoff seal` wrote (F25): HANDOFF.md, NEXT-PR.md and
+    every evidence file must still have the recorded sha256. -> (ok | MISMATCH | empty | missing, [bad names])."""
+    path = os.path.join(folder, "SEAL.json")
+    if not os.path.isfile(path):
+        return "missing", []
+    try:
+        with open(path, encoding="utf-8") as f:
+            seal = json.load(f)
+    except (OSError, ValueError):
+        return "MISMATCH", ["SEAL.json (unreadable)"]
+    if not isinstance(seal, dict):
+        return "MISMATCH", ["SEAL.json (not an object)"]
+    expect = {}
+    if seal.get("handoff_sha256"):
+        expect["HANDOFF.md"] = seal["handoff_sha256"]
+    if seal.get("next_pr_sha256"):
+        expect["NEXT-PR.md"] = seal["next_pr_sha256"]
+    ev = seal.get("evidence")
+    if isinstance(ev, dict):
+        expect.update({str(k): v for k, v in ev.items()})
+    bad = []
+    for rel, want in expect.items():
+        p = os.path.join(folder, rel)
+        if os.path.isabs(rel) or ".." in rel.split("/"):
+            bad.append("%s (outside the folder)" % rel)
+        elif not os.path.isfile(p):
+            bad.append("%s (missing)" % rel)
+        elif rnd.sha256_file(p) != want:
+            bad.append(rel)
+    return ("ok" if not bad and expect else "MISMATCH" if bad else "empty"), bad
+
+
 def check_sums(folder):
+    """SEAL.json first (what pai handoff seal writes); an older SHA256SUMS list still works (R7-RUL-023)."""
+    if os.path.isfile(os.path.join(folder, "SEAL.json")):
+        return check_seal(folder)
     path = os.path.join(folder, "SHA256SUMS")
     if not os.path.isfile(path):
         return "missing", []
@@ -173,7 +214,7 @@ def collect_lane(r, ln, use_jev):
     res["evidence_sha_rows"] = len(SHA64.findall(text))
     notes = []
     if res["sums"] != "ok":
-        notes.append("SHA256SUMS %s%s" % (res["sums"], ": " + ", ".join(res["sums_bad"][:3]) if res["sums_bad"] else ""))
+        notes.append("seal check %s%s" % (res["sums"], ": " + ", ".join(res["sums_bad"][:3]) if res["sums_bad"] else ""))
     if res["items"].startswith("DIFFERS"):
         notes.append("Items vs queue: " + "; ".join(str(p) for p in res["items_problems"][:2]))
     if not res["totals_line"]:
