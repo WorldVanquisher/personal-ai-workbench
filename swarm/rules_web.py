@@ -3,13 +3,21 @@
     GET  /rules                    the page (swarm/mdserver/static/rules.html)
     GET  /api/rules/effective      ?wt=PATH[&agent=claude|codex]: rules_view.effective_rules (the rules lane's data)
     GET  /api/rules/inbox          [?round=ROUND]: agents_inbox.inbox, the round's AGENTS proposals
+    GET  /api/round/decisions      [?round=ROUND]: everything the owner has to decide in the round, on one list (AC-3):
+                                   open decision sheet items (pai decide list --open), sealed handoffs not decided
+                                   (pai handoff list), sealed AGENTS proposals not decided (pai agents inbox)
+    POST /api/rules/decide         {id, file, expect_sha, action, reason?, patch?, answer?}: decide_proposal(via=web);
+                                   with answer {sheet, sha} the proposal's decision sheet item is answered too
+    POST /api/round/handoff        {dir, expect_sha, action, reason?}: pai handoff approve / reject
+    POST /api/round/answer         {sheet, id, sha, choice, note?}: pai decide answer --write
 
 wtweb.WorktreeWeb.install calls install(app, web) once (one line, a hot file: C2 §2). The routes use
 the server's sign-in, session cookie, CSRF header on every POST and Host/Origin checks unchanged
 (swarm/mdserver/server.py); a worktree is accepted only if `web.worktree()` lists it.
 
-Which round: ROUND.json from $PAI_ROUND (a file or a round folder) or, with $VAULT, the newest open
-round under <vault>/Agent Inbox (swarm/round.py find_round). `?round=NAME` picks another round folder
+Which round: `pai worktree web --round ROUND.json` (web.round_file), else ROUND.json from $PAI_ROUND (a file or a
+round folder) or, with $VAULT, the newest open round under <vault>/Agent Inbox (swarm/round.py find_round). A
+round folder without ROUND.json (kept by hand) works too, without lane data. `?round=NAME` picks another round folder
 next to it; the name is a folder name, never a path.
 """
 import os
@@ -65,6 +73,12 @@ class RulesWeb:
                 raise server.Refused(404, "no round configured: start pai worktree web with PAI_ROUND=<ROUND.json> "
                                           "or VAULT=<vault> set")
             return None
+        folder = os.path.dirname(os.path.abspath(path))
+        if not os.path.exists(path) and os.path.isdir(folder) and NAME.match(os.path.basename(folder)):
+            # a round folder kept by hand (no `pai round new`, so no ROUND.json): its proposals, sealed handoffs and
+            # DECISIONS.md are still found; lane definitions and worktrees are not known
+            return {"format": rnd.FORMAT, "version": rnd.VERSION, "round": os.path.basename(folder), "state_dir": folder,
+                    "vault": os.path.dirname(os.path.dirname(folder)), "lanes": [], "_path": None, "no_round_json": True}
         try:
             return rnd.load_round(path)
         except rnd.RoundError as e:
@@ -101,10 +115,131 @@ class RulesWeb:
         return doc
 
 
+    # -- GET /api/round/decisions (R7-INB-010) ------------------------------------------------
+    def decisions(self, q, sid):
+        return round_decisions(self.round(q, required=True))
+
+    # -- POST routes (R7-INB-012) --------------------------------------------------------------
+    def _proposal_path(self, r, d):
+        rel = str(d.get("file") or "")
+        want = os.path.realpath(os.path.join(r["state_dir"], rel))
+        if not any(os.path.realpath(f) == want for f in agents_inbox.find_proposals(r["state_dir"])):
+            raise server.Refused(404, "%s is not a proposal of round %s" % (rel, r["round"]))
+        try:
+            p = agents_inbox.read_proposal(want)
+        except agents_inbox.ProposalError as e:
+            raise server.Refused(409, str(e))
+        if p["meta"]["id"] != d.get("id"):
+            raise server.Refused(409, "%s is proposal %s, not %s" % (rel, p["meta"]["id"], d.get("id")))
+        return want
+
+    def _sheet(self, r, rel):
+        import round_board
+        for path in round_board.sheets(r):
+            if rel and rel == os.path.relpath(path, r["state_dir"]):
+                return path
+        raise server.Refused(404, "%s is not a decision sheet of round %s" % (rel, r["round"]))
+
+    def decide(self, d, sid):
+        r = self.round({"round": [d.get("round") or ""]}, required=True)
+        path = self._proposal_path(r, d)
+        patch = d.get("patch")
+        if patch is not None and not isinstance(patch, str):
+            raise server.Refused(400, "patch is the edited patch text")
+        try:
+            res = agents_inbox.decide_proposal(path, str(d.get("action") or ""), str(d.get("expect_sha") or ""),
+                                               by=d.get("by") or "owner (web)", reason=d.get("reason"),
+                                               patch=patch.encode("utf-8") if patch is not None else None, via="web")
+        except agents_inbox.ProposalError as e:
+            raise server.Refused(409, str(e))
+        ans = d.get("answer")
+        if isinstance(ans, dict) and res["state"] != "unchanged":  # the page's one button does both (C3 A-6)
+            choice = {"approved": "A 批准", "rejected": "B 拒绝", "modified": "C 修改"}[res["decision"]["decision"]]
+            res["answer"] = self._answer(r, {"sheet": ans.get("sheet"), "id": res["id"], "sha": ans.get("sha"),
+                                             "choice": choice, "note": "rules page, sealed_sha256 %s" %
+                                             res["sealed_sha256"][:16]}, soft=True)
+        return res
+
+    def _answer(self, r, d, soft=False):
+        import decide
+        path = self._sheet(r, str(d.get("sheet") or ""))
+        try:
+            new, item = decide.answer(path, str(d.get("id") or ""), str(d.get("sha") or ""), str(d.get("choice") or ""),
+                                      d.get("note") or None, write=True)
+        except decide.DecideError as e:
+            if soft:
+                return {"state": "not answered", "why": str(e)}
+            raise server.Refused(409, str(e))
+        return {"state": "answered", "id": item["id"], "line": new.split("\n")[item["end"]].strip()}
+
+    def answer(self, d, sid):
+        return self._answer(self.round({"round": [d.get("round") or ""]}, required=True), d)
+
+    def handoff(self, d, sid):
+        r = self.round({"round": [d.get("round") or ""]}, required=True)
+        parts = str(d.get("dir") or "").split("/")
+        if len(parts) != 2 or not all(NAME.match(x) for x in parts):
+            raise server.Refused(400, "dir is <lane>/<checkpoint> of this round")
+        path = os.path.join(r["state_dir"], *parts)
+        if not os.path.isfile(os.path.join(path, "SEAL.json")):
+            raise server.Refused(404, "%s is not a sealed checkpoint" % "/".join(parts))
+        action = {"approve": "approved", "approved": "approved", "reject": "rejected", "rejected": "rejected"}.get(
+            d.get("action"))
+        if not action:
+            raise server.Refused(400, "action is approve or reject")
+        h = agents_inbox._handoff()
+        try:
+            return h.decide(path, action, str(d.get("expect_sha") or ""), by=d.get("by") or "owner (web)",
+                            reason=d.get("reason"))
+        except h.HandoffError as e:
+            raise server.Refused(409, str(e))
+
+
+def round_decisions(r):
+    """The union of the round's three kinds of pending decisions (AC-3), each with the sha the owner approves."""
+    import round_board
+    h = agents_inbox._handoff()
+    sd = r["state_dir"]
+    out = []
+    for d in round_board.open_decisions(r):
+        out.append({"kind": "decision", "id": d["id"], "title": d["title"], "text": d["text"], "sha": d["sha"],
+                    "fields": d["fields"], "sheet": os.path.relpath(d["sheet"], sd)})
+    for ln in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
+        ld = os.path.join(sd, ln)
+        if not NAME.match(ln) or os.path.islink(ld) or not os.path.isdir(ld):
+            continue
+        for cp in sorted(os.listdir(ld)):
+            cd = os.path.join(ld, cp)
+            if not (h.CHECKPOINT.fullmatch(cp) and os.path.isfile(os.path.join(cd, "SEAL.json"))):
+                continue
+            st = h.sealed_state(cd)
+            if st["status"] in ("approved", "rejected") or st["approved"]:
+                continue
+            out.append({"kind": "handoff", "id": "%s/%s/%s" % (r["round"], ln, cp), "dir": "%s/%s" % (ln, cp),
+                        "title": st["task"], "sha": st["handoff_sha256"], "status": st["status"],
+                        "approval": st["approval"], "problems": st["problems"]})
+    ib = agents_inbox.inbox(sd)
+    for e in ib["proposals"]:
+        if e["status"] in ("sealed", "stale"):
+            out.append(dict(e, kind="proposal", sha=e["sealed_sha256"]))
+    ids = {(x["kind"], x["id"]) for x in out}
+    for x in out:
+        if x["kind"] == "decision" and ("proposal", x["id"]) in ids:
+            x["proposal"] = x["id"]  # the page answers it together with the proposal's own approval
+    counts = {k: sum(1 for x in out if x["kind"] == k) for k in ("decision", "handoff", "proposal")}
+    return {"format": "pai-round-decisions", "version": 1, "round": r["round"], "pending": out, "counts": counts,
+            "unsealed_proposals": ib["unsealed"],
+            "sources": ["pai decide list SHEET --open", "pai handoff list PROJECT (sealed, not approved)",
+                        "pai agents inbox ROUND (sealed, not decided)"]}
+
+
 def install(app, web):
     """Register the rules page and its routes on the `pai worktree web` app. Returns the RulesWeb."""
-    rw = RulesWeb(web)
+    rw = RulesWeb(web, getattr(web, "round_file", None))  # `pai worktree web --round ROUND.json` (RUL) sets web.round_file
     server.STATIC.update(STATIC)  # the page's own script and style, served like the editor's
     app.pages = dict(app.pages, **{"/rules": "rules.html"})
-    app.get_routes.update({"/api/rules/effective": rw.effective, "/api/rules/inbox": rw.inbox})
+    app.get_routes.update({"/api/rules/effective": rw.effective, "/api/rules/inbox": rw.inbox,
+                           "/api/round/decisions": rw.decisions})
+    app.post_routes.update({"/api/rules/decide": rw.decide, "/api/round/handoff": rw.handoff,
+                            "/api/round/answer": rw.answer})
     return rw

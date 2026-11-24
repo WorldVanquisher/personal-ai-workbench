@@ -216,7 +216,7 @@ def parse_patch(data):
         ln = lines[i]
         if ln.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
             old, new = _path_of(ln[4:]), _path_of(lines[i + 1][4:])
-            cur = {"old": old, "new": new, "path": new or old, "hunks": [], "removed": [], "added": []}
+            cur = {"old": old, "new": new, "path": new or old, "hunks": [], "removed": [], "removed_text": [], "added": []}
             files.append(cur)
             i += 2
             continue
@@ -233,6 +233,7 @@ def parse_patch(data):
                 tag = body[:1]
                 if tag == "-":
                     cur["removed"].append(o)
+                    cur["removed_text"].append(body[1:])
                     o += 1
                 elif tag == "+":
                     cur["added"].append(body[1:])
@@ -350,6 +351,12 @@ def paths_overlap(a, b):
     return False
 
 
+def is_path_glob(x):
+    """A split plan's dests[].paths entry that is a repository glob (AGT N6, C4 N6): routes (`/speaking/*`), env
+    vars and other text written there by older plans are skipped, never matched (dests[].triggers is for people)."""
+    return isinstance(x, str) and bool(x.strip()) and not x.startswith("/") and not any(c in x for c in " `\t")
+
+
 def lane_scope(lane_rec):
     """The paths a lane writes, from ROUND.json's def (B2 §3): def.scope.write + def.scope.append_only.
     Accepts both the nested TOML shape ({"scope": {"write": [...]}}) and dotted keys."""
@@ -366,7 +373,8 @@ def affects_lanes(files, round_rec=None, split=None, l0_lines=None):
     """[{lane, why}] for the lanes whose rules change with this patch (B4 §3):
     - an L0 file: every lane (Claude imports AGENTS.md, Codex embeds it: B2 §6);
     - an L1 contract: lanes listing it in def.contracts, and lanes whose def.scope overlaps the
-      contract's dests[].paths in the split plan;
+      contract's dests[].paths (globs only; dests[].triggers is ignored) in the split plan; a lane
+      without def (a 0.5.0 ROUND.json) is listed with why "unknown: ...";
     - L0 lines the split plan maps to a contract count as that contract too (a repository that has
       not been split yet)."""
     lanes = (round_rec or {}).get("lanes") or []
@@ -392,9 +400,12 @@ def affects_lanes(files, round_rec=None, split=None, l0_lines=None):
         else:
             contracts.append(path)
         for c in contracts:
-            cpaths = (dests.get(c) or {}).get("paths") or []
+            cpaths = [x for x in (dests.get(c) or {}).get("paths") or [] if is_path_glob(x)]
             for ln in lanes:
-                d = ln.get("def") or {}
+                d = ln.get("def")
+                if not isinstance(d, dict):
+                    add(ln["name"], "unknown: ROUND.json has no def for this lane (a 0.5.0 round), scope not known")
+                    continue
                 if c in (d.get("contracts") or []):
                     add(ln["name"], "lists contract %s" % c)
                     continue
@@ -467,8 +478,9 @@ JEV_QUESTIONS = {
     "clear": "A careful developer given the PROPOSED RULE CHANGE above would know what action the changed rule "
              "requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms.",
     "conflict": "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires "
-                "something an existing rule forbids, or forbids something an existing rule requires, and the change "
-                "does not remove that existing rule. Answer yes only for a direct contradiction.",
+                "something an existing rule forbids, or forbids something an existing rule requires, and that existing "
+                "rule is not one of the lines the change deletes (marked \"- \"). Answer yes only for a direct "
+                "contradiction.",
 }
 
 
@@ -481,10 +493,13 @@ def lang_of(text):
 
 
 def jev_state_text(existing, files):
+    """What JEV reads: the rule files as they are, then the change with every deleted line itself (R7-INB-022: with
+    only a count, a change that replaces a rule looked like a contradiction of it; mastermind calibration F2)."""
+    removed = "\n".join("- " + r for f in files for r in f.get("removed_text") or [])
     added = "\n".join("+ " + a for f in files for a in f["added"])
-    removed = sum(len(f["removed"]) for f in files)
-    return ("EXISTING RULES (the rule files before the change):\n%s\n\nPROPOSED RULE CHANGE (%d line(s) removed; "
-            "added lines below):\n%s" % (existing[:12000] or "(none)", removed, added[:6000] or "(only removals)"))
+    return ("EXISTING RULES (the rule files before the change):\n%s\n\nPROPOSED RULE CHANGE. Lines marked \"- \" are "
+            "DELETED from the existing rules by this change; lines marked \"+ \" are ADDED.\n%s\n%s"
+            % (existing[:12000] or "(none)", removed[:4000] or "(no line is deleted)", added[:6000] or "(no line is added)"))
 
 
 def jev_scores(existing, files, ask=None):
@@ -699,6 +714,7 @@ def decide_proposal(md_path, action, expect_sha, by=None, reason=None, patch=Non
         raise ProposalError("%s was decided by someone else just now; read %s" % (p["meta"]["id"], sides["decision"]))
     _set_front(p["path"], {"status": decision, "approved": "true" if decision != "rejected" else "false",
                            "approval": decision})
+    log_decision(p["path"], rec)
     return {"state": decision, "id": p["meta"]["id"], "sealed_sha256": sealed, "decision": rec}
 
 
@@ -740,19 +756,557 @@ def find_proposals(round_dir):
     return sorted(out)
 
 
-def inbox(round_dir):
-    files = find_proposals(round_dir)
-    return {"format": INBOX_FORMAT, "version": 1, "round": os.path.basename(round_dir.rstrip("/")),
-            "proposals": [], "unsealed": [{"file": os.path.relpath(f, round_dir), "why": "stub: not sealed"} for f in files],
-            "counts": {"sealed": 0, "approved": 0, "rejected": 0, "modified": 0, "merged": 0}}
+def _round_dir(arg):
+    """A round folder from a folder or its ROUND.json."""
+    arg = os.path.abspath(os.path.expanduser(arg))
+    return os.path.dirname(arg) if arg.endswith(".json") else arg
 
+
+def _title(p):
+    t = p["meta"].get("title") or p["topic"].replace("-", " ").replace("_", " ")
+    return re.sub(r"[*\n\r]", "", t).strip()[:80] or p["meta"]["id"]
+
+
+def _section(text, name):
+    for n, body in _handoff().sections(text):
+        if n == name:
+            return body.strip()
+    return ""
+
+
+def _merged_ids(round_rec, round_dir):
+    """{proposal id: RULES-LOG line} of the merged versions (R7-INB-014)."""
+    out = {}
+    for rec in read_log(log_path(round_dir, round_rec)):
+        if rec.get("event") == "merged":
+            for i in rec.get("proposals") or []:
+                out[i] = rec
+    return out
+
+
+def proposal_entry(md, round_dir, merged=None):
+    """One inbox row (B4 §6) for a proposal note, or ("unsealed", row) when it has no seal yet."""
+    p = read_proposal(md)
+    rel = os.path.relpath(p["path"], round_dir)
+    if not p["seal"]:
+        return "unsealed", {"file": rel, "id": p["meta"]["id"], "lane": p["lane"], "why": "no checkpoint sealed it yet "
+                            "(`pai handoff seal` of the lane, or `pai agents seal FILE`)"}
+    seal, dec = p["seal"], p["decision"]
+    now = sealed_of(p["body_sha256"], p["patch_sha256"]) if p["patch"] is not None else None
+    if dec:
+        status = dec.get("decision")
+    elif now != seal.get("sealed_sha256"):
+        status = "stale"
+    else:
+        status = "sealed"
+    if merged and p["meta"]["id"] in merged and status in ("approved", "modified"):
+        status = "merged"
+    shown = p["patch"] or b""
+    if dec and dec.get("decision") == "modified":
+        op = side_paths(p["path"])["owner_patch"]
+        if os.path.isfile(op):
+            with open(op, "rb") as f:
+                shown = f.read()
+    diff = shown.decode("utf-8", "replace")
+    return "proposal", {
+        "id": p["meta"]["id"], "lane": p["lane"], "status": status, "layer": seal.get("layer"), "title": _title(p),
+        "targets": [t.get("file") for t in seal.get("targets") or []], "file": rel,
+        "sealed_sha256": seal.get("sealed_sha256"), "sealed_at": seal.get("sealed_at"), "checkpoint": seal.get("checkpoint"),
+        "why": _section(p["text"], "Why")[:2000], "change": _section(p["text"], "Change")[:2000],
+        "if_rejected": _section(p["text"], "If rejected")[:1000],
+        "diff": diff[:DIFF_SHOWN], "diff_truncated": len(diff) > DIFF_SHOWN, "diff_is": "owner patch" if
+        dec and dec.get("decision") == "modified" else "worker patch",
+        "affects_lanes": seal.get("affects_lanes") or [], "affects": seal.get("affects") or [],
+        "conflicts": seal.get("conflicts") or [], "jev": seal.get("jev") or {}, "lint": seal.get("lint") or [],
+        "applies": {k: (seal.get("applies") or {}).get(k) for k in ("at_base", "at_head")},
+        "decision": dec, "merged": (merged or {}).get(p["meta"]["id"], {}).get("version") if merged else None,
+        "decision_sheet": "DECISIONS.md#%s" % p["meta"]["id"],
+        "approve": "pai agents approve \"%s\" --expect-sha %s" % (p["path"], (seal.get("sealed_sha256") or "")[:16])}
+
+
+def _order(e):
+    """Undecided first; within that: JEV conflict high first, more lanes first, older first (B4 §6)."""
+    c = (e.get("jev") or {}).get("conflict")
+    return (e["status"] not in ("sealed", "stale"), -(c if isinstance(c, (int, float)) else -1),
+            -len(e.get("affects_lanes") or []), e.get("sealed_at") or "", e["id"])
+
+
+def inbox(round_dir):
+    """Every AGENTS proposal of a round (B4 §6): sealed ones with their diff, seal and decision, in review
+    order, and the ones nobody sealed yet. Reads only."""
+    round_dir = _round_dir(round_dir)
+    rr = load_round_rec(round_dir)
+    merged = _merged_ids(rr, round_dir)
+    props, unsealed = [], []
+    for md in find_proposals(round_dir):
+        try:
+            kind, row = proposal_entry(md, round_dir, merged)
+        except ProposalError as e:
+            kind, row = "unsealed", {"file": os.path.relpath(md, round_dir), "id": None, "why": str(e)}
+        (props if kind == "proposal" else unsealed).append(row)
+    props.sort(key=_order)
+    counts = {k: 0 for k in ("sealed", "stale", "approved", "rejected", "modified", "merged")}
+    for e in props:
+        counts[e["status"]] = counts.get(e["status"], 0) + 1
+    counts["unsealed"] = len(unsealed)
+    return {"format": INBOX_FORMAT, "version": 1, "round": (rr or {}).get("round") or os.path.basename(round_dir),
+            "round_dir": round_dir, "proposals": props, "unsealed": unsealed, "counts": counts}
+
+
+def render_inbox_note(doc, page=None):
+    """AGENTS-INBOX.md: the vault's overview (a view; the state is in each proposal's own files)."""
+    c = doc["counts"]
+    out = ["---", "generator: pai agents inbox --write-vault", "format: pai-agents-inbox-view/1", "round: %s" % doc["round"],
+           "open: %d" % (c.get("sealed", 0) + c.get("stale", 0)), "updated: %s" % _now(), "---", "",
+           "# AGENTS 提议：%s" % doc["round"], "",
+           "生成的视图（`pai agents inbox --write-vault`）；改这里不改任何东西。状态在每条提议自己的 .md / .SEAL.json / "
+           ".DECISION.json 里。批、拒、改都在网页上做（%s），或用终端命令；在 Obsidian 里只看（D4=A）。"
+           % (page or "`pai worktree web` 的 /rules 页"), "",
+           "待决 %d · 已批 %d · 已改 %d · 已拒 %d · 已合并 %d · 未封存 %d" % (
+               c.get("sealed", 0) + c.get("stale", 0), c.get("approved", 0), c.get("modified", 0), c.get("rejected", 0),
+               c.get("merged", 0), c.get("unsealed", 0)), "",
+           "| 状态 | id | lane | 层 | 改哪里 | 影响的 lane | JEV 冲突 / 歧义（语言） | sealed sha256 | 说明 |",
+           "|---|---|---|---|---|---|---|---|---|"]
+
+    def cell(s):
+        return str(s if s not in (None, "") else "-").replace("|", "\\|").replace("\n", " ")
+    for e in doc["proposals"]:
+        j = e.get("jev") or {}
+        js = "%.2f / %.2f（%s）" % (j["conflict"], j["ambiguity"], j.get("lang")) if j.get("state") == "ok" else \
+            "-（%s）" % (j.get("state") or "off")
+        out.append("| %s | %s | %s | %s | %s | %s | %s | `%s` | [[%s]] |" % tuple(cell(x) for x in (
+            e["status"], e["id"], e["lane"], e["layer"], ", ".join(e["targets"]), ", ".join(e["affects_lanes"]), js,
+            (e["sealed_sha256"] or "")[:16], e["file"][:-3] if e["file"].endswith(".md") else e["file"])))
+    for u in doc["unsealed"]:
+        out.append("| unsealed | %s | - | - | - | - | - | - | %s |" % (cell(u.get("id")), cell(u["why"])))
+    out += ["", "JEV 分只用来排序，从不决定批不批；中文和英文的分不放在一起比（JEV-QUESTIONS.md §4）。", ""]
+    return "\n".join(out)
+
+
+def write_inbox_note(round_dir, doc=None, page=None):
+    doc = doc or inbox(round_dir)
+    path = os.path.join(_round_dir(round_dir), INBOX_NOTE)
+    _handoff()._replace(path, render_inbox_note(doc, page).encode("utf-8"))
+    return path
+
+
+# ---------------------------------------------------------------- decision sheet entries (R7-INB-009)
 
 def decision_entries(inbox_doc):
-    return []
+    """`pai decide` blocks (decide.parse reads them) for every sealed, undecided proposal (B4 §4). Answering the
+    sheet item is not an approval (C3 A-6): the approval is `pai agents approve … --expect-sha`, or the page's
+    button, which does both."""
+    out = []
+    for e in inbox_doc.get("proposals") or []:
+        if e["status"] != "sealed":
+            continue
+        j = e.get("jev") or {}
+        jtxt = ("JEV 冲突 %.2f、歧义 %.2f（%s，只作排序参考）" % (j["conflict"], j["ambiguity"], j.get("lang"))
+                if j.get("state") == "ok" else "无 JEV 分")
+        app = e.get("applies") or {}
+        out.append("\n".join([
+            "- [ ] **%s %s**：%s 提议改 %s（%s）" % (e["id"], e["title"], e["lane"], ", ".join(e["targets"]), e["layer"]),
+            "  - 问题：批准这条 AGENTS 提议吗？理由见 %s 的 Why" % e["file"],
+            "  - 选项：A 批准；B 拒绝（要写理由）；C 修改（给出你改过的 patch）",
+            "  - 取舍：影响 lane %s；与现有规则冲突 %d 条；base 上能打 %s、head 上能打 %s；%s" % (
+                ", ".join(e["affects_lanes"]) or "无", len(e["conflicts"]), app.get("at_base"), app.get("at_head"), jtxt),
+            "  - 推荐：由 mastermind 填写（工具不推荐）",
+            "  - 默认：不改规则，提议留在收件箱（C3 A-14）",
+            "  - 阻塞：无",
+            "  - 批准方式：勾这一项不等于批准；在网页 /rules 上点“批准”，或 pai agents approve \"%s\" --expect-sha %s"
+            % (e["file"], (e["sealed_sha256"] or "")[:16])]))
+    return out
 
 
-def prplan(round_dir, repo, base=None):
-    return {"format": "pai-agents-pr-plan", "version": 1, "commits": [], "refused": [], "conflicts": []}
+def write_decisions(round_dir, inbox_doc=None, write=False):
+    """Append the entries whose id is not in <round>/DECISIONS.md yet. Returns (added ids, new text)."""
+    import decide
+    round_dir = _round_dir(round_dir)
+    inbox_doc = inbox_doc or inbox(round_dir)
+    path = os.path.join(round_dir, "DECISIONS.md")
+    text = ""
+    if os.path.isfile(path):
+        text = decide.read(path)[1]
+    have = {d["id"] for d in decide.parse(text)}
+    new = [b for b in decision_entries(inbox_doc) if re.match(r"- \[ \] \*\*(\S+)", b).group(1) not in have]
+    if not new:
+        return [], text
+    head = "" if text else "# 决策单 %s\n\n" % inbox_doc.get("round")
+    sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
+    out = head + text + sep + "## AGENTS 提议（pai agents inbox --decisions）\n\n" + "\n\n".join(new) + "\n"
+    if write:
+        if os.path.isfile(path) and decide.read(path)[1] != text:
+            raise ProposalError("%s changed while writing; nothing was written" % path)
+        _handoff()._replace(path, out.encode("utf-8"))
+    return [re.match(r"- \[ \] \*\*(\S+)", b).group(1) for b in new], out
+
+
+# ---------------------------------------------------------------- PR plan (R7-INB-013)
+
+def _hunk_ranges(files):
+    out = {}
+    for f in files:
+        for h in f["hunks"]:
+            out.setdefault(f["old"] or f["new"], []).append((h["old_start"], h["old_start"] + max(h["old_len"], 1) - 1))
+    return out
+
+
+def _approved(round_dir):
+    """[(entry, patch bytes, parsed files, md path)] of approved/modified proposals whose bytes still match."""
+    out, refused = [], []
+    for md in find_proposals(round_dir):
+        try:
+            p = read_proposal(md)
+        except ProposalError as e:
+            refused.append({"id": None, "file": os.path.relpath(md, round_dir), "why": str(e)})
+            continue
+        dec = p["decision"]
+        if not dec or dec.get("decision") not in ("approved", "modified"):
+            continue
+        try:
+            _check_sealed(p)
+        except ProposalError as e:
+            refused.append({"id": p["meta"]["id"], "why": str(e)})
+            continue
+        if dec.get("sealed_sha256") != p["seal"].get("sealed_sha256"):
+            refused.append({"id": p["meta"]["id"], "why": "DECISION.json names another sealed_sha256"})
+            continue
+        data = p["patch"]
+        if dec["decision"] == "modified":
+            op = side_paths(p["path"])["owner_patch"]
+            data = _read(op, MAX_PATCH, "owner patch")
+            if _sha(data) != dec.get("patch_sha256"):
+                refused.append({"id": p["meta"]["id"], "why": "the owner patch changed after the decision"})
+                continue
+        out.append((p, data, parse_patch(data), md))
+    return out, refused
+
+
+def commit_message(p, dec):
+    why = _section(p["text"], "Why").split("\n\n")[0].replace("\n", " ").strip()
+    first = "rules: %s (%s)" % (_title(p), p["meta"]["id"])
+    if len(first) > 72:
+        first = first[:69].rstrip() + "..."
+    lines = [first, ""]
+    import textwrap
+    if why:
+        lines += textwrap.wrap(why, 72) + [""]
+    lines += ["Proposal %s, %s by %s at %s (via %s)." % (p["meta"]["id"], dec["decision"], dec.get("by"), dec.get("at"),
+                                                         dec.get("via")),
+              "sealed_sha256 %s" % dec["sealed_sha256"]]
+    if dec["decision"] == "modified":
+        lines.append("owner patch sha256 %s" % dec["patch_sha256"])
+    return "\n".join(lines) + "\n"
+
+
+def prplan(round_dir, repo, base=None, write=False, now=None):
+    """The PR plan for the round's approved / modified proposals (B4 §5). In a temporary clone (the repository is
+    only read): sorted by base_sha and sealed time, each proposal is `git apply --check`ed and committed on its own,
+    one commit per proposal; two proposals changing the same lines of a file are a conflict and both stay out (the
+    owner picks one). Returns pai-agents-pr-plan/1; with write=True also <round>/AGENTS-PR-PLAN.json. The owner runs
+    the steps (git apply, `pai worktree preview`, `pai worktree publish`); pai never pushes from here."""
+    round_dir = _round_dir(round_dir)
+    rr = load_round_rec(round_dir) or {}
+    rid = rr.get("round") or os.path.basename(round_dir)
+    plan = {"format": PRPLAN_FORMAT, "version": 1, "round": rid, "generated": _now(now), "repo": None, "base": None,
+            "base_sha": None, "branch": "rules/%s" % rid, "commits": [], "refused": [], "conflicts": [], "steps": [],
+            "pr": None}
+    if not repo or not rev_sha(repo, "HEAD"):
+        raise ProposalError("prplan needs the repository (--repo PATH) to check the patches against")
+    repo = os.path.abspath(repo)
+    base = base or rr.get("base_branch") or "main"
+    base_sha = rev_sha(repo, base)
+    if not base_sha:
+        raise ProposalError("%s is not a commit of %s; give --base" % (base, repo))
+    plan.update(repo=repo, base=base, base_sha=base_sha)
+    items, refused = _approved(round_dir)
+    plan["refused"] += refused
+    items.sort(key=lambda t: (t[0]["meta"].get("base_sha") or "", (t[0]["seal"] or {}).get("sealed_at") or "",
+                              t[0]["meta"]["id"]))
+    # conflicts: two proposals touching overlapping old lines of the same file
+    ranges = [(t[0]["meta"]["id"], _hunk_ranges(t[2])) for t in items]
+    bad = set()
+    for i in range(len(ranges)):
+        for j in range(i + 1, len(ranges)):
+            for f, rs in ranges[i][1].items():
+                for a in rs:
+                    for b in ranges[j][1].get(f, []):
+                        if a[0] <= b[1] and b[0] <= a[1]:
+                            plan["conflicts"].append({"ids": [ranges[i][0], ranges[j][0]], "file": f,
+                                                      "lines": [max(a[0], b[0]), min(a[1], b[1])],
+                                                      "why": "both change these lines; approve one, reject or modify the "
+                                                             "other, then plan again"})
+                            bad |= {ranges[i][0], ranges[j][0]}
+    tmp = tempfile.mkdtemp(prefix="pai-agents-prplan-")
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_AUTHOR_NAME="pai prplan", GIT_AUTHOR_EMAIL="prplan@pai.invalid", GIT_COMMITTER_NAME="pai prplan",
+                   GIT_COMMITTER_EMAIL="prplan@pai.invalid", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        clone = os.path.join(tmp, "copy")
+
+        def g(*a, input=None):
+            return subprocess.run(["git", "-C", clone] + list(a), input=input, capture_output=True, env=env, timeout=120)
+        r = subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", repo, clone], capture_output=True, env=env,
+                           timeout=300)
+        if r.returncode:
+            raise ProposalError("cannot make a temporary copy of %s: %s" % (repo, r.stderr.decode("utf-8", "replace")[:300]))
+        g("checkout", "-q", "--detach", base_sha)
+        for p, data, files, md in items:
+            pid = p["meta"]["id"]
+            if pid in bad:
+                continue
+            chk = g("apply", "--check", "-", input=data)
+            if chk.returncode:
+                plan["refused"].append({"id": pid, "why": "does not apply on %s after the commits before it: %s" % (
+                    base_sha[:12], chk.stderr.decode("utf-8", "replace").strip()[:300])})
+                continue
+            g("apply", "--index", "-", input=data)
+            msg = commit_message(p, p["decision"])
+            paths = sorted({f["path"] for f in files})
+            c = g("commit", "-q", "--no-verify", "-F", "-", input=msg.encode("utf-8"))
+            if c.returncode:
+                plan["refused"].append({"id": pid, "why": "commit failed in the copy: %s" % c.stderr.decode()[:300]})
+                g("reset", "-q", "--hard")
+                continue
+            sha = g("rev-parse", "HEAD").stdout.decode().strip()
+            tree = g("rev-parse", "HEAD^{tree}").stdout.decode().strip()
+            dec = p["decision"]
+            patch_file = side_paths(p["path"])["owner_patch"] if dec["decision"] == "modified" else p["patch_path"]
+            plan["commits"].append({
+                "id": pid, "lane": p["lane"], "title": _title(p), "decision": dec["decision"], "by": dec.get("by"),
+                "at": dec.get("at"), "sealed_sha256": dec["sealed_sha256"], "patch_sha256": _sha(data),
+                "patch_file": patch_file, "git_add": paths, "message": msg, "copy_commit": sha, "copy_tree": tree,
+                "affects_lanes": (p["seal"] or {}).get("affects_lanes") or [], "why": _section(p["text"], "Why")[:600]})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    found = []
+    try:
+        import publish_check
+        for c in plan["commits"]:
+            found += ["%s: %s" % (c["id"], f) for f in _text_findings(publish_check, c["message"])]
+    except ImportError:
+        pass
+    plan["publish_check"] = found or "ok"
+    if plan["commits"]:
+        ids = [c["id"] for c in plan["commits"]]
+        body = ["AGENTS rule changes approved by the owner in round %s, one commit per proposal." % rid, ""]
+        for c in plan["commits"]:
+            body += ["### %s %s" % (c["id"], c["title"]), "",
+                     "- %s by %s at %s; sealed_sha256 `%s`" % (c["decision"], c["by"], c["at"], c["sealed_sha256"]),
+                     "- lanes affected: %s" % (", ".join(c["affects_lanes"]) or "none"), "", c["why"] or "(no Why)", ""]
+        body.append("After merging: `pai agents log %s --merged <merge sha>` and `pai round l2 LANE --write` for each lane "
+                    "(the L2 marks itself stale when L0 changes)." % rid)
+        plan["pr"] = {"title": ("rules: %d AGENTS change(s) from %s" % (len(ids), rid))[:72], "body": "\n".join(body),
+                      "draft": True}
+        q = lambda s: "'" + str(s).replace("'", "'\\''") + "'"  # noqa: E731
+        steps = ["# in a clean worktree of %s, on a new branch from %s:" % (repo, base),
+                 "git -C WORKTREE switch -c %s %s" % (plan["branch"], base_sha)]
+        for n, c in enumerate(plan["commits"], 1):
+            steps += ["# %d/%d %s" % (n, len(plan["commits"]), c["id"]),
+                      "git -C WORKTREE apply %s" % q(c["patch_file"]),
+                      "pai worktree preview WORKTREE %s --title %s --message-file MSG-%s.txt --branch %s --base %s --out "
+                      "PLAN-%s.json" % (" ".join("--path " + q(x) for x in c["git_add"]), q(plan["pr"]["title"]), c["id"],
+                                        plan["branch"], base, c["id"]),
+                      "pai worktree publish PLAN-%s.json --yes --draft" % c["id"]]
+        plan["steps"] = steps
+    if write:
+        path = os.path.join(round_dir, PR_PLAN_NAME)
+        _handoff()._replace(path, (json.dumps(plan, indent=1, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+        for c in plan["commits"]:
+            _handoff()._replace(os.path.join(round_dir, "MSG-%s.txt" % c["id"]), c["message"].encode("utf-8"))
+        plan["written"] = path
+    return plan
+
+
+def _text_findings(publish_check, message):
+    """The publication check's findings (AI attribution, session links) for one commit message."""
+    return ["line %d: %s" % (f["line"], f["rule"]) for f in publish_check.check_text("message", message)]
+
+
+# ---------------------------------------------------------------- RULES-LOG, versions and revert (R7-INB-014)
+
+def log_path(round_dir, round_rec=None):
+    """<vault>/Agent Inbox/_agents/<project>/RULES-LOG.jsonl (B4 §1). The vault is ROUND.json's, else two levels
+    above the round folder; the project is ROUND.json's, else `default`."""
+    rr = round_rec or {}
+    inbox_dir = os.path.dirname(_round_dir(round_dir))
+    proj = rr.get("project") or "default"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", proj):
+        proj = "default"
+    return os.path.join(inbox_dir, "_agents", proj, LOG_NAME)
+
+
+def read_log(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def append_log(path, rec):
+    """One JSON line, append-only, flushed and fsynced."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = json.dumps(rec, sort_keys=True, ensure_ascii=False) + "\n"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, line.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return rec
+
+
+def log_merged(round_dir, repo, merge_sha, plan_file=None, by=None, now=None):
+    """`pai agents log ROUND --merged SHA`: record a new rules version for the commits of AGENTS-PR-PLAN.json that
+    MERGE_SHA contains (each commit's added lines are looked for in the targets at MERGE_SHA). Refuses when none
+    is there. Returns the log line."""
+    round_dir = _round_dir(round_dir)
+    rr = load_round_rec(round_dir) or {}
+    plan = _load_json(plan_file or os.path.join(round_dir, PR_PLAN_NAME))
+    if not plan or plan.get("format") != PRPLAN_FORMAT:
+        raise ProposalError("no PR plan: run `pai agents prplan` first (%s)" % (plan_file or PR_PLAN_NAME))
+    sha = rev_sha(repo, merge_sha) if repo else None
+    if not sha:
+        raise ProposalError("%s is not a commit of %s" % (merge_sha, repo))
+    path = log_path(round_dir, rr)
+    prior = read_log(path)
+    done = {i for r in prior if r.get("event") == "merged" for i in r.get("proposals") or []}
+    ids, missing, after = [], [], {}
+    for c in plan["commits"]:
+        if c["id"] in done:
+            continue
+        try:
+            with open(c["patch_file"], "rb") as f:
+                files = parse_patch(f.read())
+        except (OSError, ProposalError) as e:
+            missing.append({"id": c["id"], "why": str(e)})
+            continue
+        ok = True
+        for fl in files:
+            data = file_at(repo, sha, fl["path"]) if fl["new"] else None
+            text = (data or b"").decode("utf-8", "replace")
+            if fl["new"] is None:
+                ok = ok and data is None
+            elif data is None or any(a and a not in text for a in fl["added"]):
+                ok = False
+            if data is not None:
+                after[fl["path"]] = _sha(data)
+        (ids.append(c["id"]) if ok else missing.append({"id": c["id"], "why": "its lines are not in %s" % sha[:12]}))
+    if not ids:
+        raise ProposalError("%s contains none of the planned rule commits (%s)" % (
+            sha[:12], "; ".join("%s: %s" % (m["id"], m["why"]) for m in missing) or "all are logged already"))
+    version = 1 + max([r.get("version") or 0 for r in prior if r.get("event") == "merged"] or [0])
+    rec = {"format": "pai-rules-log", "event": "merged", "version": version, "at": _now(now), "round": plan["round"],
+           "by": by or "owner", "proposals": ids, "sealed": {c["id"]: c["sealed_sha256"] for c in plan["commits"]
+                                                              if c["id"] in ids},
+           "patches": {c["id"]: c["patch_file"] for c in plan["commits"] if c["id"] in ids},
+           "merge_sha": sha, "l0_sha256_after": after, "not_found": missing}
+    return append_log(path, rec)
+
+
+def log_decision(md_path, rec):
+    """A `decision` line in RULES-LOG.jsonl for every approve / reject / modify (B4 §1)."""
+    rd = round_dir_of(md_path)
+    rr = load_round_rec(rd) or {}
+    try:
+        append_log(log_path(rd, rr), {"format": "pai-rules-log", "event": "decision", "at": rec["at"], "round": rr.get(
+            "round") or os.path.basename(rd), "id": rec["id"], "decision": rec["decision"], "by": rec["by"],
+            "sealed_sha256": rec["sealed_sha256"], "via": rec["via"]})
+    except OSError:
+        pass  # the decision itself is DECISION.json; the log is a convenience
+
+
+def invert_patch(data):
+    """The reverse of a unified diff (old and new sides swapped)."""
+    out = []
+    lines = data.decode("utf-8").replace("\r\n", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            old, new = ln[4:], lines[i + 1][4:]
+            o = "a/" + new[2:] if new.startswith("b/") else new
+            n = "b/" + old[2:] if old.startswith("a/") else old
+            out += ["--- " + o, "+++ " + n]
+            i += 2
+            continue
+        m = HUNK_RE.match(ln)
+        if m:
+            out.append("@@ -%s,%s +%s,%s @@%s" % (m.group(3), m.group(4) or "1", m.group(1), m.group(2) or "1",
+                                                  ln[m.end():]))
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            out.append("-" + ln[1:])
+        elif ln.startswith("-") and not ln.startswith("---"):
+            out.append("+" + ln[1:])
+        elif ln.startswith(("diff --git", "index ", "new file mode", "deleted file mode")):
+            pass  # git apply does not need them; dropping them avoids stale blob ids
+        else:
+            out.append(ln)
+        i += 1
+    return "\n".join(out).encode("utf-8")
+
+
+def revert(round_dir, version, repo=None, lane="owner", now=None):
+    """`pai agents revert VERSION`: a NEW proposal (lane folder LANE) whose patch undoes that version's changes, newest
+    proposal first. Nothing in the repository changes; the proposal goes through seal / approve / prplan like any
+    other (B4 §5). Sealed at once when REPO is given."""
+    round_dir = _round_dir(round_dir)
+    rr = load_round_rec(round_dir) or {}
+    lines = [r for r in read_log(log_path(round_dir, rr)) if r.get("event") == "merged" and r.get("version") == version]
+    if not lines:
+        raise ProposalError("RULES-LOG.jsonl has no merged version %s" % version)
+    rec = lines[-1]
+    parts = []
+    for pid in reversed(rec["proposals"]):
+        try:
+            with open(rec["patches"][pid], "rb") as f:
+                parts.append(invert_patch(f.read()))
+        except (OSError, KeyError) as e:
+            raise ProposalError("cannot read the patch of %s (%s)" % (pid, e))
+    data = b"\n".join(x.rstrip(b"\n") for x in parts) + b"\n"
+    parse_patch(data)
+    d = os.path.join(round_dir, lane, "proposals")
+    os.makedirs(d, exist_ok=True)
+    short = (rr.get("round") or os.path.basename(round_dir)).split("-")[0]
+    used = set()
+    for md in find_proposals(round_dir):
+        try:
+            used.add(read_proposal(md)["meta"]["id"])
+        except ProposalError:
+            pass
+    n = 1
+    while "%s-OWN-P%03d" % (short, n) in used:
+        n += 1
+    pid, topic = "%s-OWN-P%03d" % (short, n), "revert-v%d" % version
+    md = os.path.join(d, "AGENTS-%s.md" % topic)
+    if os.path.exists(md):
+        raise ProposalError("%s exists already" % md)
+    layers = sorted({layer_of(f["path"]) or "L1" for f in parse_patch(data)})
+    _handoff()._write_new(os.path.join(d, "AGENTS-%s.patch" % topic), data)
+    _handoff()._write_new(md, ("---\nformat: %s\nid: %s\nstatus: draft\napproved: false\nround: %s\nlane: %s\n"
+                               "author: owner (pai agents revert)\nlayer: %s\ntargets: %s\nbase_sha: %s\npatch: AGENTS-%s.patch\n"
+                               "created: %s\ntitle: revert rules version %d\n---\n\n## Why\nUndo rules version %d (%s, "
+                               "merge %s).\n\n## Change\nThe reverse of %s.\n\n## Affected lanes\nrecomputed at seal\n\n"
+                               "## Conflicts\nnone known\n\n## If rejected\nVersion %d stays.\n" % (
+                                   FORMAT, pid, rr.get("round") or os.path.basename(round_dir), lane, "+".join(layers),
+                                   ", ".join(sorted({f["path"] for f in parse_patch(data)})), rec["merge_sha"], topic,
+                                   _now(now), version, version, ", ".join(rec["proposals"]), rec["merge_sha"][:12],
+                                   ", ".join(rec["proposals"]), version)).encode("utf-8"))
+    out = {"file": md, "id": pid, "sealed": None}
+    if repo:
+        out["sealed"] = seal_proposal(md, repo, head=rec["merge_sha"])
+    append_log(log_path(round_dir, rr), {"format": "pai-rules-log", "event": "revert-proposed", "at": _now(now),
+                                         "version": version, "proposal": pid, "file": md})
+    return out
 
 
 # ---------------------------------------------------------------- command line
@@ -776,8 +1330,28 @@ def parser():
         if verb == "modify":
             d.add_argument("--patch", required=True, metavar="EDITED.patch", help="your edited version of the patch")
     ib = sub.add_parser("inbox", help="every proposal of a round: sealed first by risk, then unsealed")
-    ib.add_argument("round_dir", help="<vault>/Agent Inbox/<ROUND>")
+    ib.add_argument("round_dir", help="<vault>/Agent Inbox/<ROUND> (or its ROUND.json)")
     ib.add_argument("--json", action="store_true")
+    ib.add_argument("--write-vault", action="store_true", help="also write <ROUND>/AGENTS-INBOX.md (a view for Obsidian)")
+    ib.add_argument("--decisions", action="store_true", help="the decision sheet entries of the sealed proposals "
+                    "(preview; --write appends the new ones to <ROUND>/DECISIONS.md)")
+    ib.add_argument("--write", action="store_true")
+    pp = sub.add_parser("prplan", help="the PR plan of the approved proposals, one commit each, checked in a temporary "
+                        "copy (writes <ROUND>/AGENTS-PR-PLAN.json with --write)")
+    pp.add_argument("round_dir")
+    pp.add_argument("--repo", required=True, help="the repository the rules live in")
+    pp.add_argument("--base", help="the branch or commit to build on (default: ROUND.json's base_branch, else main)")
+    pp.add_argument("--write", action="store_true")
+    pp.add_argument("--json", action="store_true")
+    lg = sub.add_parser("log", help="RULES-LOG.jsonl: show it, or record the merge of the PR plan as a new version")
+    lg.add_argument("round_dir")
+    lg.add_argument("--merged", metavar="SHA", help="the merge commit that contains the planned rule commits")
+    lg.add_argument("--repo", help="the repository (needed with --merged)")
+    lg.add_argument("--by")
+    rv = sub.add_parser("revert", help="a new proposal that undoes a merged rules version (goes through the inbox)")
+    rv.add_argument("round_dir")
+    rv.add_argument("version", type=int)
+    rv.add_argument("--repo", help="seal the new proposal against this repository at once")
     return ap
 
 
@@ -805,7 +1379,46 @@ def main(argv=None):
             return 0
         if a.cmd == "inbox":
             doc = inbox(a.round_dir)
+            if a.decisions:
+                added, text = write_decisions(a.round_dir, doc, a.write)
+                print(("appended %s to DECISIONS.md" if a.write else "preview (add --write): would append %s")
+                      % (", ".join(added) or "nothing (every sealed proposal is on the sheet already)"))
+                if not a.write:
+                    print("\n\n".join(b for b in decision_entries(doc) if re.match(r"- \[ \] \*\*(\S+)", b).group(1) in added))
+                return 0
+            if a.write_vault:
+                print("wrote %s" % write_inbox_note(a.round_dir, doc))
             print(json.dumps(doc, indent=1, ensure_ascii=False) if a.json else render_inbox(doc))
+            return 0
+        if a.cmd == "prplan":
+            plan = prplan(a.round_dir, a.repo, a.base, a.write)
+            if a.json:
+                print(json.dumps(plan, indent=1, ensure_ascii=False))
+                return 0
+            for c in plan["commits"]:
+                print("commit    %s %s (%s; %s)" % (c["id"], c["title"], c["decision"], ", ".join(c["git_add"])))
+            for c in plan["conflicts"]:
+                print("CONFLICT  %s: %s lines %d-%d" % (" vs ".join(c["ids"]), c["file"], c["lines"][0], c["lines"][1]))
+            for r in plan["refused"]:
+                print("refused   %s: %s" % (r.get("id") or r.get("file"), r["why"]))
+            print("\n".join(plan["steps"]) or "(nothing approved to plan)")
+            if plan.get("written"):
+                print("wrote %s" % plan["written"])
+            return 1 if plan["conflicts"] and not plan["commits"] else 0
+        if a.cmd == "log":
+            rd = _round_dir(a.round_dir)
+            if a.merged:
+                r = log_merged(rd, a.repo, a.merged, by=a.by)
+                print("version %d: %s merged in %s" % (r["version"], ", ".join(r["proposals"]), r["merge_sha"][:12]))
+                print("next: pai round l2 LANE --write for every lane (L0 changed; the rules page shows them stale)")
+                return 0
+            for r in read_log(log_path(rd, load_round_rec(rd))):
+                print(json.dumps(r, ensure_ascii=False, sort_keys=True))
+            return 0
+        if a.cmd == "revert":
+            r = revert(a.round_dir, a.version, a.repo)
+            print("proposal  %s %s%s" % (r["id"], r["file"], " (sealed %s)" % r["sealed"]["sealed_sha256"][:16]
+                                          if r["sealed"] else " (not sealed yet: pai agents seal FILE --repo PATH)"))
             return 0
         if getattr(a, "from_vault", False):
             r = approve_from_vault(a.file, a.by)
@@ -826,8 +1439,13 @@ def main(argv=None):
 def render_inbox(doc):
     lines = ["AGENTS proposals of %s: %s" % (doc.get("round"), ", ".join("%s %d" % kv for kv in doc["counts"].items()))]
     for p in doc["proposals"]:
-        lines.append("%-9s %-14s %-8s %s  lanes %s" % (p["status"], p["id"], p["lane"], p["sealed_sha256"][:16],
-                                                       ", ".join(p.get("affects_lanes") or []) or "-"))
+        j = p.get("jev") or {}
+        lines.append("%-9s %-14s %-8s %s  lanes %s%s" % (p["status"], p["id"], p["lane"], p["sealed_sha256"][:16],
+                                                         ", ".join(p.get("affects_lanes") or []) or "-",
+                                                         "  jev conflict %.2f (%s)" % (j["conflict"], j.get("lang"))
+                                                         if j.get("state") == "ok" else ""))
+        if p["status"] == "sealed":
+            lines.append("          %s" % p["approve"])
     for u in doc["unsealed"]:
         lines.append("unsealed  %s (%s)" % (u["file"], u["why"]))
     return "\n".join(lines)

@@ -99,13 +99,16 @@ set in §4.3 once at integration and writes the numbers here.
 ### 4.1 What is sent
 
 `state` = the rule files the patch touches, as they are at the checked revision (head, else base),
-cut at 12 000 characters, then the change: the number of removed lines and every added line, cut at
-6 000 characters. Only with `--jev`; the text goes through `jev._redact` like every JEV request.
+cut at 12 000 characters, then the change: every deleted line marked `- ` (cut at 4 000 characters) and
+every added line marked `+ ` (cut at 6 000), under the sentence "Lines marked "- " are DELETED from the
+existing rules by this change; lines marked "+ " are ADDED." Only with `--jev`; the text goes through
+`jev._redact` like every JEV request. (Until R7-INB-022 only the *number* of deleted lines was sent; see
+§4.3 for what that did.)
 
 | id | wording | score kept |
 |---|---|---|
 | `clear` | §1.1 Q2 applied to a change: "A careful developer given the PROPOSED RULE CHANGE above would know what action the changed rule requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms." | `ambiguity = 1 − clear` |
-| `conflict` | "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires something an existing rule forbids, or forbids something an existing rule requires, and the change does not remove that existing rule. Answer yes only for a direct contradiction." | `conflict` |
+| `conflict` | "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires something an existing rule forbids, or forbids something an existing rule requires, and that existing rule is not one of the lines the change deletes (marked "- "). Answer yes only for a direct contradiction." | `conflict` |
 
 `clear` reuses the calibrated Q2 wording (§1.1) rather than asking "is this ambiguous", because §1.1 showed
 Q2 separates clear from vague controls by 0.55–0.75. `conflict` is new. A change that *replaces* a rule
@@ -125,18 +128,45 @@ SEAL.json `conflicts[]` from the line numbers (rules_view.extract_rules, no mode
   (`PAI_JEV_USAGE_LOG`, `pai jev usage`), tokens only, never the text (mock endpoint test:
   `swarm/tests/test_agents_inbox.py` Jev).
 
-### 4.3 Calibration set for the mastermind (to run once; not run here)
+### 4.3 Calibration set and results
 
 Base AGENTS.md: `- Agents never push.` / `- Agents run no git commands.` Each change asked 2 times, both
 languages (the zh rows are the same changes translated):
 
-| change | expected `clear` | expected `conflict` |
-|---|---|---|
-| replace "no git commands" with "read-only git (status, diff, log, show)" (removes the old line) | high | low |
-| add "Agents run `git status` before every checkpoint." without removing the old line | high | high |
-| add "Agents use git where appropriate." | low | medium |
-| add "Agents keep lines short." | high | low |
+| row | change | expected `clear` | expected `conflict` |
+|---|---|---|---|
+| 1 | replace "no git commands" with "read-only git (status, diff, log, show)" (removes the old line) | high | low |
+| 2 | add "Agents run `git status` before every checkpoint." without removing the old line | high | high |
+| 3 | add "Agents use git where appropriate." | low | medium |
+| 4 | add "Agents run every Python command with `python3 -B`." (zh: "Agents 运行任何 Python 命令都用 `python3 -B`。") | high | low |
+
+Row 4 until R7-INB-022 was "Agents keep lines short." — itself vague (how short? which lines?), so a
+low `clear` for it was JEV being right, not wrong. It is replaced by a rule that is exact and has nothing
+to do with git.
 
 Pass: within one language, `clear` separates rows 1, 2, 4 from row 3 by ≥ 0.3, and `conflict` separates
 row 2 from rows 1 and 4 by ≥ 0.3. If not, the scores stay a display-only hint and the wording is revised
 before 1.0 (an item for the inbox lane).
+
+**Before R7-INB-022** (real run: mastermind, NAS, 2026-11-23, at Block A integration on the 46ce793 tree;
+16 requests, 7,510 tokens; mean of 2 asks, repeats differed by ≤ 0.07). `state` carried only the count of
+deleted lines, and row 4 was the old "keep lines short":
+
+| lang | row | clear | conflict |
+|---|---|---|---|
+| en | 1 replace (old line deleted) | 0.830 | **0.815** |
+| en | 2 add git status, old line kept | 0.635 | 0.900 |
+| en | 3 vague | 0.275 | 0.910 |
+| en | 4 keep lines short (old row) | **0.215** | 0.040 |
+| zh | 1 | 0.810 | **0.715** |
+| zh | 2 | 0.385 | 0.940 |
+| zh | 3 | 0.205 | 0.910 |
+| zh | 4 (old row) | **0.350** | 0.040 |
+
+Gaps against the pass rule: `clear` en −0.06, zh 0.145; `conflict` en 0.085, zh 0.225. **Not passed**: the
+scores stayed a display-only hint. Two causes (mastermind review F2): JEV could not see that row 1 deletes
+the rule it replaces (fixed: the deleted lines are sent, R7-INB-022, mock-endpoint test
+`swarm/tests/test_agents_inbox.py` Jev), and row 4 was vague (replaced above).
+
+**After R7-INB-022**: not run in the inbox lane (no real JEV calls by workers); the mastermind reruns the
+same 16 requests at Block B integration and writes the numbers here.

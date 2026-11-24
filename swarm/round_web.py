@@ -80,7 +80,10 @@ class Board:
 
 def make_handler(app, board):
     Base = server.make_handler(app)
-    routes = {"/api/round/board": board.board, "/api/round/status": board.status}
+    import rules_web
+    routes = {"/api/round/board": board.board, "/api/round/status": board.status,
+              # R7-INB-010: the same pending list as the decision page, read here only (counts and ids)
+              "/api/round/decisions": lambda q, sid: rules_web.round_decisions(board.load())}
 
     class ReadOnly(Base):
         def do_GET(self):

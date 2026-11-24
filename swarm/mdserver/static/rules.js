@@ -1,25 +1,246 @@
 "use strict";
-// Rules page shell (R7-INB-001). Every value goes into the page as text (textContent), never as HTML.
+// The one decision page of a round (R7-INB-011, AC-3, AC-6) and the rules panel (B3 §3).
+// Every value goes into the page as text (textContent), never as HTML. Every POST carries the CSRF header
+// and the exact sha256 this page showed; the server refuses anything else.
 (function () {
   const $ = (id) => document.getElementById(id);
+  const qs = new URLSearchParams(location.search);
+  const roundQ = qs.get("round") ? "round=" + encodeURIComponent(qs.get("round")) : "";
+  let csrf = "";
+
   function show(err) { const e = $("error"); e.hidden = !err; e.textContent = err || ""; }
-  async function get(path) {
-    const r = await fetch(path, { credentials: "same-origin" });
-    const d = await r.json();
+  function status(t) { $("state").textContent = t || ""; }
+  async function api(method, path, body) {
+    const opt = { method, credentials: "same-origin", headers: { "X-PAI-CSRF": csrf } };
+    if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
+    const r = await fetch(path, opt);
+    let d = {};
+    try { d = await r.json(); } catch (e) { d = { error: String(r.status) }; }
     if (!r.ok) throw new Error(d.error || r.status);
     return d;
   }
-  async function load() {
+  const get = (p) => api("GET", p + (roundQ ? (p.includes("?") ? "&" : "?") + roundQ : ""));
+  const post = (p, b) => api("POST", p, Object.assign({ round: qs.get("round") || "" }, b));
+
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    if (cls) e.className = cls;
+    return e;
+  }
+  function facts(dl, rows) {
+    rows.forEach(([k, v]) => { if (v === undefined || v === null || v === "") return; dl.appendChild(el("dt", k)); dl.appendChild(el("dd", v)); });
+  }
+  function diffBlock(text) {
+    const pre = el("pre", null, "diff");
+    String(text || "").split("\n").forEach((ln) => {
+      const s = el("span", ln + "\n", ln.startsWith("+") && !ln.startsWith("+++") ? "add" : ln.startsWith("-") && !ln.startsWith("---") ? "del" : "");
+      pre.appendChild(s);
+    });
+    return pre;
+  }
+  function button(text, cls, fn) {
+    const b = el("button", text, cls);
+    b.type = "button";
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try { await fn(); } catch (e) { show(String(e.message || e)); } finally { b.disabled = false; }
+    });
+    return b;
+  }
+  function jevText(j) {
+    if (!j || j.state !== "ok") return "无（" + ((j && j.state) || "off") + "）";
+    return "冲突 " + j.conflict.toFixed(2) + " · 歧义 " + j.ambiguity.toFixed(2) + "（只用来排序；只和同语言的比）";
+  }
+
+  // ---- pending: proposals ------------------------------------------------------------------
+  function proposalCard(p, sheetItem) {
+    const c = el("article", null, "card" + (p.status === "stale" ? " stale" : ""));
+    c.id = "p-" + p.id;
+    const h = el("header");
+    h.appendChild(el("span", p.id, "id"));
+    h.appendChild(el("strong", p.title));
+    h.appendChild(el("span", p.lane + " · " + p.layer + " · " + p.status, "muted"));
+    if (p.jev && p.jev.lang) h.appendChild(el("span", p.jev.lang, "lang"));
+    c.appendChild(h);
+    const dl = el("dl");
+    facts(dl, [["改哪里", (p.targets || []).join(", ")], ["为什么", p.why], ["改什么", p.change], ["不批的话", p.if_rejected],
+      ["影响的 lane", (p.affects || []).map((a) => a.lane + "（" + a.why + "）").join("；") || "无"],
+      ["能不能打上", "base " + p.applies.at_base + " · head " + p.applies.at_head],
+      ["和现有规则冲突", (p.conflicts || []).map((x) => x.file + ":" + x.line + " " + (x.text || x.rule) + "（" + x.note + "）").join("；") || "无"],
+      ["JEV", jevText(p.jev)], ["提醒", (p.lint || []).map((w) => w.message).join("；")],
+      ["文件", p.file], ["封存", (p.checkpoint || "") + " " + (p.sealed_at || "")]]);
+    c.appendChild(dl);
+    c.appendChild(el("div", p.diff_is + (p.diff_truncated ? "（只显示前一部分）" : ""), "muted"));
+    c.appendChild(diffBlock(p.diff));
+    const shaLine = el("p");
+    shaLine.appendChild(el("span", "你批的是 sealed_sha256 "));
+    shaLine.appendChild(el("span", p.sealed_sha256, "sha"));
+    c.appendChild(shaLine);
+    if (p.status === "stale") {
+      c.appendChild(el("p", "封存之后内容被改过（approval: stale），不能批。拒绝它，或者让 worker 交一个新 id 的提议。", "banner warn"));
+    }
+    if (sheetItem) c.appendChild(el("p", "决策单 " + sheetItem.sheet + " 里有同一 id 的一项：点下面的按钮会同时勾掉它（勾决策单本身不算批准）。", "muted"));
+    const reason = el("input"); reason.type = "text"; reason.placeholder = "拒绝或修改的理由（拒绝必填）";
+    const edit = el("textarea"); edit.value = p.diff || ""; edit.hidden = true; edit.setAttribute("aria-label", "你改过的 patch");
+    const acts = el("div", null, "actions");
+    const answer = sheetItem ? { sheet: sheetItem.sheet, sha: sheetItem.sha } : undefined;
+    async function act(action, extra) {
+      const verb = { approve: "批准", reject: "拒绝", modify: "按你的 patch 修改并批准" }[action];
+      if (!window.confirm(verb + " " + p.id + "？\nsealed_sha256 " + p.sealed_sha256)) return;
+      const r = await post("/api/rules/decide", Object.assign({ id: p.id, file: p.file, action, expect_sha: p.sealed_sha256,
+        reason: reason.value || undefined, answer }, extra || {}));
+      status(p.id + "：" + r.state + (r.answer ? "；决策单 " + r.answer.state : ""));
+      await loadPending();
+    }
+    if (p.status === "sealed") acts.appendChild(button("批准", "primary", () => act("approve")));
+    acts.appendChild(button("拒绝", "", () => {
+      if (!reason.value.trim()) { reason.focus(); throw new Error("拒绝要写理由"); }
+      return act("reject");
+    }));
+    if (p.status === "sealed") {
+      acts.appendChild(button("修改…", "ghost", async () => {
+        if (edit.hidden) { edit.hidden = false; edit.focus(); return; }
+        await act("modify", { patch: edit.value });
+      }));
+    }
+    c.appendChild(reason);
+    c.appendChild(edit);
+    c.appendChild(acts);
+    return c;
+  }
+
+  // ---- pending: handoffs and decision sheet items ----------------------------------------------
+  function handoffCard(h) {
+    const c = el("article", null, "card" + (h.approval === "stale" ? " stale" : ""));
+    const hd = el("header");
+    hd.appendChild(el("span", h.id, "id"));
+    hd.appendChild(el("span", (h.title || "") + " · " + (h.status || ""), "muted"));
+    c.appendChild(hd);
+    const dl = el("dl");
+    facts(dl, [["文件夹", h.dir + "/HANDOFF.md（在 Obsidian 里读全文）"], ["问题", (h.problems || []).join("；")]]);
+    c.appendChild(dl);
+    const s = el("p"); s.appendChild(el("span", "你批的是正文 sha256 ")); s.appendChild(el("span", h.sha, "sha")); c.appendChild(s);
+    const reason = el("input"); reason.type = "text"; reason.placeholder = "拒绝的理由（必填）";
+    const acts = el("div", null, "actions");
+    const act = async (action) => {
+      if (action === "reject" && !reason.value.trim()) { reason.focus(); throw new Error("拒绝要写理由"); }
+      if (!window.confirm((action === "approve" ? "批准" : "拒绝") + "交接 " + h.id + "？\nsha256 " + h.sha)) return;
+      const r = await post("/api/round/handoff", { dir: h.dir, action, expect_sha: h.sha, reason: reason.value || undefined });
+      status(h.id + "：" + r.state);
+      await loadPending();
+    };
+    acts.appendChild(button("批准交接", "primary", () => act("approve")));
+    acts.appendChild(button("拒绝", "", () => act("reject")));
+    c.appendChild(reason);
+    c.appendChild(acts);
+    return c;
+  }
+  function decisionCard(d) {
+    const c = el("article", null, "card");
+    const hd = el("header");
+    hd.appendChild(el("span", d.id, "id"));
+    hd.appendChild(el("strong", d.title));
+    c.appendChild(hd);
+    if (d.text) c.appendChild(el("p", d.text));
+    const f = d.fields || {};
+    const dl = el("dl");
+    facts(dl, [["选项", f.options], ["取舍", f.tradeoffs], ["推荐", f.recommendation], ["默认", f.default], ["阻塞", f.blocks],
+      ["决策单", d.sheet]]);
+    c.appendChild(dl);
+    const s = el("p"); s.appendChild(el("span", "这一项的 sha ")); s.appendChild(el("span", d.sha.slice(0, 12), "sha")); c.appendChild(s);
+    const choice = el("input"); choice.type = "text"; choice.placeholder = "你的选择，例如 A（必填）";
+    const note = el("input"); note.type = "text"; note.placeholder = "备注（可选）";
+    const acts = el("div", null, "actions");
+    acts.appendChild(button("回答", "primary", async () => {
+      if (!choice.value.trim()) { choice.focus(); throw new Error("先写你的选择"); }
+      const r = await post("/api/round/answer", { sheet: d.sheet, id: d.id, sha: d.sha, choice: choice.value.trim(), note: note.value || undefined });
+      status(d.id + "：" + r.state);
+      await loadPending();
+    }));
+    c.appendChild(choice); c.appendChild(note); c.appendChild(acts);
+    return c;
+  }
+
+  async function loadPending() {
+    const d = await get("/api/round/decisions");
+    $("round-name").textContent = d.round;
+    $("counts").textContent = "提议 " + d.counts.proposal + " · 交接 " + d.counts.handoff + " · 决策 " + d.counts.decision;
+    const items = d.pending || [];
+    const sheetFor = {};
+    items.filter((x) => x.kind === "decision" && x.proposal).forEach((x) => { sheetFor[x.proposal] = x; });
+    const fill = (id, list, make) => { const box = $(id); box.textContent = ""; list.forEach((x) => box.appendChild(make(x))); if (!list.length) box.appendChild(el("p", "无", "muted")); };
+    fill("proposals", items.filter((x) => x.kind === "proposal"), (p) => proposalCard(p, sheetFor[p.id]));
+    fill("handoffs", items.filter((x) => x.kind === "handoff"), handoffCard);
+    fill("decisions", items.filter((x) => x.kind === "decision" && !x.proposal), decisionCard);
+    $("none").hidden = items.length > 0;
+    const un = d.unsealed_proposals || [];
+    $("unsealed-box").hidden = !un.length;
+    $("unsealed").textContent = "";
+    un.forEach((u) => $("unsealed").appendChild(el("li", (u.id || "?") + " · " + u.file + " · " + u.why)));
+  }
+
+  // ---- the rules panel -------------------------------------------------------------------------
+  async function loadRules() {
+    const wt = $("wt").value;
+    if (!wt) return;
+    const agent = $("agent").value;
+    const d = await get("/api/rules/effective?wt=" + encodeURIComponent(wt) + (agent ? "&agent=" + agent : ""));
+    const tb = $("files").querySelector("tbody");
+    tb.textContent = "";
+    ((d.loader || {}).files || []).forEach((f) => {
+      const tr = el("tr");
+      [f.path, f.role || "-", f.loaded ? "是" : "否", (f.how || "-") + (f.via ? "（" + f.via + "）" : ""), (f.evidence || "") + (f.why ? "；" + f.why : "")]
+        .forEach((v, i) => tr.appendChild(el("td", v, !f.loaded && i === 0 ? "unloaded" : "")));
+      tb.appendChild(tr);
+    });
+    $("warnings").textContent = "";
+    ((d.loader || {}).warnings || []).forEach((w) => $("warnings").appendChild(el("li", w.code + "：" + w.message, w.level === "red" ? "red" : "")));
+    const st = d.staleness;
+    $("stale").hidden = !(st && st.stale);
+    $("stale").textContent = st && st.stale ? "L0 或 lane 定义变了，这条 lane 的 L2 已过期：pai round l2 " + (d.lane || "LANE") + " --write" : "";
+    const rules = d.rules || [];
+    $("rules-empty").hidden = rules.length > 0;
+    const c = d.counts || {};
+    $("rule-counts").textContent = "L0 " + (c.L0 || 0) + " · L1 " + (c.L1 || 0) + " · L2 " + (c.L2 || 0);
+    const box = $("rules");
+    box.textContent = "";
+    const bySection = {};
+    rules.forEach((r) => { (bySection[r.section || "（无标题）"] = bySection[r.section || "（无标题）"] || []).push(r); });
+    Object.keys(bySection).forEach((sec) => {
+      box.appendChild(el("h4", sec));
+      bySection[sec].forEach((r) => {
+        const row = el("div", null, "rule " + r.layer);
+        row.appendChild(el("span", null, "bar"));
+        const body = el("div");
+        body.appendChild(el("div", r.text));
+        const s = r.source || {};
+        body.appendChild(el("div", r.layer + " · " + r.origin + " · " + s.file + ":" + s.line + (r.applies && r.applies !== "always" ? " · " + r.applies : "") +
+          ((r.flags || []).length ? " · " + r.flags.join(", ") : ""), "src"));
+        row.appendChild(body);
+        box.appendChild(row);
+      });
+    });
+    $("conflicts").textContent = "";
+    (d.conflicts || []).forEach((x) => $("conflicts").appendChild(el("li", x.kind + "：" + (x.rules || []).join(", ") + " ↔ " + x.with + "（" + x.note + "）")));
+    if (!(d.conflicts || []).length) $("conflicts").appendChild(el("li", "无", "muted"));
+  }
+
+  async function start() {
     try {
-      const wts = await get("/api/wt/list");
+      const s = await api("GET", "/api/session");
+      csrf = s.csrf;
+      const wts = await api("GET", "/api/wt/list");
       const sel = $("wt");
       sel.textContent = "";
-      (wts.worktrees || []).forEach((w) => { const o = document.createElement("option"); o.value = w.path; o.textContent = w.label || w.path; sel.appendChild(o); });
-      if (sel.value) $("effective").textContent = JSON.stringify(await get("/api/rules/effective?wt=" + encodeURIComponent(sel.value)), null, 1);
-      sel.onchange = load;
-      try { $("inbox").textContent = JSON.stringify(await get("/api/rules/inbox"), null, 1); } catch (e) { $("inbox").textContent = String(e.message || e); }
+      (wts.worktrees || []).forEach((w) => { const o = el("option", w.label || w.path); o.value = w.path; sel.appendChild(o); });
+      if (qs.get("wt")) sel.value = qs.get("wt");
+      sel.addEventListener("change", () => loadRules().catch((e) => show(String(e.message || e))));
+      $("agent").addEventListener("change", () => loadRules().catch((e) => show(String(e.message || e))));
+      $("reload").addEventListener("click", () => { show(""); loadPending().catch((e) => show(String(e.message || e))); });
+      await Promise.all([loadPending(), loadRules()]);
       show("");
     } catch (e) { show(String(e.message || e)); }
   }
-  load();
+  start();
 })();

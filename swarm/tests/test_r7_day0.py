@@ -176,10 +176,11 @@ class Inbox(unittest.TestCase):               # lane: rules (R7-RUL) or inbox
     def _proposal(self, t):
         d = os.path.join(t, "R7-T", "a", "proposals")
         os.makedirs(d)
-        open(os.path.join(d, "AGENTS-x.md"), "w").write(
-            "---\nformat: pai-agents-proposal/1\nid: R7-T-P001\nstatus: draft\nlayer: L0\ntargets: AGENTS.md\n"
-            "patch: AGENTS-x.patch\n---\n\n## Why\nw\n")
-        open(os.path.join(d, "AGENTS-x.patch"), "w").write("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,2 @@\n # r\n+- new\n")
+        with open(os.path.join(d, "AGENTS-x.md"), "w") as f:
+            f.write("---\nformat: pai-agents-proposal/1\nid: R7-T-P001\nstatus: draft\nlayer: L0\ntargets: AGENTS.md\n"
+                    "patch: AGENTS-x.patch\n---\n\n## Why\nw\n")
+        with open(os.path.join(d, "AGENTS-x.patch"), "w") as f:
+            f.write("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,2 @@\n # r\n+- new\n")
         return os.path.join(d, "AGENTS-x.md")
 
     def test_unsealed_proposal_is_listed(self):
@@ -203,12 +204,33 @@ class Inbox(unittest.TestCase):               # lane: rules (R7-RUL) or inbox
         with tempfile.TemporaryDirectory() as t:
             md = self._proposal(t)
             p = md.replace(".md", ".patch")
-            open(p, "w").write("--- a/src/x.py\n+++ b/src/x.py\n@@ -1 +1 @@\n-a\n+b\n")
+            with open(p, "w") as f:
+                f.write("--- a/src/x.py\n+++ b/src/x.py\n@@ -1 +1 @@\n-a\n+b\n")
             with self.assertRaisesRegex(agents_inbox.ProposalError, "L0/L1"):
                 agents_inbox.seal_proposal(md)
 
     def test_prplan_one_commit_per_approved_proposal(self):
-        self.assertEqual(agents_inbox.prplan("/nonexistent", "/nonexistent")["commits"], ["?"])  # placeholder: R7 fills
+        """B4 §5: two approved proposals -> two commits in a temporary copy, one each, the repository untouched."""
+        with tempfile.TemporaryDirectory() as t:
+            r, _ = repo_with({"AGENTS.md": "# r\n- a\n- b\n- c\n- d\n"}, t)
+            md1 = self._proposal(t)
+            d = os.path.dirname(md1)
+            with open(os.path.join(d, "AGENTS-x.patch"), "w") as f:
+                f.write("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,2 +1,3 @@\n # r\n+- new\n - a\n")
+            with open(os.path.join(d, "AGENTS-y.md"), "w") as f:
+                f.write("---\nformat: pai-agents-proposal/1\nid: R7-T-P002\nstatus: draft\nlayer: L0\n"
+                        "targets: AGENTS.md\npatch: AGENTS-y.patch\n---\n\n## Why\ny\n")
+            with open(os.path.join(d, "AGENTS-y.patch"), "w") as f:
+                f.write("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -4,2 +4,2 @@\n - c\n-- d\n+- e\n")
+            for md in (md1, os.path.join(d, "AGENTS-y.md")):
+                agents_inbox.decide_proposal(md, "approved", agents_inbox.seal_proposal(md, r)["sealed_sha256"])
+            refs = git(r, "for-each-ref")
+            plan = agents_inbox.prplan(os.path.join(t, "R7-T"), r)
+            self.assertEqual(sorted(c["id"] for c in plan["commits"]), ["R7-T-P001", "R7-T-P002"])
+            self.assertEqual(len({c["copy_commit"] for c in plan["commits"]}), 2)
+            self.assertEqual([c["git_add"] for c in plan["commits"]], [["AGENTS.md"], ["AGENTS.md"]])
+            self.assertEqual((plan["conflicts"], plan["refused"]), ([], []))
+            self.assertEqual((git(r, "for-each-ref"), git(r, "status", "--porcelain")), (refs, ""))
 
 
 if __name__ == "__main__":

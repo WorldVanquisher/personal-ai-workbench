@@ -12,6 +12,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import agents_inbox as ai  # noqa: E402
+sys.path.insert(0, os.path.dirname(HERE))
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.invalid")
@@ -149,13 +150,23 @@ class Seal(unittest.TestCase):
 
 
 class AffectsLanes(unittest.TestCase):
+    # The ROUND.json lane shape of R7-RUL-003 (rules/NOTES-FOR-inbox.md, final for Block A): def without name,
+    # scope merged one level deep (write / append_only / read), def_sha256, l2 null until R7-RUL-010.
     ROUND = {"format": "pai-round", "version": 1, "round": "R7-T", "base_sha": None, "lanes": [
-        {"name": "rules", "def": {"scope": {"write": ["swarm/lane_l2.py"], "append_only": ["release/allowlist.txt"]}}},
-        {"name": "inbox", "def": {"scope": {"write": ["swarm/agents_inbox.py", "internal/extractor/"]}}},
-        {"name": "docs", "def": {"scope.write": ["docs/"], "contracts": ["docs/contracts/style.md"]}}]}
+        {"name": "rules", "def": {"prefix": "R7-RUL", "items": "R7-RUL-001..R7-RUL-020", "agent": "claude", "contracts": [],
+                                  "scope": {"write": ["swarm/lane_l2.py"], "append_only": ["release/allowlist.txt"],
+                                            "read": ["internal/"]}},
+         "def_sha256": "0" * 64, "l2": None},
+        {"name": "inbox", "def": {"prefix": "R7-INB", "agent": "claude", "contracts": [],
+                                  "scope": {"write": ["swarm/agents_inbox.py", "internal/extractor/"]}},
+         "def_sha256": "1" * 64, "l2": None},
+        {"name": "docs", "def": {"prefix": "R7-DOC", "agent": "codex", "contracts": ["docs/contracts/style.md"],
+                                 "scope": {"write": ["docs/"]}}, "def_sha256": "2" * 64, "l2": None}]}
     SPLIT = {"format": "pai-agents-split", "dests": [
         {"file": "AGENTS.md", "layer": "constitution"},
-        {"file": "docs/contracts/extraction.md", "layer": "contract", "paths": ["internal/extractor/**"]},
+        {"file": "docs/contracts/extraction.md", "layer": "contract",
+         "paths": ["internal/extractor/**", "/speaking/*", "`SPEAKING_*`", "web extractor"],
+         "triggers": "routes /speaking/*, env SPEAKING_*"},
         {"file": "docs/contracts/style.md", "layer": "contract", "paths": ["web/"]}],
         "segments": [{"id": "S1", "lines": [1, 4], "layer": "constitution", "dest": {"file": "AGENTS.md"}},
                      {"id": "S2", "lines": [5, 9], "layer": "contract", "dest": {"file": "docs/contracts/extraction.md"}}]}
@@ -173,6 +184,19 @@ class AffectsLanes(unittest.TestCase):
         p = "--- a/docs/contracts/style.md\n+++ b/docs/contracts/style.md\n@@ -1 +1 @@\n-a\n+b\n"
         got = ai.affects_lanes(self.files(p), self.ROUND, self.SPLIT)
         self.assertEqual([(a["lane"], a["why"].split()[0]) for a in got], [("docs", "lists")])
+
+    def test_triggers_and_non_path_entries_are_never_matched(self):
+        rnd = {"lanes": [{"name": "api", "def": {"scope": {"write": ["/speaking/handler.go", "speaking/"]}}}]}
+        p = "--- a/docs/contracts/extraction.md\n+++ b/docs/contracts/extraction.md\n@@ -1 +1 @@\n-v1\n+v2\n"
+        self.assertEqual(ai.affects_lanes(self.files(p), rnd, self.SPLIT), [])
+        self.assertFalse(ai.is_path_glob("`SPEAKING_*`") or ai.is_path_glob("/speaking/*") or ai.is_path_glob("a b"))
+
+    def test_lane_without_def_is_unknown_for_a_contract(self):
+        rnd = {"lanes": [{"name": "old", "worktree": "/x"}]}
+        p = "--- a/docs/contracts/style.md\n+++ b/docs/contracts/style.md\n@@ -1 +1 @@\n-a\n+b\n"
+        got = ai.affects_lanes(self.files(p), rnd, self.SPLIT)
+        self.assertEqual(got[0]["lane"], "old")
+        self.assertTrue(got[0]["why"].startswith("unknown"))
 
     def test_no_round_no_lanes(self):
         self.assertEqual(ai.affects_lanes(self.files(PATCH), None, None), [])
@@ -235,8 +259,14 @@ class Jev(unittest.TestCase):
                     os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
             self.assertEqual(rec["jev"]["state"], "ok")
             self.assertEqual((rec["jev"]["ambiguity"], rec["jev"]["conflict"], rec["jev"]["lang"]), (0.2, 0.64, "en"))
-            self.assertIn("EXISTING RULES", MockJev.seen[-1]["state"])
-            self.assertIn("Agents run no git commands", MockJev.seen[-1]["state"])
+            state = MockJev.seen[-1]["state"]
+            self.assertIn("EXISTING RULES", state)
+            # R7-INB-022: the deleted rule itself is sent, marked as deleted, not only a count of deleted lines
+            change = state.split("PROPOSED RULE CHANGE", 1)[1]
+            self.assertIn('Lines marked "- " are DELETED', change)
+            self.assertIn("\n- - Agents run no git commands.\n", change)
+            self.assertIn("\n+ - Agents may run read-only git (status, diff, log, show).", change)
+            self.assertIn('lines the change deletes (marked "- ")', MockJev.seen[-1]["questions"]["conflict"]["instructions"])
             line = json.loads(rd(usage).splitlines()[-1])
             self.assertEqual((line["kind"], line["input_tokens"]), ("agents-proposal", 321))
 
@@ -427,6 +457,214 @@ class HandoffSealHook(unittest.TestCase):
                                     "--dry-run")
         self.assertEqual(rc, 0, out + err)
         self.assertFalse(os.path.exists(md[:-3] + ".SEAL.json"))
+
+
+PATCH2 = ("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -7,3 +7,4 @@\n \n ## Style\n - Short lines.\n"
+          "+- Agents run every Python command with python3 -B.\n")
+PATCH_CLASH = ("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -4,2 +4,2 @@\n - Agents never push.\n"
+               "-- Agents run no git commands.\n+- Agents run git only when the owner asks.\n")
+
+
+class Round(unittest.TestCase):
+    """A repository, a round folder with ROUND.json and helpers to seal and decide proposals."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.t])
+        self.repo, self.base = make_repo(self.t)
+        self.rd = os.path.join(self.t, "vault", "Agent Inbox", "R7-T")
+        os.makedirs(self.rd)
+        wr(os.path.join(self.rd, "ROUND.json"), json.dumps({
+            "format": "pai-round", "version": 1, "round": "R7-T", "project": "demo", "base_branch": "main",
+            "base_sha": self.base, "lanes": [
+                {"name": "rules", "def": {"scope": {"write": ["swarm/"]}}, "def_sha256": "0" * 64, "l2": None},
+                {"name": "inbox", "def": {"scope": {"write": ["web/"]}}, "def_sha256": "1" * 64, "l2": None}]}))
+
+    def sealed(self, lane="rules", topic="readonly-git", pid="R7-RUL-P001", patch=PATCH, jev=None):
+        md = write_proposal(self.rd, lane=lane, topic=topic, pid=pid, patch=patch, base=self.base)
+        ask = (lambda s, q: {"clear": {"noul": 0.9}, "conflict": {"noul": jev}}) if jev is not None else None
+        rec = ai.seal_proposal(md, self.repo, use_jev=jev is not None, jev_ask=ask)
+        return md, rec["sealed_sha256"]
+
+    def approve(self, *specs):
+        out = []
+        for lane, topic, pid, patch in specs:
+            md, sha = self.sealed(lane=lane, topic=topic, pid=pid, patch=patch)
+            ai.decide_proposal(md, "approve", sha)
+            out.append(md)
+        return out
+
+
+class InboxList(Round):
+    def test_order_status_and_counts(self):
+        a, sa = self.sealed(jev=0.2)
+        b, sb = self.sealed(lane="inbox", topic="python", pid="R7-INB-P001", patch=PATCH2, jev=0.9)
+        c, sc = self.sealed(lane="inbox", topic="clash", pid="R7-INB-P002", patch=PATCH_CLASH)
+        write_proposal(self.rd, lane="inbox", topic="draft", pid="R7-INB-P003")
+        ai.decide_proposal(c, "reject", sc, reason="no")
+        doc = ai.inbox(self.rd)
+        self.assertEqual([e["id"] for e in doc["proposals"]], ["R7-INB-P001", "R7-RUL-P001", "R7-INB-P002"])
+        self.assertEqual([e["status"] for e in doc["proposals"]], ["sealed", "sealed", "rejected"])
+        self.assertEqual(doc["counts"]["sealed"], 2)
+        self.assertEqual(doc["counts"]["rejected"], 1)
+        self.assertEqual(doc["unsealed"][0]["id"], "R7-INB-P003")
+        e = doc["proposals"][1]
+        self.assertIn("-- Agents run no git commands.", e["diff"])
+        self.assertEqual(e["affects_lanes"], ["rules", "inbox"])
+        self.assertEqual((e["applies"]["at_base"], e["applies"]["at_head"]), (True, True))
+        self.assertIn("--expect-sha " + sa[:16], e["approve"])
+        self.assertEqual(e["file"], os.path.join("rules", "proposals", "AGENTS-readonly-git.md"))
+
+    def test_changed_after_seal_is_stale_and_inbox_writes_nothing(self):
+        md, _ = self.sealed()
+        with open(md, "a") as f:
+            f.write("edited\n")
+        before = rd(md)
+        self.assertEqual(ai.inbox(self.rd)["proposals"][0]["status"], "stale")
+        self.assertEqual(rd(md), before)
+
+    def test_inbox_note_is_a_view(self):
+        self.sealed(jev=0.4)
+        path = ai.write_inbox_note(self.rd)
+        text = rd(path)
+        self.assertEqual(path, os.path.join(self.rd, "AGENTS-INBOX.md"))
+        self.assertIn("| sealed | R7-RUL-P001 | rules | L0 | AGENTS.md | rules, inbox | 0.40 / 0.10（en）", text)
+        self.assertIn("open: 1", text)
+        self.assertIn("改这里不改任何东西", text)
+
+    def test_cli_inbox_and_write_vault(self):
+        self.sealed()
+        cli = [sys.executable, "-B", os.path.join(os.path.dirname(HERE), "agents_inbox.py")]
+        r = subprocess.run(cli + ["inbox", os.path.join(self.rd, "ROUND.json"), "--write-vault"], capture_output=True,
+                           text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sealed    R7-RUL-P001", r.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.rd, "AGENTS-INBOX.md")))
+
+
+class DecisionSheet(Round):
+    def test_entries_parse_with_pai_decide_and_are_appended_once(self):
+        import decide
+        self.sealed()
+        md2, s2 = self.sealed(lane="inbox", topic="python", pid="R7-INB-P001", patch=PATCH2)
+        ai.decide_proposal(md2, "approve", s2)
+        sheet = os.path.join(self.rd, "DECISIONS.md")
+        wr(sheet, "# 决策单\n\n- [ ] **R7-D9 别的事**：x\n  - 选项：A；B\n")
+        added, _ = ai.write_decisions(self.rd, write=True)
+        self.assertEqual(added, ["R7-RUL-P001"])  # the approved one needs no decision any more
+        items = {d["id"]: d for d in decide.parse(rd(sheet))}
+        self.assertEqual(set(items), {"R7-D9", "R7-RUL-P001"})
+        d = items["R7-RUL-P001"]
+        self.assertFalse(d["answered"])
+        self.assertEqual(d["title"], "readonly git")
+        self.assertTrue(d["fields"]["default"].startswith("不改规则"))
+        self.assertIn("A 批准", d["fields"]["options"])
+        self.assertEqual(ai.write_decisions(self.rd, write=True)[0], [])
+        open_ids = [x["id"] for x in decide.open_items(sheet)]
+        self.assertEqual(open_ids, ["R7-D9", "R7-RUL-P001"])
+
+    def test_answering_the_sheet_is_not_an_approval(self):
+        import decide
+        self.sealed()
+        ai.write_decisions(self.rd, write=True)
+        sheet = os.path.join(self.rd, "DECISIONS.md")
+        d = [x for x in decide.parse(rd(sheet)) if x["id"] == "R7-RUL-P001"][0]
+        decide.answer(sheet, d["id"], d["sha"][:12], "A 批准", write=True)
+        self.assertEqual(ai.inbox(self.rd)["proposals"][0]["status"], "sealed")
+
+
+class PrPlan(Round):
+
+    def test_one_commit_per_approved_proposal_and_repo_untouched(self):
+        self.approve(("rules", "readonly-git", "R7-RUL-P001", PATCH), ("inbox", "python", "R7-INB-P001", PATCH2))
+        self.sealed(lane="inbox", topic="pending", pid="R7-INB-P009", patch=PATCH2.replace("python3 -B", "pytest"))
+        refs = git(self.repo, "for-each-ref")
+        plan = ai.prplan(self.rd, self.repo, write=True)
+        # order: base_sha, then sealed_at, then id
+        self.assertEqual(sorted(c["id"] for c in plan["commits"]), ["R7-INB-P001", "R7-RUL-P001"])
+        self.assertEqual(plan["commits"], sorted(plan["commits"], key=lambda c: (
+            json.loads(rd(os.path.join(self.rd, c["lane"], "proposals", os.path.basename(c["patch_file"])[:-6]
+                                       + ".SEAL.json")))["sealed_at"], c["id"])))
+        self.assertEqual(plan["conflicts"], [])
+        self.assertEqual(plan["branch"], "rules/R7-T")
+        self.assertEqual(plan["base_sha"], self.base)
+        for c in plan["commits"]:
+            self.assertEqual(c["git_add"], ["AGENTS.md"])
+            self.assertTrue(c["message"].startswith("rules: "))
+            self.assertIn("sealed_sha256 " + c["sealed_sha256"], c["message"])
+            self.assertLessEqual(len(c["message"].split("\n")[0]), 72)
+        self.assertEqual(plan["publish_check"], "ok")
+        self.assertIn("pai worktree publish PLAN-R7-INB-P001.json --yes --draft", plan["steps"])
+        self.assertEqual(git(self.repo, "for-each-ref"), refs)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(len(json.loads(rd(os.path.join(self.rd, "AGENTS-PR-PLAN.json")))["commits"]), 2)
+        self.assertTrue(os.path.isfile(os.path.join(self.rd, "MSG-R7-RUL-P001.txt")))
+
+    def test_same_lines_are_a_conflict_and_stay_out(self):
+        self.approve(("rules", "readonly-git", "R7-RUL-P001", PATCH), ("inbox", "clash", "R7-INB-P002", PATCH_CLASH),
+                     ("inbox", "python", "R7-INB-P001", PATCH2))
+        plan = ai.prplan(self.rd, self.repo)
+        self.assertEqual([c["id"] for c in plan["commits"]], ["R7-INB-P001"])
+        self.assertEqual(sorted(plan["conflicts"][0]["ids"]), ["R7-INB-P002", "R7-RUL-P001"])
+        self.assertEqual(plan["conflicts"][0]["file"], "AGENTS.md")
+
+    def test_modified_uses_the_owner_patch_and_stale_is_refused(self):
+        md, sha = self.sealed()
+        edited = PATCH.replace("(status, diff, log, show)", "(status and diff only)").encode()
+        ai.decide_proposal(md, "modify", sha, patch=edited)
+        md2 = self.approve(("inbox", "python", "R7-INB-P001", PATCH2))[0]
+        with open(md2, "a") as f:
+            f.write("changed after approval\n")
+        plan = ai.prplan(self.rd, self.repo)
+        self.assertEqual([c["id"] for c in plan["commits"]], ["R7-RUL-P001"])
+        self.assertTrue(plan["commits"][0]["patch_file"].endswith(".owner.patch"))
+        self.assertIn("owner patch sha256", plan["commits"][0]["message"])
+        self.assertEqual(plan["refused"][0]["id"], "R7-INB-P001")
+
+    def test_does_not_apply_at_base_is_refused(self):
+        self.approve(("rules", "readonly-git", "R7-RUL-P001", PATCH))
+        wr(os.path.join(self.repo, "AGENTS.md"), "# Rules\n- different\n")
+        git(self.repo, "commit", "-qam", "rewrite")
+        plan = ai.prplan(self.rd, self.repo)
+        self.assertEqual(plan["commits"], [])
+        self.assertIn("does not apply", plan["refused"][0]["why"])
+
+
+class RulesLog(Round):
+    def merge(self, plan):
+        """What the owner's publish + merge does, in the test repository."""
+        for c in plan["commits"]:
+            subprocess.run(["git", "-C", self.repo, "apply", c["patch_file"]], check=True, env=ENV)
+            git(self.repo, "commit", "-qam", c["message"])
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def test_decisions_merge_version_and_revert(self):
+        self.approve(("rules", "readonly-git", "R7-RUL-P001", PATCH), ("inbox", "python", "R7-INB-P001", PATCH2))
+        plan = ai.prplan(self.rd, self.repo, write=True)
+        log = os.path.join(self.t, "vault", "Agent Inbox", "_agents", "demo", "RULES-LOG.jsonl")
+        self.assertEqual([r["event"] for r in ai.read_log(log)], ["decision", "decision"])
+        with self.assertRaisesRegex(ai.ProposalError, "contains none"):
+            ai.log_merged(self.rd, self.repo, "HEAD")
+        sha = self.merge(plan)
+        rec = ai.log_merged(self.rd, self.repo, sha)
+        self.assertEqual((rec["version"], sorted(rec["proposals"]), rec["merge_sha"]), (1, ["R7-INB-P001", "R7-RUL-P001"], sha))
+        self.assertEqual(rec["l0_sha256_after"]["AGENTS.md"], ai._sha(rd(os.path.join(self.repo, "AGENTS.md")).encode()))
+        self.assertEqual({e["status"] for e in ai.inbox(self.rd)["proposals"]}, {"merged"})
+        with self.assertRaisesRegex(ai.ProposalError, "logged already"):
+            ai.log_merged(self.rd, self.repo, sha)
+        r = ai.revert(self.rd, 1, self.repo)
+        self.assertEqual(r["id"], "R7-OWN-P001")
+        self.assertEqual((r["sealed"]["applies"]["at_head"], r["sealed"]["layer"]), (True, "L0"))
+        self.assertEqual(r["sealed"]["affects_lanes"], ["rules", "inbox"])
+        back = ai.parse_patch(rd(r["file"][:-3] + ".patch").encode())
+        self.assertIn("- Agents run no git commands.", back[-1]["added"] + back[0]["added"])
+        self.assertEqual(ai.read_log(log)[-1]["event"], "revert-proposed")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha, "revert changes nothing in the repository")
+        with self.assertRaisesRegex(ai.ProposalError, "no merged version 7"):
+            ai.revert(self.rd, 7)
+
+    def test_invert_patch_roundtrip(self):
+        self.assertEqual(ai.invert_patch(ai.invert_patch(PATCH.encode())).decode().rstrip("\n"), PATCH.rstrip("\n"))
 
 
 if __name__ == "__main__":

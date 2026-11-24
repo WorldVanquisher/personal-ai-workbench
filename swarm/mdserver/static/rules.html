@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PAI Rules</title>
+<title>PAI 规则与决定</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/rules.css">
 <script src="/static/rules.js" defer></script>
@@ -11,19 +11,40 @@
 <body>
 <div class="app">
   <header class="app-header">
-    <h1>PAI Rules</h1>
+    <h1>规则与决定</h1>
+    <span id="round-name" class="tag"></span>
     <span id="state" class="state" role="status" aria-live="polite"></span>
   </header>
   <div id="error" class="banner error" role="alert" hidden></div>
-  <main class="panel rules-main">
-    <section aria-labelledby="h-rules">
-      <h2 id="h-rules">实际规则</h2>
-      <label for="wt">Worktree</label> <select id="wt"></select>
-      <pre id="effective" class="mono"></pre>
+  <p class="hint">本轮所有要你决定的事都在这一页：AGENTS 提议、封存的交接、决策单。每个按钮只批你在这一页上看到的那份字节（sha256）；
+    内容变了，按钮会被拒绝，刷新后重看。这一页不聊天、不改代码，也不替你批。</p>
+  <main class="rules-main">
+    <section class="panel" aria-labelledby="h-pending">
+      <h2 id="h-pending">待决 <span id="counts" class="muted"></span> <button type="button" id="reload" class="ghost">刷新</button></h2>
+      <div id="none" class="hint" hidden>没有待决的事。</div>
+      <h3>AGENTS 提议</h3>
+      <div id="proposals"></div>
+      <h3>封存的交接</h3>
+      <div id="handoffs"></div>
+      <h3>决策单</h3>
+      <div id="decisions"></div>
+      <details id="unsealed-box" hidden><summary>还没封存的提议（不能批）</summary><ul id="unsealed"></ul></details>
     </section>
-    <section aria-labelledby="h-inbox">
-      <h2 id="h-inbox">AGENTS 提议</h2>
-      <pre id="inbox" class="mono"></pre>
+    <section class="panel" aria-labelledby="h-rules">
+      <h2 id="h-rules">这个 worker 实际看到的规则</h2>
+      <label for="wt">Worktree</label>
+      <select id="wt"></select>
+      <label for="agent">Agent</label>
+      <select id="agent"><option value="">（按 lane 定义）</option><option>claude</option><option>codex</option></select>
+      <div id="stale" class="banner warn" hidden></div>
+      <h3>启动时加载的文件</h3>
+      <div class="table-wrap"><table id="files"><thead><tr><th>文件</th><th>层</th><th>加载</th><th>怎么加载</th><th>依据</th></tr></thead><tbody></tbody></table></div>
+      <ul id="warnings" class="warnings"></ul>
+      <h3>规则 <span id="rule-counts" class="muted"></span></h3>
+      <p id="rules-empty" class="hint" hidden>规则表还是空的：规则抽取（rules 线 R7-RUL-016/018）进来之前，这里只显示加载的文件和警告。</p>
+      <div id="rules"></div>
+      <h3>冲突</h3>
+      <ul id="conflicts"></ul>
     </section>
   </main>
 </div>

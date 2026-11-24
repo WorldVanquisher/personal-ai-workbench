@@ -1,2 +1,28 @@
-.rules-main section { margin-bottom: 1.5rem; }
-.rules-main pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rules-main { display: grid; gap: 14px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+@media (max-width: 1000px) { .rules-main { grid-template-columns: 1fr; } }
+.rules-main h3 { font-family: var(--ef-ui); font-size: 14px; margin: 16px 0 6px; }
+.hint, .muted { color: var(--muted); font-size: 13px; }
+.banner { padding: 8px 12px; margin: 8px 0; border: 1px solid var(--border-strong); }
+.banner.error { background: #fde8e6; border-color: var(--del); }
+.banner.warn { background: var(--signal); }
+.card { border: 1px solid var(--border); padding: 10px 12px; margin: 8px 0; background: var(--panel); }
+.card.stale { border-color: var(--del); }
+.card header { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.card header .id { font-family: var(--ef-mono); font-weight: 700; }
+.card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; font-size: 13px; }
+.card dt { color: var(--muted); }
+.card dd { margin: 0; overflow-wrap: anywhere; }
+.sha { font-family: var(--ef-mono); font-size: 12px; background: var(--chip); padding: 0 4px; }
+.diff { font-family: var(--ef-mono); font-size: 12px; background: var(--bg); padding: 8px; overflow: auto; max-height: 40vh; white-space: pre; margin: 6px 0; }
+.diff .add { color: var(--add); } .diff .del { color: var(--del); }
+.card textarea { min-height: 12rem; font-size: 12px; }
+.card input[type="text"] { width: 100%; }
+.rule { display: grid; grid-template-columns: 6px 1fr; gap: 8px; margin: 4px 0; font-size: 13px; }
+.rule .bar { background: var(--border-strong); }
+.rule.L0 .bar { background: #161616; } .rule.L1 .bar { background: #00a37a; } .rule.L2 .bar { background: #c400b8; }
+.rule .src { color: var(--muted); font-family: var(--ef-mono); font-size: 11px; }
+.rules-main table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.rules-main th, .rules-main td { border-bottom: 1px solid var(--border); padding: 3px 6px; text-align: left; vertical-align: top; }
+td.unloaded { color: var(--muted); }
+.warnings li.red { color: var(--del); font-weight: 600; }
+.lang { font-family: var(--ef-mono); font-size: 11px; border: 1px solid var(--border-strong); padding: 0 3px; }
