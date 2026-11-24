@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pai-agents-split/1",
+  "title": "AGENTS.md split plan (pai agents plan)",
+  "description": "One plan per instruction file. Written by `pai agents plan` (or by hand / by a worker), checked by `pai agents plan --check`, never applied by itself: the owner turns it into a PR plan. Format and check rules: docs/AGENTS-PLAN.md.",
+  "$comment": "Version 1, revised in R7 (R7-AGT-007). Base: the R7 day-0 schema (R7P-DES-005). Every field or rule the revision adds carries a `$comment` starting with `rev N<k>`, k = the row of the format field test (R7P-DES-014, N1-N12). A plan written against the day-0 schema is still valid: every revision field is optional, and the only tightened rule is that `dests[].paths` items may not contain backticks (N6).",
+  "type": "object",
+  "required": ["format", "version", "generated_by", "created", "source", "entry", "segments", "dests"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "pai-agents-split"},
+    "version": {"const": 1},
+    "generated_by": {"type": "string", "description": "\"pai <version>\", \"worker:<lane>\" or \"hand\""},
+    "created": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "repo": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "branch": {"type": "string"}
+      },
+      "description": "No local paths: the plan may be shared."
+    },
+    "source": {
+      "type": "object",
+      "required": ["path", "sha256", "lines"],
+      "properties": {
+        "path": {"type": "string", "description": "repository-relative, usually AGENTS.md"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "of the text with CRLF normalised to LF"},
+        "lines": {"type": "integer", "minimum": 0},
+        "bytes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["files"],
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "form"],
+            "properties": {
+              "path": {"enum": ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.override.md"]},
+              "form": {"enum": ["file", "import", "file+import", "symlink", "symlink-as-text", "absent"],
+                       "description": "import = only @path lines; file+import = text plus @path lines; symlink-as-text = git mode 120000 checked out as a text file (core.symlinks=false)"},
+              "tracked": {"type": "boolean"},
+              "git_mode": {"type": ["string", "null"]},
+              "target": {"type": "string"},
+              "imports": {"type": "array", "items": {"type": "string"}},
+              "lines": {"type": "integer"},
+              "bytes": {"type": "integer"},
+              "sha256": {"type": "string"},
+              "eol": {"enum": ["lf", "crlf"]},
+              "bom": {"type": "boolean"}
+            }
+          }
+        },
+        "readers": {
+          "type": "object",
+          "description": "Who reads what, by the documented rules. Each value says its evidence (docs / real run).",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "reads": {"type": "array", "items": {"type": "string"}},
+              "via_import_or_link": {"type": "array", "items": {"type": "string"}},
+              "broken": {"type": "array", "items": {"type": "string"}},
+              "evidence": {"type": "string"}
+            }
+          }
+        },
+        "recommendation": {
+          "type": "object",
+          "properties": {
+            "action": {"enum": ["none", "replace-symlink-with-import", "add-import", "delete-claude-md", "create-agents-md"]},
+            "claude_md": {"type": "string", "description": "the proposed CLAUDE.md text, e.g. \"@AGENTS.md\\n\""},
+            "why": {"type": "string"}
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "constitution_max_lines": {"type": "integer", "default": 250},
+        "codex_max_bytes": {"type": "integer", "default": 32768},
+        "exception": {
+          "$comment": "rev N10",
+          "type": "object",
+          "required": ["reason"],
+          "description": "Why the constitution misses the line or byte target, and who agreed. With an exception, `check` reports the size as INFO instead of WARN.",
+          "properties": {
+            "reason": {"type": "string"},
+            "decision": {"type": ["string", "null"], "description": "decision-sheet id; null = not decided yet (still INFO, the view shows it as open)"}
+          }
+        }
+      }
+    },
+    "segments": {
+      "type": "array",
+      "description": "Contiguous, non-overlapping line ranges that cover the source from line 1 to the last line.",
+      "items": {
+        "type": "object",
+        "required": ["id", "lines", "layer"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^S\\d{3,4}$"},
+          "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2,
+                    "description": "[first, last], 1-based, inclusive"},
+          "heading": {"type": ["string", "null"], "description": "nearest heading above or at the segment"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "of the segment's lines joined with LF"},
+          "layer": {"enum": ["constitution", "contract", "lane", "delete"]},
+          "kind": {"enum": ["rule", "heading", "blank", "outdated", "status-report", "duplicate", "conflict", "environment"],
+                   "$comment": "rev N9: `duplicate` means the same text with the same scope (the same destination); the same sentence kept in several contracts is not a duplicate",
+                   "description": "duplicate = same text AND same scope; repeated sentences that belong to different contracts are `rule`"},
+          "dest": {"$ref": "#/$defs/placement",
+                   "required": ["file"],
+                   "description": "where the segment's text goes; not used by layer `delete`"},
+          "transform": {"enum": ["verbatim", "edited", "summarized", "link-only"], "default": "verbatim"},
+          "new_text": {"type": "string", "description": "required for edited / summarized: the exact words the reviewer approves"},
+          "reason": {"type": "string", "description": "required for delete"},
+          "evidence": {"type": "string", "description": "label: real run (env) | docs (link) | reported-by-<who> | 推断 | code:path:line"},
+          "copies": {
+            "$comment": "rev N1",
+            "type": "array",
+            "description": "Only for `kind: heading`: the same heading written again into other destinations (one old heading that heads several contracts). Each copy's text is reviewed like new_text.",
+            "items": {
+              "allOf": [{"$ref": "#/$defs/placement"}],
+              "type": "object",
+              "required": ["file", "new_text"],
+              "properties": {
+                "new_text": {"type": "string"}
+              }
+            }
+          },
+          "mentions_l0": {
+            "$comment": "rev N8",
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Clauses inside this (contract) segment that read like constitution rules, e.g. \"Agents never run AWS commands for it.\". The segment stays whole; the rules page lists these as L0 clauses in a contract so the owner can add a pointer to L0."
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["kind", "with"],
+              "properties": {
+                "kind": {"enum": ["rule-rule", "rule-code", "rule-practice"]},
+                "with": {"type": "string", "description": "S###[:line], code:path:line, or a handoff/log reference"},
+                "line": {"type": "integer"},
+                "note": {"type": "string"},
+                "decision": {"type": ["string", "null"], "description": "decision-sheet id that settles it; null = copied as is"},
+                "default": {"type": "string"}
+              }
+            }
+          },
+          "jev": {
+            "type": "object",
+            "description": "optional; a ranking hint, never a gate. Differences below 0.05 between two segments are noise (docs/AGENTS-PLAN.md).",
+            "properties": {
+              "ambiguity": {"type": "number", "minimum": 0, "maximum": 1},
+              "conflict": {"type": "number", "minimum": 0, "maximum": 1},
+              "lang": {"type": "string"},
+              "state": {"type": "string", "description": "ok | skipped | timeout | malformed | ..."}
+            }
+          }
+        }
+      }
+    },
+    "inserts": {
+      "$comment": "rev N2",
+      "type": "array",
+      "description": "New text with no source line: a contract's header, the constitution's contracts section intro, an index file. Reviewed like new_text.",
+      "items": {
+        "allOf": [{"$ref": "#/$defs/placement"}],
+        "type": "object",
+        "required": ["id", "file", "text", "reason"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^I\\d{3,4}$"},
+          "text": {"type": "string", "description": "the exact words, LF line ends"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "index": {
+      "$comment": "rev N3",
+      "type": "object",
+      "description": "Where and how the constitution points at the contracts. Without it, render appends a bullet list under each contract's referenced_from heading (day-0 behaviour).",
+      "required": ["file", "form"],
+      "properties": {
+        "file": {"type": "string", "description": "usually AGENTS.md"},
+        "anchor": {"type": "string", "description": "the heading the pointers go under, e.g. \"## Feature Contracts\""},
+        "order": {"type": "number", "description": "sort key inside `file`, compared with segment and insert keys"},
+        "after": {"type": "string", "pattern": "^[SI]\\d{3,4}$"},
+        "form": {"enum": ["bullet", "table"]},
+        "columns": {"type": "array", "items": {"type": "string"}, "description": "table header cells; each dest's link.cells fills them by name"},
+        "catch_all": {"type": "string", "description": "a last row / bullet for areas with no contract"}
+      }
+    },
+    "dests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "layer"],
+        "properties": {
+          "file": {"type": "string"},
+          "layer": {"enum": ["constitution", "contract"]},
+          "title": {"type": "string"},
+          "paths": {"type": "array",
+                    "$comment": "rev N6: globs only, no backticks",
+                    "items": {"type": "string", "pattern": "^[^`]+$"},
+                    "description": "repository-relative globs of the code the contract governs; becomes `.claude/rules` paths: and the input of lane overlap (affects_lanes). No routes, env vars or Markdown."},
+          "triggers": {"$comment": "rev N6",
+                       "type": "array", "items": {"type": "string"},
+                       "description": "free text for people: routes, env vars, migration numbers, feature names. Never used for path matching."},
+          "referenced_from": {"type": "string", "description": "FILE:HEADING in the constitution that links it (required for contracts)"},
+          "link": {
+            "$comment": "rev N3",
+            "type": "object",
+            "description": "this contract's pointer in the constitution; overrides the index defaults",
+            "properties": {
+              "anchor": {"type": "string"},
+              "order": {"type": "number"},
+              "form": {"enum": ["bullet", "table-row"]},
+              "cells": {"type": "object", "additionalProperties": {"type": "string"}}
+            }
+          },
+          "new": {"type": "boolean"}
+        }
+      }
+    },
+    "rendered_allowlist": {
+      "$comment": "rev N7",
+      "type": "object",
+      "description": "Extra exceptions for `check --rendered` (line multiset comparison, after FLH agents_split_check.py). The plan's own edits, copies, inserts and generated links are allowed automatically; list here only what the render cannot know.",
+      "properties": {
+        "old": {"type": "array", "items": {"type": "string"}, "description": "one occurrence of an old line may be missing"},
+        "new": {"type": "array", "items": {"type": "string"}, "description": "a line written by the split; must not occur in the source"},
+        "merged": {"type": "array", "items": {"type": "string"}, "description": "an exact duplicate old line kept fewer times, at least once"}
+      }
+    },
+    "decisions": {"type": "array", "items": {"type": "string"}},
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "patch": {"type": ["string", "null"]},
+        "patch_sha256": {"type": ["string", "null"]},
+        "line_map": {"type": ["string", "null"]},
+        "constitution": {
+          "$comment": "rev N11",
+          "type": "object",
+          "description": "Both sizes, written by render: lines that come from the source, and the rendered file (headers, links, tables included).",
+          "properties": {
+            "source_lines": {"type": "integer"},
+            "rendered_lines": {"type": "integer"},
+            "rendered_bytes": {"type": "integer"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "placement": {
+      "$comment": "rev N4: `order` is a sort key among the segments, copies and inserts of one destination (may be fractional), never a line number; `after` places the text right after another segment or insert of the same destination.",
+      "type": "object",
+      "properties": {
+        "file": {"type": "string", "description": "repository-relative path, or `@L2:<lane>` for lane text that goes into the lane definition (LANES.toml)"},
+        "order": {"type": "number", "description": "sort key inside the destination; ties keep source order"},
+        "after": {"type": "string", "pattern": "^[SI]\\d{3,4}$", "description": "rev N4: place right after this segment or insert"},
+        "anchor": {"type": "string", "description": "heading to place it under"},
+        "key": {"type": "string", "description": "for @L2: the lane-definition key (goal_and_scope, checks, overrides, notes)"}
+      }
+    },
+    "line_map": {
+      "$comment": "rev N12: the LINE-MAP.json that render writes (format pai-agents-line-map/1); derived, never part of a plan.",
+      "type": "object",
+      "required": ["format", "version", "source", "ranges"],
+      "properties": {
+        "format": {"const": "pai-agents-line-map"},
+        "version": {"const": 1},
+        "source": {"type": "object", "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}}},
+        "ranges": {
+          "type": "array",
+          "description": "one row per segment, copy, insert or generated link, in output order",
+          "items": {
+            "type": "object",
+            "required": ["dest", "transform"],
+            "properties": {
+              "segment": {"type": ["string", "null"], "description": "S### or I###; null for a generated link"},
+              "src": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "[first, last] source lines; null for inserts and links"},
+              "dest": {"type": "string"},
+              "dest_lines": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "[first, last] in the rendered file; null for link-only"},
+              "transform": {"enum": ["verbatim", "edited", "summarized", "link-only", "copy", "insert", "generated-link"]},
+              "for": {"type": "string", "description": "generated-link: the contract it points at"}
+            }
+          }
+        },
+        "lines": {
+          "type": "array",
+          "description": "only with --per-line: one row per verbatim source line",
+          "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "string"}, {"type": "integer"}],
+                    "description": "[source line, dest file, dest line]"}
+        }
+      }
+    }
+  }
+}

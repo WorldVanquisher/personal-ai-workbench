@@ -151,3 +151,7 @@ swarm/agents_inbox.py
 swarm/subcommands.py
 pai/prompts/lane-l2.md
 pai/prompts/contracts/lane-l2.json
+# R7 agents lane (AGT): the split-plan manual and its schema (pai agents plan --check --schema reads it).
+docs/AGENTS-PLAN.md
+docs/AGENTS-PLAN.zh-CN.md
+docs/agents-split.schema.json
