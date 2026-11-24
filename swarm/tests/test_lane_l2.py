@@ -17,6 +17,21 @@ ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid"
            GIT_COMMITTER_EMAIL="t@example.invalid")
 
 
+def read_text(path):
+    with open(path) as f:
+        return f.read()
+
+
+def write_text(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 def git(cwd, *a, check=True):
     return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, env=ENV, check=check).stdout
 
@@ -199,8 +214,8 @@ class PlanAndWrite(unittest.TestCase):
         lines = p["text"].split("\n")
         self.assertEqual(lines[0], "@AGENTS.md")
         self.assertRegex(p["text"], r"<!-- pai:managed:begin pai-lane-l2/1 round=R9-T lane=a l0=[0-9a-f]{12} def=[0-9a-f]{12} ")
-        for want in ("## This lane (pai): a, round R9-T", "- Goal: the goal", "R9-AAA-001..R9-AAA-003",
-                     "Write: `src/`", "Append your own lines only", "`python3 -B -m unittest` (unit)",
+        for want in ("## This worktree (pai): lane a, round R9-T", "this is lane `a`", "- Goal: the goal", "R9-AAA-001..R9-AAA-003",
+                     "Change only files under: `src/`. ", "Append your own lines only", "`python3 -B -m unittest` (unit)",
                      "proposals/AGENTS-<topic>.patch", "You decide implementation", "Design is reserved for the owner",
                      "- unattended: by recommendation", "<!-- pai:managed:end -->", "Branch `lane/a`, base `8a6990a12248`"):
             self.assertIn(want, p["text"])
@@ -270,7 +285,7 @@ class PlanAndWrite(unittest.TestCase):
         work = os.path.join(self.t, "work")
         with open(os.path.join(wt, "CLAUDE.local.md"), "rb") as a, open(os.path.join(work, "L2.md"), "rb") as b:
             self.assertEqual(a.read(), b.read())
-        rec = json.load(open(os.path.join(work, "L2.json")))
+        rec = read_json(os.path.join(work, "L2.json"))
         self.assertEqual((rec["format"], rec["version"], rec["lane"], rec["target"]), ("pai-lane-l2", 1, "a", "CLAUDE.local.md"))
         self.assertEqual(rec["exclude_line"], "/CLAUDE.local.md")
         self.assertEqual(rec["template"]["name"], "lane-l2")
@@ -282,11 +297,11 @@ class PlanAndWrite(unittest.TestCase):
     def test_exclude_added_once_and_rerun_changes_nothing(self):
         repo, wt = repo_with({"AGENTS.md": "# r\n"}, self.t)
         lane_l2.write_l2(lane_l2.plan_l2(rr(wt, self.t), "a"))
-        rec1 = open(os.path.join(self.t, "work", "L2.json")).read()
+        rec1 = read_text(os.path.join(self.t, "work", "L2.json"))
         res = lane_l2.write_l2(lane_l2.plan_l2(rr(wt, self.t), "a"))
         self.assertEqual((res["written"], res["exclude_added"]), (False, False))
-        self.assertEqual(open(os.path.join(self.t, "work", "L2.json")).read(), rec1)
-        exclude = open(os.path.join(repo, ".git", "info", "exclude")).read()
+        self.assertEqual(read_text(os.path.join(self.t, "work", "L2.json")), rec1)
+        exclude = read_text(os.path.join(repo, ".git", "info", "exclude"))
         self.assertEqual(exclude.count("/CLAUDE.local.md"), 1)
 
     def test_codex_write_keeps_clean(self):
@@ -294,7 +309,7 @@ class PlanAndWrite(unittest.TestCase):
         res = lane_l2.write_l2(lane_l2.plan_l2(rr(wt, self.t, "codex"), "a"))
         self.assertTrue(res["written"])
         self.assertEqual(git(wt, "status", "--porcelain"), "")
-        self.assertIn("Codex", json.load(open(os.path.join(self.t, "work", "L2.json")))["evidence"])
+        self.assertIn("Codex", read_json(os.path.join(self.t, "work", "L2.json"))["evidence"])
 
     def test_tracked_target_is_refused(self):
         _, wt = repo_with({"AGENTS.md": "# r\n", "CLAUDE.local.md": "<!-- pai:managed:begin pai-agents/1 x -->\n"}, self.t)
@@ -312,7 +327,7 @@ class PlanAndWrite(unittest.TestCase):
         self.assertIn("unmanaged", [x["code"] for x in p["problems"]])
         with self.assertRaises(lane_l2.L2Error):
             lane_l2.write_l2(p)
-        self.assertEqual(open(os.path.join(wt, "CLAUDE.local.md")).read(), "my own notes\n")
+        self.assertEqual(read_text(os.path.join(wt, "CLAUDE.local.md")), "my own notes\n")
 
     def test_an_old_pai_section_is_replaced_and_kept_in_work(self):
         _, wt = repo_with({"AGENTS.md": "# r\n"}, self.t)
@@ -322,7 +337,7 @@ class PlanAndWrite(unittest.TestCase):
             f.write(old)
         res = lane_l2.write_l2(lane_l2.plan_l2(rr(wt, self.t), "a"))
         self.assertTrue(res["written"])
-        self.assertEqual(open(res["backup"]).read(), old)
+        self.assertEqual(read_text(res["backup"]), old)
 
     def test_hand_edit_is_reported_then_replaced_with_a_copy(self):
         _, wt = repo_with({"AGENTS.md": "# r\n"}, self.t)
@@ -332,8 +347,8 @@ class PlanAndWrite(unittest.TestCase):
         p = lane_l2.plan_l2(rr(wt, self.t), "a")
         self.assertEqual([x["code"] for x in p["problems"]], ["edited-by-hand"])
         res = lane_l2.write_l2(p)
-        self.assertIn("- my extra rule", open(res["backup"]).read())
-        self.assertNotIn("- my extra rule", open(os.path.join(wt, "CLAUDE.local.md")).read())
+        self.assertIn("- my extra rule", read_text(res["backup"]))
+        self.assertNotIn("- my extra rule", read_text(os.path.join(wt, "CLAUDE.local.md")))
 
     def test_changed_since_plan_is_refused(self):
         _, wt = repo_with({"AGENTS.md": "# r\n"}, self.t)
@@ -342,7 +357,7 @@ class PlanAndWrite(unittest.TestCase):
             f.write("raced\n")
         with self.assertRaisesRegex(lane_l2.L2Error, "changed since the plan"):
             lane_l2.write_l2(p)
-        self.assertEqual(open(os.path.join(wt, "CLAUDE.local.md")).read(), "raced\n")
+        self.assertEqual(read_text(os.path.join(wt, "CLAUDE.local.md")), "raced\n")
 
     def test_symlinked_target_is_refused(self):
         _, wt = repo_with({"AGENTS.md": "# r\n"}, self.t)
@@ -355,12 +370,12 @@ class PlanAndWrite(unittest.TestCase):
     def test_unignored_by_gitignore_rolls_back(self):
         repo, wt = repo_with({"AGENTS.md": "# r\n", ".gitignore": "!/CLAUDE.local.md\n"}, self.t)
         exclude = os.path.join(repo, ".git", "info", "exclude")
-        before = open(exclude).read() if os.path.exists(exclude) else None
+        before = read_text(exclude) if os.path.exists(exclude) else None
         p = lane_l2.plan_l2(rr(wt, self.t), "a")
         with self.assertRaisesRegex(lane_l2.L2Error, "Rolled back"):
             lane_l2.write_l2(p)
         self.assertFalse(os.path.exists(os.path.join(wt, "CLAUDE.local.md")))
-        self.assertEqual(open(exclude).read() if os.path.exists(exclude) else None, before)
+        self.assertEqual(read_text(exclude) if os.path.exists(exclude) else None, before)
         self.assertFalse(os.path.exists(os.path.join(self.t, "work", "L2.json")))
         self.assertEqual(git(wt, "status", "--porcelain"), "")
 

@@ -110,7 +110,7 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
 ```
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
@@ -148,6 +148,9 @@ Without `--write` it only previews, and the exit code is 1 when something is in 
    in it, and its `round` must be ROUND; any problem in the file refuses the whole command. The preview prints, under
    each lane, the L2 file it will get (`CLAUDE.local.md` / `AGENTS.override.md`), whether it imports or copies
    AGENTS.md, and the warnings (a CLAUDE.md symbolic link, Claude and Codex reading different rules, ...).
+   With `--write`, each defined lane's L2 is written after its worktree (`l2  LANE  wrote | unchanged ...`); a lane
+   whose L2 is refused (for example your own CLAUDE.local.md is already there) is reported as `REFUSED`, the others
+   go on, and the exit code is 1. `--no-l2` skips the L2 files.
 
 ## pai round status
 
@@ -163,6 +166,7 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 | window | `tmux list-panes`, matching the exact `session:window` names |
 | state | `running` (footer says *esc to interrupt*), `idle`, `blocked-on-dialog`, `owner-draft`, `queued`, `exited` (pane dead, or no Claude process under the pane), `no-window`; see *States* below |
 | worktree | `clean`, `N changed` (untracked files count) or `missing` |
+| l2 | the lane's L2 ([LANES.md](LANES.md)): `ok`, `stale` (AGENTS.md or the lane's LANES.toml entry changed since it was written), `edited` (by hand), `missing`, `dirty` (git sees it), `error`, or `-` for a lane without a LANES.toml definition; error lines follow under the lane |
 | checkpoint | the newest `cp-*` in the lane's handoff folder; `+R` when it has RESTART.md |
 | queue | Totals and the next item of `<work_dir>/queue` |
 
@@ -170,7 +174,24 @@ The round is found from, in order: the argument, `$PAI_ROUND`, or the newest ope
 under `$VAULT/Agent Inbox`. `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
 default one. `--board` also refreshes BOARD.md. `--json` prints `pai-round-status/1`: the round
 header plus one object per lane with all of the columns above, plus `agent_pid`, `agent_name`,
-`name_ok` and `why`.
+`name_ok` and `why`, and `l2` with `l2_problems` (`[{level, code, message}]`, from `pai round l2 LANE --check`).
+With `--write-vault` the lane note shows the L2 state, and a missing, stale or dirty L2 counts as needing the owner.
+
+## pai round l2
+
+```
+pai round l2 LANE [--write | --check] [--round-file ROUND.json]
+```
+
+One lane's L2 (`CLAUDE.local.md` for a Claude lane, `AGENTS.override.md` for a Codex lane; see [LANES.md](LANES.md)).
+Without a flag it previews: the target, why that file, the problems and the diff. `--write` first re-reads the lane
+from the round's LANES.toml (so an edited LANES.toml takes effect), writes the file (excluded from git, checked with
+`git status --porcelain`, rolled back otherwise), its copy and record in the lane's work folder, and updates the lane in
+ROUND.json. `--check` lists the problems and exits 1 when one is an error: `missing`, `stale-l0` (AGENTS.md changed),
+`stale-def` (LANES.toml changed), `tracked`, `dirty`, `budget` (Codex: over 32 KiB), `import-missing` (the file must start
+with `@AGENTS.md` and does not); `edited-by-hand` and the repository warnings (`symlink-entry`, `symlink-as-text`,
+`claude-codex-differ`, `no-l0`) are listed but do not fail it. Use it after AGENTS.md or LANES.toml changed, or after a
+worktree was removed and recreated (`git worktree remove` deletes the excluded L2 too).
 
 The Claude process is looked up in /proc among the pane's process and its descendants. This is
 needed because `pane_current_command` can read `bash` while Claude runs: Claude starts its own
@@ -245,8 +266,13 @@ prompt.
 ## pai round launch
 
 ```
-pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--write]
+pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 ```
+
+- For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
+  (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
+  working directories" prompt. Launch refuses (exit 1, nothing started) while `pai round l2 LANE --check` has an error;
+  `--allow-stale-l2` starts it anyway and prints each problem as `ALLOWED`.
 
 - Opens the lane's tmux window in its worktree. If the round's tmux session does not exist,
   it is created.

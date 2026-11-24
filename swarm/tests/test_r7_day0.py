@@ -15,6 +15,21 @@ import lane_l2  # noqa: E402
 import rules_view  # noqa: E402
 
 
+def read_text(path):
+    with open(path) as f:
+        return f.read()
+
+
+def write_text(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 def git(cwd, *a):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@example.invalid")
@@ -58,7 +73,7 @@ class SplitPlan(unittest.TestCase):           # lane: agents (R7-AGT)
         with tempfile.TemporaryDirectory() as t:
             _, wt = repo_with({"AGENTS.md": "# r\n- a\n"}, t)
             plan = agents_plan.skeleton_plan(wt)
-            self.assertEqual([p for p in agents_plan.check(plan, open(os.path.join(wt, "AGENTS.md")).read())
+            self.assertEqual([p for p in agents_plan.check(plan, read_text(os.path.join(wt, "AGENTS.md")))
                               if p[0] == "ERROR"], [])
 
     def test_check_refuses_gap_and_local_path_in_constitution(self):
@@ -96,7 +111,7 @@ class LaneL2(unittest.TestCase):              # lane: rules (R7-RUL)
             res = lane_l2.write_l2(lane_l2.plan_l2(round_rec(wt, tmp=t), "a"))
             self.assertTrue(res["written"])
             self.assertEqual(git(wt, "status", "--porcelain"), "")
-            self.assertTrue(open(os.path.join(wt, "CLAUDE.local.md")).read().startswith("@AGENTS.md\n"))
+            self.assertTrue(read_text(os.path.join(wt, "CLAUDE.local.md")).startswith("@AGENTS.md\n"))
 
     def test_l2_keeps_worktree_clean_codex(self):
         with tempfile.TemporaryDirectory() as t:
@@ -104,13 +119,13 @@ class LaneL2(unittest.TestCase):              # lane: rules (R7-RUL)
             res = lane_l2.write_l2(lane_l2.plan_l2(round_rec(wt, "codex", t), "a"))
             self.assertTrue(res["written"])
             self.assertEqual(git(wt, "status", "--porcelain"), "")
-            self.assertIn("- keep", open(os.path.join(wt, "AGENTS.override.md")).read())
+            self.assertIn("- keep", read_text(os.path.join(wt, "AGENTS.override.md")))
 
     def test_l2_source_copy_in_work_dir(self):
         with tempfile.TemporaryDirectory() as t:
             _, wt = repo_with({"AGENTS.md": "# r\n"}, t)
             lane_l2.write_l2(lane_l2.plan_l2(round_rec(wt, tmp=t), "a"))
-            rec = json.load(open(os.path.join(t, "work", "L2.json")))
+            rec = read_json(os.path.join(t, "work", "L2.json"))
             self.assertEqual(rec["format"], "pai-lane-l2")
 
     def test_tracked_target_is_refused(self):
@@ -132,7 +147,7 @@ class RulesView(unittest.TestCase):           # lane: rules (R7-RUL)
     def test_warns_when_local_file_blocks_agents_fallback(self):
         with tempfile.TemporaryDirectory() as t:
             _, wt = repo_with({"AGENTS.md": "# r\n"}, t)
-            open(os.path.join(wt, "CLAUDE.local.md"), "w").write("lane\n")
+            write_text(os.path.join(wt, "CLAUDE.local.md"), "lane\n")
             codes = [w["code"] for w in rules_view.effective_rules(wt)["loader"]["warnings"]]
             self.assertIn("l0-not-loaded", codes)
 

@@ -196,6 +196,8 @@ def lane_facts(row, col):
         why.append("%d blocked item(s)" % len(blockers))
     if q.get("owner-only"):
         why.append("%d owner-only item(s)" % q["owner-only"])
+    if row.get("l2") in ("missing", "dirty", "stale", "error"):  # R7-RUL-012
+        why.append("L2 %s: pai round l2 %s --write" % (row["l2"], row["lane"]))
     if row["state"] in ("exited", "no-window") and q.get("todo"):
         why.append("session %s with %d item(s) left" % (row["state"], q["todo"]))
     totals = {k: q.get(k, 0) for k in ("done", "prototype", "blocked", "owner-only", "doing", "todo")} if q else {}
@@ -213,6 +215,8 @@ def lane_note(r, ln, row, col):
             if f["needs_owner"] else "否"), ("当前条目", f["current_id"]), ("最近 checkpoint", f["last_cp"]),
             ("queue", ", ".join("%s %d" % (k, v) for k, v in f["totals"].items()) if f["totals"] else "-"),
             ("worktree", row.get("worktree")), ("tmux", row.get("window") or ln.get("tmux_target")),
+            ("L2", "%s%s" % (row.get("l2", "-"), "（%s）" % "；".join(p["code"] for p in row.get("l2_problems") or [])
+                             if row.get("l2_problems") else "")),
             ("会话名", ln.get("session_name")), ("分支", ln.get("branch")),
             ("交接目录", link(r, ln["handoff_dir"], os.path.basename(ln["handoff_dir"])) if ln.get("handoff_dir") else "-")]
     if col:

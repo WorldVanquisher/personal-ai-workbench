@@ -300,6 +300,8 @@ def parser():
     wb.add_argument("--queues", help="folder of the worker queues (`pai plan accept --queues`), to show their states")
     wb.add_argument("--port", type=int, default=0)
     wb.add_argument("--no-browser", action="store_true")
+    wb.add_argument("--round", metavar="ROUND.json", help="the round whose rules and decisions the page shows (a "
+                    "ROUND.json or its round folder; default $PAI_ROUND, else the newest open round under $VAULT)")
     return ap
 
 
@@ -311,6 +313,13 @@ def main(argv=None):
             if a.port and not 1024 <= a.port <= 65535:
                 print("pai worktree web: --port must be between 1024 and 65535", file=sys.stderr)
                 return 2
+            if a.round:  # R7-RUL-022 (INB-D2 = B): the page reads the round from $PAI_ROUND (swarm/rules_web.py)
+                import round as rnd
+                try:
+                    os.environ["PAI_ROUND"] = rnd.load_round(rnd.find_round(a.round))["_path"]
+                except rnd.RoundError as e:
+                    print("pai worktree web: --round: %s" % e, file=sys.stderr)
+                    return 2
             import wtweb
             return wtweb.main(a.repo, a.queues, a.port, a.no_browser, remote=a.remote, base=a.base)
         if a.wcmd == "init":

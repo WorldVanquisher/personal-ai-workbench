@@ -74,8 +74,9 @@ The L2 itself (`pai-lane-l2/1`):
 | claude | `CLAUDE.local.md` | `@AGENTS.md` when the repository has no `CLAUDE.md` / `.claude/CLAUDE.md` (a CLAUDE.local.md turns off Claude's AGENTS.md fallback), or when CLAUDE.md cannot be read (a symbolic link checked out as text) | docs + real run (Claude Code 2.1.330) |
 | codex | `AGENTS.override.md` | a verbatim copy of `AGENTS.md` (the override replaces it), then the L2; at most 32 KiB in all, else refused | docs only: **not verified by a real run** |
 
-Then one managed block from the template `pai/prompts/lane-l2.md` (goal, items, scope, contracts, checks, where handoffs
-and proposals go, decisions, owner overrides), between `<!-- pai:managed:begin pai-lane-l2/1 round=… lane=… l0=… def=… -->`
+Then one managed block from the template `pai/prompts/lane-l2.md` (heading `## This worktree (pai): lane LANE, round
+ROUND`; goal, lane, items, scope as `Change only files under: ...` so `pai plan` sees it, contracts, checks, where
+handoffs and proposals go, decisions, owner overrides), between `<!-- pai:managed:begin pai-lane-l2/1 round=… lane=… l0=… def=… -->`
 and `<!-- pai:managed:end -->`. The repository's own rules are never copied rule by rule.
 
 The file name goes into the repository's shared `info/exclude` before the file exists, so `git status` stays empty and
@@ -86,3 +87,8 @@ was removed (`git worktree remove` deletes excluded files too) gets its L2 back 
 pai refuses to write when the target file is tracked by git, is a symbolic link, or exists without a pai marker (your
 own CLAUDE.local.md is never replaced); a pai-written file that was edited by hand is replaced, and the edited copy is
 kept as `<work_dir>/L2.replaced-<time>.md`.
+
+Commands: `pai round new --write` writes every defined lane's L2 (`--no-l2` skips it), `pai round l2 LANE [--write |
+--check]` regenerates or checks one, `pai round status` shows the `l2` column, and `pai round launch` refuses while a
+lane's L2 is missing or stale (see [ROUND.md](ROUND.md)). Without a round, `pai worktree init PATH --target claude-local`
+renders the same L2 for one worktree (no LANES.toml: goal, scope, checks and accepted rules come from its flags).

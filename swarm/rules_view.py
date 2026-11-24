@@ -48,8 +48,3 @@ def effective_rules(worktree, agent="claude", round_rec=None, split=None, settin
             "rules": [], "conflicts": [], "staleness": None, "budget": None, "launch": None,
             "proposals": {"open": 0, "href": None}, "counts": {"L0": 0, "L1": 0, "L2": 0, "conflicts": 0}}
 
-
-def install(app, web):
-    """Register the routes on the `pai worktree web` app (one line in wtweb.install)."""
-    app.get_routes.update({"/api/rules/effective": lambda q, sid: effective_rules(
-        web.worktree(q.get("wt", [""])[0])[0]["path"], q.get("agent", ["claude"])[0])})

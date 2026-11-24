@@ -1,6 +1,7 @@
 """pai round: open a round of parallel lanes, see their state, hand them work, and close it.
 
     pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--prompt FILE] [--write]   preview, or create
+    pai round l2 LANE [--write | --check]       one lane's L2 (CLAUDE.local.md / AGENTS.override.md), docs/LANES.md
     pai round status [ROUND.json] [--json]       one line per lane: session, window, state, worktree, checkpoint, queue
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
@@ -515,12 +516,75 @@ def apply_new(p, log):
         os.makedirs(ln["work_dir"], exist_ok=True)
         if not os.path.isdir(ln["handoff_dir"]):
             os.makedirs(ln["handoff_dir"])  # an existing handoff folder is never touched
+    p["l2_refused"] = [] if getattr(p.get("args"), "no_l2", False) else l2_write_all(r, log)  # R7-RUL-010
     write_atomic(path, dump_round(r))
     r["_path"] = path
     import round_board
     round_board.write_board(r, None, log)
     log("  wrote       %s" % path)
     return path
+
+
+def l2_write_all(r, log):
+    """Write each defined lane's L2 (R7-RUL-010, lane_l2.write_lane). A refusal is reported and leaves that lane's
+    `l2` as it was; the other lanes go on. Returns the refused lane names."""
+    import lane_l2
+    refused = []
+    for ln in r["lanes"]:
+        if ln.get("def") is None:
+            continue
+        try:
+            plan, res = lane_l2.write_lane(r, ln["name"])
+        except lane_l2.L2Error as e:
+            log("  REFUSED     l2 %s: %s" % (ln["name"], e))
+            refused.append(ln["name"])
+            continue
+        log("  l2          %s  %s %s (%d bytes, sha256 %s)%s" % (
+            ln["name"], "wrote" if res["written"] else "unchanged", plan["target"]["path"], len(plan["text"].encode("utf-8")),
+            plan["sha256"][:12], "; previous copy kept in %s" % res["backup"] if res["backup"] else ""))
+    return refused
+
+
+def l2_main(a, out):
+    """pai round l2 LANE [--write | --check] (R7-RUL-011): preview, write or check one lane's L2."""
+    import lane_l2
+    path = find_round(a.round_file)
+    r = load_round(path)
+    ln = lane(r, a.lane)
+    if ln.get("def") is None:
+        raise RoundError("lane %s has no definition in ROUND.json: this round was opened without a LANES.toml "
+                         "(pai round new ... --lanes LANES.toml --write adds it)" % a.lane)
+    try:
+        if a.check:
+            probs = lane_l2.check_l2(r, a.lane)
+            for x in probs:
+                print("%-5s %-15s %s" % (x["level"].upper(), x["code"], x["message"]), file=out)
+            if not probs:
+                print("ok    l2 of %s is current (%s)" % (a.lane, (ln.get("l2") or {}).get("target")), file=out)
+            return 1 if any(x["level"] == "error" for x in probs) else 0
+        d, dsha, where = lane_l2.current_def(r, ln)
+        if dsha != ln.get("def_sha256"):
+            print("def         %s changed since ROUND.json was written: the L2 uses the new definition" % where, file=out)
+        if not a.write:
+            ln2 = dict(ln, **{"def": d, "def_sha256": dsha})
+            r2 = dict(r, lanes=[ln2 if x is ln else x for x in r["lanes"]])
+            plan = lane_l2.plan_l2(r2, a.lane, repo_split=lane_l2.repo_split(ln.get("worktree")))
+            print("pai round l2 %s  (preview: add --write)" % a.lane, file=out)
+            print("  target    %s  (%s)" % (plan["target"]["path"], plan["target"]["why"]), file=out)
+            print("  bytes     %d, sha256 %s%s" % (len(plan["text"].encode("utf-8")), plan["sha256"][:16],
+                                                  "  (unchanged)" if plan["unchanged"] else ""), file=out)
+            for x in plan["problems"]:
+                print("  %-7s   %s: %s" % (x["level"].upper(), x["code"], x["message"]), file=out)
+            print("\n".join(plan["diff"]) if plan["diff"] else "  (no change)", file=out)
+            return 1 if any(x["level"] == "error" for x in plan["problems"]) else 0
+        plan, res = lane_l2.write_lane(r, a.lane, refresh_def=True)
+    except lane_l2.L2Error as e:
+        raise RoundError("REFUSED: %s" % e)
+    write_atomic(path, dump_round(r))
+    print("%s %s (sha256 %s); ROUND.json updated%s" % ("wrote" if res["written"] else "unchanged", plan["target"]["path"],
+                                                       plan["sha256"][:12], "; previous copy kept in %s" % res["backup"]
+                                                       if res["backup"] else ""), file=out)
+    return 0
 
 
 def render_new(p, write):
@@ -578,8 +642,17 @@ def parser():
     n.add_argument("--set", action="append", metavar="NAME=VALUE", help="an extra prompt placeholder value")
     n.add_argument("--lanes", metavar="LANES.toml", help="the lane definitions (pai-lanes/1, docs/LANES.md; default: "
                    "LANES.toml in the round folder when it is there)")
+    n.add_argument("--no-l2", action="store_true", help="do not write the lanes' L2 files (CLAUDE.local.md / "
+                   "AGENTS.override.md; written by default when the lanes have a LANES.toml definition)")
     n.add_argument("--json", action="store_true")
     n.add_argument("--write", action="store_true", help="create what the preview shows")
+    l2 = sub.add_parser("l2", help="preview, --write or --check one lane's L2 (after AGENTS.md or LANES.toml changed, or "
+                        "the worktree was recreated)")
+    l2.add_argument("lane")
+    l2.add_argument("--round-file")
+    l2g = l2.add_mutually_exclusive_group()
+    l2g.add_argument("--write", action="store_true", help="write it (re-reads the lane from LANES.toml first)")
+    l2g.add_argument("--check", action="store_true", help="exit 1 when it is missing, stale, edited or dirty")
     s = sub.add_parser("status", help="one line per lane (reads tmux, /proc and files; no model)")
     s.add_argument("round_file", nargs="?")
     s.add_argument("--json", action="store_true")
@@ -591,6 +664,8 @@ def parser():
     la.add_argument("--paste-prompt", action="store_true", help="paste the lane's prompt once the input box is ready")
     la.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the input box (with --paste-prompt)")
     la.add_argument("--write", action="store_true")
+    la.add_argument("--allow-stale-l2", action="store_true", help="start even when the lane's L2 is missing, stale or "
+                    "dirty (pai round l2 LANE --check says why)")
     la.add_argument("--allow-unbracketed", action="store_true", help="paste even when this tmux cannot tell whether the program asked for bracketed paste and it is not "
                     "claude, node or codex (each line may then be entered on its own)")
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
@@ -683,8 +758,11 @@ def main(argv=None):
             print(render_new(p, a.write))
             if not a.write:
                 return 1 if p["missing"] or any(x["action"] == "CONFLICT" for x in p["actions"]) else 0
+            p["args"] = a
             apply_new(p, print)
-            return 0
+            return 1 if p.get("l2_refused") else 0
+        if a.cmd == "l2":
+            return l2_main(a, out)
         if a.cmd == "status":
             import round_status
             r = _round(a)

@@ -388,7 +388,8 @@ def status(r, tmux=None, proc="/proc"):
         import rc
         tmux = rc.Tmux(os.environ.get("PAI_ROUND_TMUX_SOCKET") or None)
     procs = processes(proc)
-    return [lane_status(ln, tmux, procs) for ln in r["lanes"]]
+    import lane_l2  # R7-RUL-012: the l2 column
+    return [dict(lane_status(ln, tmux, procs), **lane_l2.status_of(r, ln)) for ln in r["lanes"]]
 
 
 def as_json(r, rows):
@@ -400,9 +401,11 @@ def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     for x in rows:
         cp = x["checkpoint"]
-        out.append("  %-10s %-13s %-16s %-11s cp %-8s queue %s" % (
-            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"],
+        out.append("  %-10s %-13s %-16s %-11s l2 %-7s cp %-8s queue %s" % (
+            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"], x.get("l2", "-"),
             (cp["name"] + ("+R" if cp["restart"] else "")) if cp else "-", totals_text(x["queue"])))
+        for pr in [y for y in x.get("l2_problems") or [] if y["level"] == "error"][:2]:
+            out.append("             L2 %s: %s" % (pr["code"], pr["message"]))
         flags = [f for f, on in (("fresh: no prompt yet", x.get("fresh")), ("update waiting", x.get("update")),
                                  ("RC on", (x.get("record") or {}).get("rc"))) if on]
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):

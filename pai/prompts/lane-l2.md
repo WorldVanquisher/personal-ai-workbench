@@ -1,7 +1,8 @@
 <!-- pai-prompts/2 begin name=lane-l2 version=1 kind=other vars=RUN_ID,LANE,GOAL,ITEMS,BRANCH,BASE,SCOPE,CONTRACTS,CHECKS,HANDOFF_DIR,DECISIONS,OVERRIDES -->
-## This lane (pai): {{LANE}}, round {{RUN_ID}}
+## This worktree (pai): lane {{LANE}}, round {{RUN_ID}}
 
 - Goal: {{GOAL}}
+- Lane: this is lane `{{LANE}}`; other lanes own their own scopes, do not edit them.
 - Items: {{ITEMS}}
 - Branch `{{BRANCH}}`, base `{{BASE}}`
 

@@ -7,11 +7,11 @@
  "checks": [
   {"id": "managed-begin", "type": "regex", "pattern": "^<!-- pai:managed:begin pai-lane-l2/1 round=\\S+ lane=\\S+ l0=\\S+ def=[0-9a-f]{12} ", "desc": "the managed block's begin marker with the round, lane, L0 and def digests"},
   {"id": "managed-end", "type": "regex", "pattern": "^<!-- pai:managed:end -->$"},
-  {"id": "lane-heading", "type": "section", "pattern": "^## This lane \\(pai\\): "},
+  {"id": "lane-heading", "type": "section", "pattern": "^## This worktree \\(pai\\): lane \\S+, round "},
   {"id": "goal", "type": "regex", "pattern": "^- Goal: \\S"},
   {"id": "items", "type": "regex", "pattern": "^- Items: \\S"},
   {"id": "scope", "type": "section", "pattern": "^### Scope"},
-  {"id": "scope-write", "type": "regex", "section": "^### Scope", "pattern": "^- (Write|Append your own lines only)"},
+  {"id": "scope-write", "type": "regex", "section": "^### Scope", "pattern": "^- (Change only files under: |Append your own lines only)"},
   {"id": "contracts", "type": "section", "pattern": "^### Contracts for this lane"},
   {"id": "checks", "type": "section", "pattern": "^### Checks"},
   {"id": "where", "type": "section", "pattern": "^### Where things go"},

@@ -46,10 +46,11 @@ def login_shell():
     return os.environ.get("PAI_ROUND_SHELL") or os.environ.get("SHELL") or "/bin/bash"
 
 
-def window_command(ln):
+def window_command(ln, add_dirs=()):
     sh = login_shell()
-    inner = "%s --remote-control --name %s; exec %s -l" % (
-        shlex.quote(claude_program()), shlex.quote(ln["session_name"]), shlex.quote(sh))
+    extra = "".join(" --add-dir %s" % shlex.quote(d) for d in add_dirs)  # R7-RUL-013 (A3 P13)
+    inner = "%s --remote-control --name %s%s; exec %s -l" % (
+        shlex.quote(claude_program()), shlex.quote(ln["session_name"]), extra, shlex.quote(sh))
     return "%s -lc %s" % (shlex.quote(sh), shlex.quote(inner))
 
 
@@ -237,7 +238,23 @@ def deliver(tmux, ln, text, kind, enter=True, wait=60.0, log=print, queue_ok=Fal
 
 
 # -- launch ----------------------------------------------------------------------------------
-def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False):
+def l2_gate(r, ln, log, allow_stale_l2=False):
+    """(add_dirs, refused) for a lane with a LANES.toml definition (R7-RUL-013): its existing add_dirs, and whether
+    its L2 has an error (missing, stale, dirty, ...) that refuses the start; a pre-R7 lane gets ([], False)."""
+    if ln.get("def") is None:
+        return [], False
+    import lane_l2
+    dirs = lane_l2.l2_add_dirs(r, ln["name"])
+    for d in dirs:
+        if not os.path.isdir(d):
+            log("  add-dir  %s does not exist; left out" % d)
+    errors = [p for p in lane_l2.check_l2(r, ln["name"]) if p["level"] == "error"]
+    for p in errors:
+        log("  %s L2 %s: %s" % ("ALLOWED " if allow_stale_l2 else "REFUSED:", p["code"], p["message"]))
+    return [d for d in dirs if os.path.isdir(d)], bool(errors) and not allow_stale_l2
+
+
+def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False):
     tmux = tmux or tmux_for()
     if not tmux.bin:
         raise rnd.RoundError("tmux is not installed")
@@ -246,8 +263,9 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
             ln["worktree"], r["project"], r["round"]))
     sess, _, win = ln["tmux_target"].partition(":")
     row, w = lane_state(tmux, ln)
-    cmd = window_command(ln)
     log("pai round launch %s%s" % (ln["name"], "" if write else "  (preview: add --write)"))
+    add_dirs, l2_refused = l2_gate(r, ln, log, allow_stale_l2)
+    cmd = window_command(ln, add_dirs)
     log("  window   %s  in %s" % (ln["tmux_target"], ln["worktree"]))
     log("  command  %s" % cmd)
     if w and row["agent_pid"]:
@@ -258,6 +276,9 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         if paste_prompt and write:
             return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed)
         return 0
+    if l2_refused:
+        log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
+        return 1
     action = "respawn the shell-only window" if w else ("new window" if tmux.has_session(sess) else "new session")
     log("  action   %s" % action)
     if not write:
@@ -346,7 +367,8 @@ def main(a, r, cfg, out):
     log = lambda s: print(s, file=out, flush=True)  # noqa: E731
     ln = rnd.lane(r, a.lane)
     if a.cmd == "launch":
-        return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed)
+        return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
+                      allow_stale_l2=getattr(a, "allow_stale_l2", False))
     if a.cmd == "inject":
         try:
             with open(a.file, encoding="utf-8") as f:

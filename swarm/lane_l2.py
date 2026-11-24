@@ -476,13 +476,15 @@ def render_body(round_rec, ln, d, contracts, template=None):
         items += " (queue: `%s`; next: `pai queue next %s`)" % (
             os.path.join(ln["work_dir"], "queue.json"), os.path.join(ln["work_dir"], "queue.json"))
     sc = []
-    if scope.get("write"):
-        sc.append("Write: %s" % _paths(scope["write"]))
+    if scope.get("write"):  # the wording splitplan.ownership reads (SCOPE_RE): `pai plan` sees the lane's scope
+        sc.append("Change only files under: %s. Anything outside that scope: stop and ask the owner." % _paths(scope["write"]))
     if scope.get("append_only"):
         sc.append("Append your own lines only (registration lines, never edit others' lines): %s"
                   % _paths(scope["append_only"]))
     if scope.get("read"):
         sc.append("Read for reference: %s" % _paths(scope["read"]))
+    if not sc:
+        sc.append("Scope: the whole repository; keep changes to what the goal needs.")
     ho = ln.get("handoff_dir") or "<handoff_dir>"
     sc.append("Everything else: read only. Another lane's file: write a patch into `%s/proposals/` and a note in "
               "`%s/NOTES-FOR-<lane>.md`" % (ho, ho))
@@ -703,10 +705,168 @@ def write_l2(plan):
             "record": l2_record(plan, rec["generated"] if rec else None), "backup": backup}
 
 
+def repo_split(wt):
+    """The repository's AGENTS-SPLIT.json (pai-agents-split/1) at the worktree root, or None."""
+    p = os.path.join(wt or "", "AGENTS-SPLIT.json")
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return d if d.get("format") == agents_plan.FORMAT else None
+
+
+def current_def(round_rec, ln):
+    """(def, def_sha256, where) the lane's definition now: from the round's LANES.toml when it is still there (so an
+    edit of LANES.toml shows as stale-def), else the copy in ROUND.json."""
+    lf = (round_rec.get("lanes_file") or {}).get("path")
+    if lf and os.path.isfile(lf):
+        try:
+            doc = load_lanes(lf)
+        except L2Error:
+            doc = None
+        if doc and ln["name"] in doc["lanes"]:
+            d = {k: v for k, v in doc["lanes"][ln["name"]].items() if k != "name"}
+            return d, def_sha256(d), lf
+    d = ln.get("def") or {}
+    return d, ln.get("def_sha256") or def_sha256(d), "ROUND.json"
+
+
+def write_lane(round_rec, lane, refresh_def=False):
+    """plan_l2 + write_l2 for one lane, with the repository's split plan; with refresh_def the lane's `def` is first
+    re-read from LANES.toml. Updates the lane record (`def`, `def_sha256`, `l2`) in round_rec; the caller saves
+    ROUND.json. -> (plan, write result)."""
+    ln = _lane(round_rec, lane)
+    if refresh_def:
+        d, dsha, _ = current_def(round_rec, ln)
+        ln["def"], ln["def_sha256"] = d, dsha
+    plan = plan_l2(round_rec, lane, repo_split=repo_split(ln.get("worktree")))
+    res = write_l2(plan)
+    ln["l2"] = res["record"]
+    return plan, res
+
+
 def check_l2(round_rec, lane):
-    return []
+    """[{level, code, message}] for one lane's L2, for pai round status, launch and the rules page. level error means
+    `pai round launch` refuses (unless --allow-stale-l2). Codes: missing | edited-by-hand | stale-l0 | stale-def |
+    tracked | dirty | budget | import-missing | symlink-entry (also symlink-as-text, claude-codex-differ, no-l0)."""
+    ln = _lane(round_rec, lane)
+    out = []
+    fix = "`pai round l2 %s --write`" % lane
+
+    def P(level, code, msg):
+        out.append({"level": level, "code": code, "message": msg})
+
+    wt = ln.get("worktree")
+    d = ln.get("def") or {}
+    agent = d.get("agent", "claude")
+    name = TARGET.get(agent, TARGET["claude"])
+    rec = read_record(ln)
+    if not wt or not os.path.isdir(wt):
+        P("error", "missing", "the worktree %s is missing: `pai round new ... --write` recreates it and its L2" % wt)
+        return out
+    path = os.path.join(wt, name)
+    if not os.path.lexists(path):
+        P("error", "missing", "%s is not in the worktree%s: %s" % (
+            name, " (it was written before; git worktree remove or git clean -X deletes it)" if rec else "", fix))
+        return out
+    if os.path.islink(path):
+        P("error", "symlink-target", "%s is a symbolic link; pai does not write through it: remove it, then %s" % (name, fix))
+        return out
+    data = _read(path)
+    text = data.decode("utf-8", errors="replace")
+    if not rec:
+        P("error" if not BEGIN_RE.search(text) else "warn", "missing",
+          "no L2 record in the lane's work folder (%s): %s" % (record_path(ln) or "no work_dir", fix))
+    elif rec.get("sha256") != hashlib.sha256(data).hexdigest():
+        P("warn", "edited-by-hand", "%s differs from what pai wrote (sha256 %s): edits are replaced by %s; put lasting "
+          "changes in LANES.toml or a proposal" % (name, rec.get("sha256", "?")[:12], fix))
+    if is_tracked(wt, name):
+        P("error", "tracked", "%s is tracked by git: remove it from the repository (owner: a PR with git rm --cached %s)"
+          % (name, name))
+    elif porcelain(wt, name).strip():
+        P("error", "dirty", "git status shows %s: it is not excluded any more (check .gitignore / info/exclude), then %s"
+          % (name, fix))
+    det = _detect(wt)
+    if rec:
+        l0 = rec.get("l0") or {}
+        if l0.get("path"):
+            p0 = os.path.join(wt, l0["path"])
+            now_sha = hashlib.sha256(_read(p0)).hexdigest() if os.path.isfile(p0) else None
+            if now_sha != l0.get("sha256"):
+                P("error", "stale-l0", "%s changed since the L2 was written (%s -> %s): %s" % (
+                    l0["path"], (l0.get("sha256") or "none")[:12], (now_sha or "missing")[:12], fix))
+        elif _l0(wt, det):
+            P("error", "stale-l0", "an L0 file appeared since the L2 was written: %s" % fix)
+        _, dsha, where = current_def(round_rec, ln)
+        if dsha != rec.get("def_sha256"):
+            P("error", "stale-def", "the lane's definition changed (%s) since the L2 was written: %s" % (where, fix))
+    if agent == "codex" and len(data) > CODEX_MAX:
+        P("error", "budget", "%s is %d bytes; Codex reads %d (docs): shorten AGENTS.md, then %s" % (name, len(data), CODEX_MAX, fix))
+    try:
+        target = choose_target(agent, det)
+    except L2Error as e:
+        P("error", "agent", str(e))
+        return out
+    if target["import_agents"] and not text.startswith("@AGENTS.md\n"):
+        P("error", "import-missing", "the repository has no readable CLAUDE.md, so %s must start with @AGENTS.md or Claude "
+          "does not see AGENTS.md (A2 R-1): %s" % (name, fix))
+    for w in target["warnings"]:
+        if w["level"] != "info":
+            P("warn", w["code"], w["message"])
+    return out
 
 
 def l2_add_dirs(round_rec, lane):
-    ln = next((x for x in round_rec.get("lanes", []) if x["name"] == lane), {})
-    return [p for p in (ln.get("handoff_dir"), ln.get("work_dir")) if p]
+    """The lane's `add_dirs` (LANES.toml; default {handoff_dir} and {work_dir}) with the fields filled in, as absolute
+    paths, existing or not, without duplicates. For `claude --add-dir` (A3 P13)."""
+    ln = _lane(round_rec, lane)
+    fields = {k: ln.get(k) or round_rec.get(k) for k in ADD_DIR_FIELDS}
+    out = []
+    for t in (ln.get("def") or {}).get("add_dirs") or ["{handoff_dir}", "{work_dir}"]:
+        names = re.findall(r"\{([^}]*)\}", t)
+        if any(not fields.get(n) for n in names):
+            continue
+        p = os.path.abspath(os.path.expanduser(re.sub(r"\{([^}]*)\}", lambda m: fields[m.group(1)], t)))
+        if p not in out:
+            out.append(p)
+    return out
+
+
+STATUS_ORDER = (("missing", ("missing",)), ("dirty", ("tracked", "dirty", "symlink-target")),
+                ("stale", ("stale-l0", "stale-def")), ("error", ("budget", "import-missing", "agent")),
+                ("edited", ("edited-by-hand",)))
+
+
+def status_of(round_rec, ln):
+    """{"l2": "-" | ok | stale | edited | missing | dirty | error, "l2_problems": [...]} for pai round status: "-" for a
+    lane without a LANES.toml definition. Never raises."""
+    if ln.get("def") is None:
+        return {"l2": "-", "l2_problems": []}
+    try:
+        probs = check_l2(round_rec, ln["name"])
+    except (L2Error, OSError) as e:
+        return {"l2": "error", "l2_problems": [{"level": "error", "code": "check", "message": str(e)}]}
+    codes = {p["code"] for p in probs}
+    state = next((name for name, cs in STATUS_ORDER if codes & set(cs)), "ok")
+    return {"l2": state, "l2_problems": probs}
+
+
+def worktree_round(wt, goal, scope=(), lane=None, checks=(), reserve=(), remote="origin", base="main", accepted=()):
+    """A one-lane round record for `pai worktree init --target claude-local` (no round, no work folder), so the
+    single-worktree entry renders the same L2 through plan_l2 (R7-RUL-014). Accepted library rules go last, as
+    owner overrides."""
+    import agentsmd
+    import gitprep
+    d = {"agent": "claude", "goal": goal, "scope": {"write": ["%s/" % s.rstrip("/") for s in scope]} if scope else {},
+         "checks": [list(c) for c in checks],
+         "decisions_worker": [k for k in agentsmd.DECISIONS if k not in reserve],
+         "overrides": ["%s (rule `%s`)" % (a["text"], a["id"]) for a in accepted]}
+    if not scope:
+        d["scope"] = {"write": []}
+    name = lane or "worktree"
+    return {"round": "(none: pai worktree init)", "base_sha": gitprep.rev(wt, "refs/remotes/%s/%s" % (remote, base)) or "?",
+            "lanes": [{"name": name, "worktree": wt, "branch": gitprep.current_branch(wt), "work_dir": None,
+                       "handoff_dir": None, "def": d}]}
