@@ -167,3 +167,4 @@ swarm/round_budget.py
 docs/ROUND.zh-CN.md
 docs/LANES.zh-CN.md
 swarm/rules_vault.py
+docs/MASTERMIND.md

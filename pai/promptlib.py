@@ -12,6 +12,8 @@ and a managed block, and the commands that render, check, compare and install th
     pai prompt init   --dest DIR [--write]                install or upgrade the library into a project:
                                                          only managed blocks change; text outside them,
                                                          and blocks edited by hand, are never overwritten
+    pai prompt ask    [--level human-only|batch|every] [--write]   show or switch how often the mastermind asks the
+                                                         owner: only the manual's pai-ask block and the sha256 change
     pai prompt eval   ARTIFACT --contract NAME [--jev] [--json] [--out DIR]     (pai/prompteval.py)
     pai prompt optimize --dry-run ...                    offline rewrite proposals  (pai/promptopt.py)
 
@@ -315,6 +317,36 @@ REQUIRED_TEXT = {
         ("D5 State | Value | Source", r"State \| Value \| Source"),
     ],
 }
+# R7 manual v5 (owner A14-A17, F20, F24, F30; docs/MASTERMIND.md): what a v2 coordinator manual must say ...
+REQUIRED_TEXT["coordinator"] = [
+    ("A17 the owner is the boss: reviews the opening prompt and the result", r"老板"),
+    ("A14 the question-frequency switch (pai prompt ask)", r"pai prompt ask"),
+    ("A15 workers are unattended; their questions come to the mastermind", r"无人值守"),
+    ("A16/F20 the input box is read through pai round status, not the screen", r"pai round status"),
+    ("A16 inject --dry-run decides whether a message can go", r"inject .*--dry-run|--dry-run"),
+    ("F24 long-term rules go into PAI files, not the agent's memory", r"memory/"),
+    ("F30 /clear is typed by the owner", r"请 owner /clear"),
+    ("F18 the two ways to launch are in docs/MASTERMIND.md", r"docs/MASTERMIND\.md"),
+    ("A12 the cold start steps (INTAKE, decision sheet, LANES.toml, pai round new)", r"冷启动[\s\S]*INTAKE[\s\S]*LANES\.toml[\s\S]*pai round new"),
+    ("F25 collect reads SEAL.json", r"SEAL\.json"),
+    ("F14 answering on the owner's word needs --by mastermind --quote", r"--by mastermind --quote"),
+]
+REQUIRED_TEXT["checkpoint"] += [
+    ("F22/F25 SEAL.json is written by pai handoff seal, drafts stay in the work dir", r"SEAL\.json[\s\S]*草稿[\s\S]*pai handoff seal"),
+]
+REQUIRED_TEXT["worker"] += [
+    ("A15 questions go to the mastermind", r"交给 mastermind|写给 mastermind"),
+    ("F24 no agent memory for rules", r"memory/"),
+    ("F28 JEV only keeps accounts", r"JEV 只记账"),
+    ("F5 the guard may stop a write; do not go around it", r"守卫"),
+    ("F22 drafts only in WORK_DIR; the handoff folder only by pai handoff seal", r"草稿只写在 \{\{WORK_DIR\}\}"),
+]
+# ... and what it must not say
+FORBIDDEN_TEXT = {
+    "worker": [
+        ("A15 workers do not ask the owner (hand the question to the mastermind)", r"(?<!不)(?<!不要)(?<!不得)(?<!不能)(?<!别)(?:问\s*owner|向\s*owner\s*(?:提问|请示|询问)|等\s*owner\s*(?:回答|答复|决定))|(?<![Nn]ot )(?<![Nn]ever )ask the owner"),
+    ],
+}
 # an abbreviated ID list such as "R6-PRM-001、002" (D7)
 ABBREV_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-[A-Z]{2,5}-\d{3}\s*[、,，/]\s*\d{3}\b")
 HEADING_RE = re.compile(r"^\s*(?:[-*]\s+)?(#{1,6}\s+.+|={3,}.*={3,}\s*|—{2}.*—{2}\s*|\*\*[^*]+\*\*.*)$")
@@ -330,6 +362,22 @@ FORBIDDEN = [
     ("private-path", "a private local path (use a placeholder)", re.compile(
         r"(?<![\w{])(?:/home/[a-z_][\w.-]*|/Users/[\w.-]+|/root/|/srv/(?:data)/|[A-Za-z]:\\Users\\[\w.-]+)")),
 ]
+
+
+def lint_ask(text):
+    """Findings for the question-frequency block of a coordinator manual: present once, a known level, canonical text."""
+    try:
+        level = ask_level(text)
+    except PromptError as e:
+        return [("error", "ask", str(e))]
+    if level is None:
+        return [("error", "ask", "a coordinator manual needs the question-frequency block "
+                 "(`<!-- pai-ask begin level=%s -->` ... `<!-- pai-ask end -->`, R7-MAN-003)" % ASK_DEFAULT)]
+    if level not in ASK_LEVELS:
+        return [("error", "ask", "level=%s is not one of %s" % (level, ", ".join(ASK_LEVELS)))]
+    if ASK_BLOCK_RE.search(text).group(0).replace("\r\n", "\n") != ask_block_text(level):
+        return [("error", "ask", "the question-frequency block was edited by hand: `pai prompt ask --level %s --write` restores it" % level)]
+    return []
 
 
 def headings(text):
@@ -388,6 +436,13 @@ def lint(p, rendered=False, known_vars=None):
         for desc, pat in REQUIRED_TEXT.get(kind, []):
             if not re.search(pat, text):
                 out.append(("error", "rule", "pai-prompts/2 needs the rule: %s (text matching /%s/)" % (desc, pat)))
+    if not rendered and kind == "coordinator" and p.version is not None and p.version >= 2:
+        out += lint_ask(text)
+    if not rendered and p.version is not None and p.version >= 2:
+        for desc, pat in FORBIDDEN_TEXT.get(kind, []):
+            for n, line in enumerate(text.split("\n"), 1):
+                if re.search(pat, line):
+                    out.append(("error", "rule", "line %d breaks the rule: %s" % (n, desc)))
     for n, line in enumerate(text.split("\n"), 1):
         if ABBREV_ID_RE.search(line):
             out.append(("warn", "ids", "line %d abbreviates item IDs (%s): write every ID in full" % (
@@ -450,18 +505,166 @@ def rules(p):
     return [("%s#%d" % (p.name, i + 1), h + (" > " + par if par else ""), t) for i, (_, h, t, par) in enumerate(out)]
 
 
+# ---------------------------------------------------------------- question frequency (R7-MAN-003, A14)
+# The mastermind manual carries one switchable block: how often the mastermind asks the owner. It is a
+# second, inner managed block (`pai-ask`, not `pai-prompts/`, so the file still has exactly one pai-prompts
+# block). `pai prompt ask --level X --write` replaces only the bytes between its two marker lines, and the
+# sha256 in the begin marker when the file has one. The text of each level is fixed here: lint compares the
+# block in COORDINATOR.md with it, so a hand-edited block is an error, and `pai prompt init` keeps the level
+# the project chose when it upgrades the rest of the file.
+
+ASK_DEFAULT = "human-only"
+ASK_LEVELS = {
+    "human-only": ("只问必须由人做的事（默认）", [
+        "- 只在手册 §6 列出的事上问 owner；其余决定按决策单的推荐做法或默认做法自己定，记 COORDINATOR-LOG，下一次汇报里带一句。",
+        "- 两个以上合理选项、但不在 §6 里的事：自己选，写明理由和撤回办法，不问。",
+    ]),
+    "batch": ("决策攒一批再问", [
+        "- §6 的事照旧马上交给 owner；其余需要 owner 决定的事不单发，攒成一张决策单，在固定的汇报时间点一起交。",
+        "- 等答复期间，按推荐做法继续做不受影响的条目，标 \"按推荐，待确认\"。",
+    ]),
+    "every": ("每个决定都问", [
+        "- 凡是决策单里的事，每一条都先问 owner，得到回答再做；不按推荐自行推进。",
+        "- 一次只问一件事，附选项和推荐。给 worker 的例行消息（续跑、修正、催办）不算决定，不问（见 §0 老板视图）。",
+    ]),
+}
+ASK_BLOCK_RE = re.compile(r"<!-- pai-ask begin level=([A-Za-z0-9_-]+) -->.*?<!-- pai-ask end -->", re.S)
+ASK_MARKERISH_RE = re.compile(r"pai-ask (?:begin|end)")
+
+
+def ask_block_text(level):
+    """The canonical block for `level`, with \\n line ends."""
+    title, lines = ASK_LEVELS[level]
+    return "\n".join(["<!-- pai-ask begin level=%s -->" % level, "**提问频率：%s**" % title, *lines, "<!-- pai-ask end -->"])
+
+
+def ask_blocks(text):
+    return list(ASK_BLOCK_RE.finditer(text))
+
+
+def ask_level(text):
+    """The level named by the one pai-ask block in `text`; None when it has none. PromptError if damaged."""
+    found = ask_blocks(text)
+    marks = len(ASK_MARKERISH_RE.findall(text))
+    if len(found) > 1 or marks != 2 * len(found):
+        raise PromptError("the question-frequency block is damaged: it needs exactly one `<!-- pai-ask begin level=... -->` "
+                          "line followed by one `<!-- pai-ask end -->` line (found %d complete block(s), %d marker line(s))" % (
+                              len(found), marks))
+    return found[0].group(1) if found else None
+
+
+def set_ask_level(text, level):
+    """`text` with the pai-ask block replaced by the canonical block of `level`; every other byte unchanged
+    (line ends of the file are kept)."""
+    if level not in ASK_LEVELS:
+        raise PromptError("unknown level %r: choose %s" % (level, ", ".join(ASK_LEVELS)))
+    if ask_level(text) is None:
+        raise PromptError("no question-frequency block (pai-ask) in this text")
+    m = ASK_BLOCK_RE.search(text)
+    new = ask_block_text(level)
+    if "\r\n" in m.group(0):
+        new = new.replace("\n", "\r\n")
+    return text[:m.start()] + new + text[m.end():]
+
+
+def render_coordinator(values, level=None, library=None):
+    """The mastermind manual, filled and ready to install (R7-MAN-010, F12: no lane). `values` needs PROJECT,
+    RUN_ID and VAULT; extra keys are ignored. `level` switches the question-frequency block (default: the
+    library's). Raises PromptError like `pai prompt render`. `pai init` passes this text to
+    mastermind_local.install."""
+    p = read(resolve("COORDINATOR", library or PACKAGED))
+    text, _ = render_prompts([p], dict(values))
+    if level is not None:
+        text = set_ask_level(text, level)
+    return text
+
+
+def ask_message(level, sha, path):
+    """The short message for a mastermind that is already running (the owner pastes it into the session)."""
+    title, lines = ASK_LEVELS[level]
+    return ("[pai] 提问频率改为 %s：%s。%s 已更新（managed text sha256 %s）。从现在起按手册里这一档做；已经发出的决定不重做，"
+            "并用 pai round log 记一行。\n%s\n" % (level, title, path, sha[:12], "\n".join(lines)))
+
+
+def ask_file(path, level=None, write=False):
+    """(current level, new level, new text, new managed sha256 or None). Reads PATH (an installed prompt with
+    a pai-prompts block, or a rendered file with none). With `write` the file is replaced atomically."""
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except OSError as e:
+        raise PromptError("cannot read %s: %s" % (path, e))
+    cur = ask_level(text)
+    if cur is None:
+        raise PromptError("%s has no question-frequency block (pai-ask): it is not a v5 COORDINATOR manual" % path)
+    if level is None:
+        return cur, cur, text, None
+    p0 = Prompt(path, text)
+    if not p0.problems and p0.drifted():
+        raise PromptError("%s: the managed text was edited by hand (sha256 does not match); nothing changed" % path)
+    new_text = set_ask_level(text, level)
+    sha = None
+    p = Prompt(path, new_text)
+    if not p.problems:
+        sha = sha256(p.body)
+        if p.attrs.get("sha256"):
+            lines = new_text.split("\n")
+            i = p.begin_line - 1
+            lines[i] = re.sub(r"\bsha256=[0-9a-f]+", "sha256=" + sha, lines[i])
+            new_text = "\n".join(lines)
+    if write and new_text != text:
+        write_atomic(os.path.abspath(path), new_text)
+    return cur, level, new_text, sha
+
+
+def _ask(a):
+    path = a.file or os.path.join(a.dest, "COORDINATOR.md")
+    cur, new, text, sha = ask_file(path, a.level, write=a.write)
+    if a.level is None:
+        print("%s  level=%s (%s)" % (path, cur, ASK_LEVELS.get(cur, ("unknown level", []))[0]))
+        print("levels: %s" % ", ".join("%s%s" % (k, " (default)" if k == ASK_DEFAULT else "") for k in ASK_LEVELS))
+        return 0
+    if cur == new:
+        print("%s  level=%s already; nothing to change" % (path, cur))
+        return 0
+    print("%s  level %s -> %s%s" % (path, cur, new, "" if a.write else "  (preview; add --write to apply)"))
+    if sha:
+        print("managed text sha256 %s" % sha)
+    msg = ask_message(new, sha or sha256(text), path)
+    print("message for the running mastermind:\n" + msg)
+    if a.message_out:
+        write_atomic(os.path.abspath(a.message_out), msg)
+        print("message written to %s" % a.message_out)
+    return 0
+
+
 # ---------------------------------------------------------------- install / diff
+
+def carried_body(src, cur):
+    """The library's managed text, with the question-frequency level the project already chose (R7-MAN-003:
+    an upgrade must not reset it to the library default)."""
+    try:
+        have, want = ask_level(cur.body), ask_level(src.body)
+        if have and want and have != want and have in ASK_LEVELS:
+            return set_ask_level(src.body, have)
+    except PromptError:
+        pass
+    return src.body
+
 
 def installed_text(src, dest_text=None):
     """The text to write for packaged prompt `src` (a Prompt): the begin marker gains sha256= of
     the managed text; with `dest_text`, only the managed block of the existing file is replaced."""
     attrs = dict(src.attrs)
-    attrs["sha256"] = sha256(src.body)
+    body = src.body
+    if dest_text is not None:
+        body = carried_body(src, Prompt("", dest_text))
+    attrs["sha256"] = sha256(body)
     order = ["name", "version", "kind", "vars", "sha256"]
     keys = order + sorted(k for k in attrs if k not in order)
     fv = src.version or VERSION  # the source's format version: a /1 library installs as /1, a /2 one as /2
     begin = "<!-- %s/%d begin %s -->" % (FORMAT, fv, " ".join("%s=%s" % (k, attrs[k]) for k in keys if k in attrs))
-    block = "\n".join([begin, src.body, "<!-- %s/%d end -->" % (FORMAT, fv)])
+    block = "\n".join([begin, body, "<!-- %s/%d end -->" % (FORMAT, fv)])
     if dest_text is None:
         return block + "\n"
     d = Prompt("", dest_text)
@@ -489,7 +692,7 @@ def plan_install(library, dest):
         elif cur.drifted():
             out.append((name, "conflict", "the managed text was edited by hand; nothing overwritten. Move your edits "
                         "below the end marker (they are kept), then run again; `pai prompt diff` shows the change", None))
-        elif cur.body == src.body and cur.rev == src.rev and cur.version == src.version:
+        elif cur.body == carried_body(src, cur) and cur.rev == src.rev and cur.version == src.version:
             out.append((name, "same", "v%s" % src.rev, None))
         else:
             new = installed_text(src, cur.text)
@@ -544,13 +747,13 @@ def diff(library, dest, names=None):
             lines.append("== %s: installed copy has broken markers: %s" % (name, "; ".join(cur.problems)))
             continue
         local = bool(cur.before.strip() or cur.after.strip())
-        state = "same" if cur.body == src.body and cur.rev == src.rev else "differs"
+        state = "same" if cur.body == carried_body(src, cur) and cur.rev == src.rev else "differs"
         lines.append("== %s: project v%s, library v%s, %s%s%s%s" % (
             name, cur.rev, src.rev, state,
             "; format pai-prompts/%s -> /%s" % (cur.version, src.version) if cur.version != src.version else "", "; HAND-EDITED inside the managed block" if cur.drifted() else "",
             "; has project text outside the block (kept on upgrade)" if local else ""))
         if state == "differs":
-            lines += list(difflib.unified_diff(cur.body.split("\n"), src.body.split("\n"),
+            lines += list(difflib.unified_diff(cur.body.split("\n"), carried_body(src, cur).split("\n"),
                                                "project/%s.md" % name, "library/%s.md" % name, lineterm="", n=2))
     extra = sorted(os.path.splitext(f)[0] for f in os.listdir(dest) if f.endswith(".md")) if os.path.isdir(dest) else []
     for name in extra:
@@ -749,6 +952,12 @@ def add_parser(sub):
     i.add_argument("--dest", required=True, help="e.g. <vault>/PAI/prompts")
     i.add_argument("--library", help="library folder (default: the packaged library)")
     i.add_argument("--write", action="store_true")
+    ak = ps.add_parser("ask", help="show or switch how often the mastermind asks the owner (the manual's pai-ask block)")
+    ak.add_argument("--dest", default=DEFAULT_DEST, help="the project's prompt folder holding COORDINATOR.md (default %(default)s)")
+    ak.add_argument("--file", help="a COORDINATOR manual to change instead: an installed copy or a rendered one (e.g. CLAUDE.local.md's source)")
+    ak.add_argument("--level", choices=list(ASK_LEVELS), help="the new level; without it, only show the current one")
+    ak.add_argument("--write", action="store_true", help="apply (preview otherwise): only the pai-ask block and the sha256 change")
+    ak.add_argument("--message-out", metavar="FILE", help="also write the short message for the running mastermind to FILE")
     tp = ps.add_parser("templates", help="install or upgrade the Obsidian templates (preview unless --write)")
     tp.add_argument("--dest", required=True, help="e.g. <vault>/99 Templates/PAI")
     tp.add_argument("--write", action="store_true")
@@ -823,10 +1032,11 @@ def _render(a):
             write_atomic(os.path.abspath(path), text)
             print("%s  %s  (%d lines)" % (sha256(text), path, text.count("\n")))
         return 0
-    if not a.lane:
+    coordinator = all(p.kind == "coordinator" for p in prompts)  # R7-MAN-010 (F12): the manual has no lane
+    if not a.lane and not coordinator:
         raise PromptError("--lane is required (or use --split-lanes DIR)")
     text, used = render_prompts(prompts, values)
-    out = a.out or "%s-%s-%s.md" % (prompts[0].name, a.round, a.lane)
+    out = a.out or "-".join([prompts[0].name, a.round] + ([a.lane] if a.lane else [])) + ".md"
     if os.path.exists(out) and not a.force:
         with open(out, encoding="utf-8", errors="replace") as f:
             if f.read() != text:
@@ -906,6 +1116,8 @@ def main(a):
             return 0
         if a.pcmd == "init":
             return 1 if install(_library(a), a.dest, write=a.write) else 0
+        if a.pcmd == "ask":
+            return _ask(a)
         if a.pcmd == "templates":
             return 1 if install_templates(TEMPLATES, a.dest, write=a.write) else 0
         from pai import prompteval, promptopt

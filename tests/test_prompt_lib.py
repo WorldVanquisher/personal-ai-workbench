@@ -537,4 +537,4 @@ class Registry(unittest.TestCase):
         self.assertIn("(default PAI/prompts;", init.replace("\n", " ").replace("  ", " "))
         p = subprocess.run(pai_m + ["prompt", "--help"], capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("{list,render,lint,diff,init,templates,eval,optimize}", p.stdout)
+        self.assertIn("{list,render,lint,diff,init,ask,templates,eval,optimize}", p.stdout)
