@@ -3,8 +3,8 @@
 `pai round` is the lubrication layer around a round of parallel Claude Code workers. It prepares
 the round (main clone, base, worktrees, per-lane prompts), shows its state, hands lanes their next
 message, collects their handoffs and closes the round. The decisions remain with the owner.
-`pai round` does not commit, push, merge, delete a branch, answer a folder-trust prompt or talk
-to a model (the only exception is `collect --jev`, an optional second opinion).
+`pai round` does not commit, push, merge, delete a branch or talk
+to a model, and answers a folder-trust prompt only when the owner runs `pai round answer` (never launch, status, inject or stop) (the only exception is `collect --jev`, an optional second opinion).
 
 Everything a round knows is in files, so clearing a conversation loses nothing:
 
@@ -124,6 +124,13 @@ pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--pro
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
 
+`new` also looks at PAI's **core configuration** (`PAI_CONFIG`, else `pai.local.toml`; R7-RUL-033): `pai handoff seal` needs the round's project
+there, and a round never made it, so the lanes could not seal. The preview prints `core config PATH [projects.X]: present | MISSING | NO FILE` with the
+table it would write; `--write` appends that table (or creates the file, mode 0600) before any worktree is made. A project it cannot build (an
+unreadable file, a vault without the `Agent Inbox` folder) refuses the write and names the `pai init ...` command to run by hand. The key is
+the round's project name (`[project.NAME] core_project = "KEY"` in round.toml names another). `--no-core-config` skips it. ROUND.json records
+`core_config` {path, project}.
+
 1. **Main clone**: every directory under `--search` (default `~` and `/srv`, five levels down)
    with a `.git` *directory* whose `origin` is `github.com/OWNER/NAME`. A linked worktree is not
    a main clone. If it finds several, it refuses and lists them; choose one with `--repo`.
@@ -176,6 +183,7 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 | state | `running` (footer says *esc to interrupt*), `idle`, `blocked-on-dialog`, `owner-draft`, `queued`, `exited` (pane dead, or no Claude process under the pane), `no-window`; see *States* below |
 | worktree | `clean`, `N changed` (untracked files count) or `missing` |
 | l2 | the lane's L2 ([LANES.md](LANES.md)): `ok`, `stale` (AGENTS.md or the lane's LANES.toml entry changed since it was written), `edited` (by hand), `missing`, `dirty` (git sees it), `error`, or `-` for a lane without a LANES.toml definition; error lines follow under the lane |
+| guard | `on` when the running Claude was started with the lane's guard file (see launch), `off` when it was not, `-` without a Claude |
 | checkpoint | the newest `cp-*` in the lane's handoff folder; `+R` when it has RESTART.md |
 | queue | Totals and the next item of `<work_dir>/queue` |
 
@@ -185,6 +193,31 @@ default one. `--board` also refreshes BOARD.md. `--json` prints `pai-round-statu
 header plus one object per lane with all of the columns above, plus `agent_pid`, `agent_name`,
 `name_ok` and `why`, and `l2` with `l2_problems` (`[{level, code, message}]`, from `pai round l2 LANE --check`).
 With `--write-vault` the lane note shows the L2 state, and a missing, stale or dirty L2 counts as needing the owner.
+
+A lane whose screen is held by a dialog is listed under **NEEDS THE OWNER** with what to run: for the folder-trust dialog the exact
+`pai round answer LANE --trust yes --write` (and `--trust no`), for any other dialog the `tmux attach` line (pai answers only the
+trust dialog). `--json` rows carry the same as `needs_owner` (`kind`, `what`, `commands`, `attach`) and `guard`.
+
+`--watch SECONDS` (implies `--write-vault`) rewrites the vault notes every SECONDS until Ctrl-C and re-reads the round and the
+collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs (a note whose content did
+not change is touched when its stamp is that old; without `--watch` an unchanged note keeps its stamp). `pai round collect --write-vault` refreshes them the same way.
+A timer is yours to install; pai installs nothing. An example, a systemd user unit (`~/.config/systemd/user/pai-round-watch.service`):
+
+```
+[Unit]
+Description=pai round status --watch
+
+[Service]
+Environment=VAULT=/path/to/vault PAI_ROUND=/path/to/vault/Agent Inbox/R7-20261123/ROUND.json
+ExecStart=/usr/bin/env pai round status --watch 300
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Start it with `systemctl --user enable --now pai-round-watch`, stop it with `systemctl --user disable --now pai-round-watch`. Without systemd, run the
+same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee).
 
 ## pai round l2
 
@@ -282,6 +315,13 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
   `[routing]` `default_model` / `default_effort`; none set: claude's own default. The values and where each came from are printed
   and recorded in ROUND.json (the lane's `events`, kind `launch`). `--effort` is `claude --help`'s own flag (low, medium, high,
   xhigh, max).
+- **Guard** (R7-RUL-034): claude is started with `--settings <work_dir>/guard-settings.json`, a file `launch --write` writes in the lane's own work
+  folder (nothing goes into the worktree, the repository or anyone's global settings). It holds `permissions.deny` for git/gh writes and the
+  PreToolUse hooks of `swarm/guard.py` (through `swarm/round_guard.py`): no git/gh writes, nothing touching `.git`, no writes outside the worktree
+  except the lane's handoff and work folders and /tmp, and, for a lane with a scope in LANES.toml, no writes in the worktree outside
+  `scope.write` + `scope.append_only`. `--no-guard` starts without. `pai round status` shows `guard on|off` from the running process's own
+  command line; the vault note lists a worker running without it. The hook sees tool calls, not what a script does inside. Whether a real Claude
+  Code honours it is checked by the mastermind in a real run.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
@@ -359,6 +399,32 @@ input box (not working, no dialog, no owner draft). Then it sends `/exit` throug
 and COORDINATOR-LOG.md). A lane whose Claude already exited just has its window closed. It never signals a running Claude: if it
 does not leave within `--exit-wait` the window stays and the exit code is 1.
 
+## pai round answer
+
+```
+pai round answer LANE --trust yes|no [--wait S] [--write]
+```
+
+The owner's answer to a lane's folder-trust dialog, without opening tmux (R7-RUL-035). **The owner runs it**: the mastermind and the workers never
+do (`pai round status` prints the exact line under NEEDS THE OWNER). Without `--write` it prints what the screen shows and the keys it would press.
+It sends keys only when the screen, captured again just before, is the folder-trust dialog of the same Claude process; a permission box, a prompt,
+an input box or a missing window is `NOT SENT`. `yes` presses `1` and Enter ("Yes, I trust this folder"), `no` presses `2` and Enter ("No, exit": Claude
+exits). Afterwards the screen is read again: the dialog must be gone (or Claude gone). The answer is logged in ROUND.json (the lane's `events`, kind
+`answer`) and in COORDINATOR-LOG.md.
+
+## pai round metrics
+
+```
+pai round metrics [LANE] [--json]
+```
+
+The deterministic behaviour metrics ([BEHAVIOR-METRICS](https://github.com/WorldVanquisher/personal-ai-workbench/blob/main/docs/research/BEHAVIOR-METRICS.md))
+of every `cp-*` / `final*` folder with a HANDOFF.md in the lane's handoff folder, no JEV and no network (R7-RUL-037):
+`stop_ok` (finished, or a resumable stop), `placeholders` (`{{NAME}}` left), `handoff_complete`, `labelled_share` (numbers with a source label),
+`next_pr_exec`, and the round's own `totals_vs_queue` (Items and Totals against the lane's queue at checkpoint time), `next_pr_readable`
+(`pai round prplan` can read NEXT-PR.md) and `sealed` (SEAL.json still matches). A value outside its threshold is a warning, never a failure;
+the exit code is 0.
+
 ## pai round brief
 
 ```
@@ -422,10 +488,14 @@ Exit code: 0 when nothing would be kept, 1 otherwise.
 ## pai round budget
 
 ```
-pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--json]
+pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-write] [--json]
 ```
 
 Per lane, it adds up:
+- Claude's own **tokens** (R7-RUL-038): input, output, cache write and cache read, summed from the lane's conversation files
+  (`<claude home>/projects/<worktree path with every non-alphanumeric character turned into "-">/*.jsonl`, `CLAUDE_CONFIG_DIR` or `~/.claude`;
+  a streamed message is counted once). A Remote Control session has no `cost_usd`, so its USD is printed **UNKNOWN**, never guessed from tokens.
+  The tokens go into the lane's `usage` in ROUND.json (`--no-write` skips that);
 - `claude -p` costs: `cost_usd` or `total_cost_usd` lines in `<work_dir>/usage.jsonl` (append
   the JSON result of `claude -p --output-format json`);
 - Remote Control usage recorded by hand with `--add` (source `rc-manual`);
@@ -532,6 +602,13 @@ the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft
 
 The read-only board in the browser; see `docs/WORKSPACE.md`.
 
+## Rules of a worktree: `pai rules show` and `pai worktree web --round`
+
+`pai rules show [--worktree PATH] [--agent claude|codex] [--round ROUND.json] [--json]` lists the instruction files the agent loads in a worktree (and
+how: direct, import, fallback, link, on-demand, embedded copy) and every rule with its source and a stable id, plus conflicts, staleness of the
+lane's L2, the Codex budget and the launch settings. `pai worktree web --round ROUND.json` (or the round folder) serves the same on the rules page of the
+browser workbench for that round. Docs only for Codex (未实测).
+
 ## Round state as vault notes (`--write-vault`)
 
 Owner decision D9 (a): Obsidian is the console, and the data stays plain Markdown. Agents and
@@ -637,7 +714,11 @@ and is never overwritten.
 
 ```
 pai round inject LANE --file MESSAGE.md [--dry-run] [--queue-ok] [--again] [--no-enter] [--wait S] [--allow-unbracketed]
+pai round inject LANE --clear-draft [--write]
 ```
+
+`--clear-draft` (R7-RUL-040) removes text left in a lane's input box, the mastermind's job (the owner never clears it): only when the lane is idle
+with unsent text and no dialog is up, one Ctrl-U, then the box is read again and must be empty; preview unless `--write`; recorded as a `clear-draft` event.
 
 This puts one message into a lane's Claude Code session, the way the mastermind did it by hand
 in R6, but only when that is safe. In order, it checks:

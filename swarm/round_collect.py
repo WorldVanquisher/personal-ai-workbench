@@ -18,7 +18,10 @@ collect [--jev] [--write]
                credential store); it is never printed or written.
   --write saves COLLECT.json and refreshes the board.
 
-budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT]
+budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-write]
+  Also per lane (R7-RUL-038): the tokens (input, output, cache write, cache read) of the lane's Claude sessions, summed from
+  Claude's own conversation JSONL (swarm/round_budget.py); a Remote Control session has no cost_usd, so its USD is UNKNOWN,
+  never guessed. The tokens go into the lane's `usage` in ROUND.json unless --no-write.
   Per lane: claude -p costs (`cost_usd` / `total_cost_usd` lines in <work_dir>/usage.jsonl),
   manual RC session usage (the same file, source rc-manual, added with --add), JEV requests and
   tokens (<work_dir>/jev-usage.jsonl and the round's), items done (queue). With --remaining it
@@ -126,7 +129,10 @@ def check_seal(folder):
     if not isinstance(seal, dict):
         return "MISMATCH", ["SEAL.json (not an object)"]
     expect = {}
-    if seal.get("handoff_sha256"):
+    hand_body = None
+    if seal.get("body_sha256"):  # approval rewrites the front matter only: the sealed body is what counts (as pai handoff checks it)
+        hand_body = seal["body_sha256"]
+    elif seal.get("handoff_sha256"):
         expect["HANDOFF.md"] = seal["handoff_sha256"]
     if seal.get("next_pr_sha256"):
         expect["NEXT-PR.md"] = seal["next_pr_sha256"]
@@ -134,6 +140,19 @@ def check_seal(folder):
     if isinstance(ev, dict):
         expect.update({str(k): v for k, v in ev.items()})
     bad = []
+    if hand_body:
+        hp = os.path.join(folder, "HANDOFF.md")
+        if not os.path.isfile(hp):
+            bad.append("HANDOFF.md (missing)")
+        else:
+            import sys
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            from pai import handoff as core_handoff
+            with open(hp, encoding="utf-8", errors="replace") as f:
+                if core_handoff.body_sha(f.read()) != hand_body:
+                    bad.append("HANDOFF.md")
     for rel, want in expect.items():
         p = os.path.join(folder, rel)
         if os.path.isabs(rel) or ".." in rel.split("/"):
@@ -142,7 +161,7 @@ def check_seal(folder):
             bad.append("%s (missing)" % rel)
         elif rnd.sha256_file(p) != want:
             bad.append(rel)
-    return ("ok" if not bad and expect else "MISMATCH" if bad else "empty"), bad
+    return ("ok" if not bad and (expect or hand_body) else "MISMATCH" if bad else "empty"), bad
 
 
 def check_sums(folder):
@@ -259,7 +278,7 @@ def collect_main(a, r, out):
         round_board.write_board(r, rs.status(r), lambda s: print(s, file=out))
     if getattr(a, "write_vault", False):
         import round_vault
-        round_vault.write_vault(r, rs.status(r), {"lanes": results}, lambda s: print(s, file=out))
+        round_vault.write_vault(r, rs.status(r), {"lanes": results}, lambda s: print(s, file=out), touch_after=300)  # R7-RUL-036: collect refreshes the stamps
     return 1 if any(x["sums"] == "MISMATCH" or x["jev_verdict"] == "DISAGREES" for x in results) else 0
 
 
@@ -307,6 +326,14 @@ def budget_main(a, r, out, cfg=None):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print("recorded %.4f USD for %s (rc-manual)" % (float(usd), name), file=out)
     rows = [lane_usage(r, ln, price) for ln in r["lanes"]]
+    import round_budget  # R7-RUL-038: tokens from Claude's own conversation files; money stays UNKNOWN without a cost_usd
+    for ln, x in zip(r["lanes"], rows):
+        tk = round_budget.lane_tokens(ln["worktree"]) if ln.get("worktree") else round_budget.lane_tokens("/nonexistent")
+        x["tokens"] = {k: tk[k] for k in ("input", "output", "cache_creation", "cache_read", "messages", "sessions")}
+        x["tokens_found"] = tk["found"]
+        x["usd_status"] = "UNKNOWN" if not (x["claude_p_usd"] or x["rc_usd"]) else "partial"
+        if not getattr(a, "no_write", False) and r.get("_path") and tk["found"]:
+            round_budget.save(r, ln["name"], round_budget.usage_record(tk, x["claude_p_usd"] + x["rc_usd"], rnd.now()))
     round_jev = list(read_jsonl(usage_path(r)))
     total = sum(x["usd"] for x in rows)
     done = sum(x["done"] for x in rows)
@@ -329,6 +356,10 @@ def budget_main(a, r, out, cfg=None):
         print("  %-10s claude -p %.4f  RC %.4f  JEV %d req / %d tok (%.5f)  = %.4f USD  done %d  left %d" % (
             x["lane"], x["claude_p_usd"], x["rc_usd"], x["jev_requests"], x["jev_tokens"], x["jev_usd"], x["usd"],
             x["done"], x["todo"]), file=out)
+        t = x["tokens"]
+        print("             Claude tokens: in %d, out %d, cache write %d, cache read %d (%d message(s), %d session(s)); USD %s" % (
+            t["input"], t["output"], t["cache_creation"], t["cache_read"], t["messages"], t["sessions"],
+            x["usd_status"] if x["tokens_found"] else "UNKNOWN (no conversation folder found)"), file=out)
     print("  round JEV (collect/route): %d request(s), %d token(s)" % (data["round_jev_requests"], data["round_jev_tokens"]), file=out)
     print("  total %.4f USD for %d item(s): %.4f USD per item (%s)" % (total, done, per_item, data["per_item_source"]), file=out)
     if suggest is not None:

@@ -20,6 +20,7 @@ import round_collect as rc_  # noqa: E402
 from pai import workqueue as wq  # noqa: E402
 import round_integrate as ri  # noqa: E402
 import round_prplan as pp  # noqa: E402
+import round_guard as rg  # noqa: E402
 import round_launch as rl  # noqa: E402
 import round_status as rs  # noqa: E402
 import round_stop as rstop  # noqa: E402
@@ -54,6 +55,25 @@ class SealCheck(unittest.TestCase):  # F25
         res, bad = rc_.check_sums(cp)
         self.assertEqual(res, "MISMATCH")
         self.assertEqual(sorted(bad), ["HANDOFF.md", "NEXT-PR.md (missing)", "evidence/full-test.txt"])
+
+    def test_approval_rewrites_the_front_matter_but_the_seal_still_holds(self):  # found by INB's test_loop_two_lanes
+        d, cp = copy_cp("dispersion")
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(cp, "SEAL.json"), encoding="utf-8") as f:
+            seal = json.load(f)
+        self.assertTrue(seal.get("body_sha256"))
+        path = os.path.join(cp, "HANDOFF.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertTrue(text.startswith("---\n"))
+        approved = text.replace("approved: false", "approved: true", 1).replace("approval: pending", "approval: approved", 1)
+        self.assertNotEqual(approved, text)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(approved)
+        self.assertEqual(rc_.check_sums(cp), ("ok", []))
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("a changed body line\n")
+        self.assertEqual(rc_.check_sums(cp), ("MISMATCH", ["HANDOFF.md"]))
 
     def test_old_sha256sums_still_work(self):
         d = tempfile.mkdtemp()
@@ -410,6 +430,117 @@ class LaunchRepairs(unittest.TestCase):  # F17, F10 with the fake claude
         self.assertIn("--add-dir", argv)
 
 
+class GuardHook(unittest.TestCase):  # F5: the hook itself, as Claude Code runs it (JSON on stdin, exit 2 = blocked)
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rg")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.wt = os.path.join(self.tmp, "wt")
+        self.ho = os.path.join(self.tmp, "handoff")
+        self.wd = os.path.join(self.tmp, "work")
+        for d in (self.wt, self.ho, self.wd, os.path.join(self.wt, ".git")):
+            os.makedirs(d)
+        self.ln = {"name": "a", "worktree": self.wt, "handoff_dir": self.ho, "work_dir": self.wd,
+                   "def": {"scope": {"write": ["swarm/mine.py", "docs/"], "append_only": ["release/allowlist.txt"]}}}
+        self.settings = rg.build_settings({}, self.ln)
+
+    def run_hook(self, kind, tool_input, tool="Bash"):
+        hooks = self.settings["hooks"]["PreToolUse"][0 if kind == "bash" else 1]["hooks"][0]["command"]
+        p = subprocess.run(hooks, shell=True, input=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": self.wt}),
+                           capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stderr
+
+    def test_settings_shape(self):
+        self.assertEqual([h["matcher"] for h in self.settings["hooks"]["PreToolUse"]], ["Bash", "Edit|Write|MultiEdit|NotebookEdit"])
+        self.assertIn("Bash(git commit *)", self.settings["permissions"]["deny"])
+        self.assertIn("Bash(gh *)", self.settings["permissions"]["deny"])
+        cmd = self.settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
+        for part in ("--root " + self.wt, "--extra " + self.ho, "--extra " + self.wd, "--allow swarm/mine.py", "--allow release/allowlist.txt"):
+            self.assertIn(part, cmd)
+
+    def test_git_and_gh_writes_are_blocked_reads_are_not(self):
+        for c in ("git commit -m x", "git push", "gh pr create", "git -C . add -A", "echo hi > .git/HEAD"):
+            self.assertEqual(self.run_hook("bash", {"command": c})[0], 2, c)
+        for c in ("git status", "git diff --stat", "python3 -B -m unittest", "pai queue next q"):
+            self.assertEqual(self.run_hook("bash", {"command": c})[0], 0, c)
+
+    def test_edits_in_scope_ok_out_of_scope_and_outside_blocked(self):
+        ok = lambda path: self.run_hook("edit", {"file_path": path}, "Edit")[0]  # noqa: E731
+        self.assertEqual(ok(os.path.join(self.wt, "swarm", "mine.py")), 0)
+        self.assertEqual(ok(os.path.join(self.wt, "docs", "x.md")), 0)
+        self.assertEqual(ok(os.path.join(self.wt, "swarm", "other.py")), 2)  # a file of another lane
+        self.assertEqual(ok(os.path.join(self.wt, ".git", "config")), 2)
+        self.assertEqual(ok(os.path.join(self.ho, "cp-A", "HANDOFF.md")), 0)  # the lane's own handoff and work folders
+        self.assertEqual(ok(os.path.join(self.wd, "queue.json")), 0)
+        self.assertEqual(ok(os.path.join(self.tmp, "elsewhere", "x")), 2 if not self.tmp.startswith("/tmp") else 0)
+        self.assertEqual(ok("/etc/passwd"), 2)
+
+    def test_shell_writes_follow_the_same_paths(self):
+        self.assertEqual(self.run_hook("bash", {"command": "echo x > %s/cp-A/NOTE.md" % self.ho})[0], 0)
+        self.assertEqual(self.run_hook("bash", {"command": "echo x > swarm/other.py"})[0], 2)
+        self.assertEqual(self.run_hook("bash", {"command": "echo x > /etc/x"})[0], 2)
+
+    def test_a_lane_without_scope_is_only_kept_inside_the_worktree(self):
+        self.ln["def"] = {}
+        self.settings = rg.build_settings({}, self.ln)
+        self.assertEqual(self.run_hook("edit", {"file_path": os.path.join(self.wt, "anything.py")}, "Edit")[0], 0)
+        self.assertEqual(self.run_hook("bash", {"command": "git reset --hard"})[0], 2)
+
+    def test_a_broken_input_fails_closed(self):
+        cmd = self.settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        p = subprocess.run(cmd, shell=True, input="not json", capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 2)
+
+    def test_guard_state(self):
+        path = rg.settings_path(self.ln)
+        self.assertEqual(rg.guard_state(self.ln, None), "-")
+        self.assertEqual(rg.guard_state(self.ln, ["claude", "--settings", path]), "on")
+        self.assertEqual(rg.guard_state(self.ln, ["claude", "--settings", "/other.json"]), "off")
+        self.assertEqual(rg.guard_state(self.ln, ["claude"]), "off")
+
+
+@_tl.needs_tmux
+class GuardLaunch(unittest.TestCase):  # F5 with the fake claude
+    OLD = False
+    setUp = _tl.Launch.setUp
+    kill_fakes, behave, jsonl = _tl.Launch.kill_fakes, _tl.Launch.behave, _tl.Launch.jsonl
+    wait_until = _tl.Launch.wait_until
+
+    def go(self, guard=True, write=True):
+        os.makedirs(self.ln["handoff_dir"], exist_ok=True)
+        subprocess.run(["git", "init", "-q", self.wt], check=True)
+        self.r.update(format="pai-round", version=1)
+        return rl.launch(self.r, self.ln, write, False, 5.0, self.lines.append, tmux=self.tmux, guard=guard)
+
+    def status_row(self):
+        return rs.lane_status(self.ln, self.tmux, rs.processes())
+
+    def test_launch_writes_the_lane_file_and_passes_it(self):
+        self.assertEqual(self.go(), 0, "\n".join(self.lines))
+        path = os.path.join(self.ln["work_dir"], "guard-settings.json")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        with open(path) as f:
+            self.assertEqual(json.load(f)["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+        self.assertTrue(self.wait_until(lambda: self.jsonl("starts.jsonl")))
+        argv = self.jsonl("starts.jsonl")[0]["argv"]
+        self.assertEqual(argv[argv.index("--settings") + 1], path)
+        self.assertEqual(os.listdir(self.wt).count("guard-settings.json"), 0)  # nothing in the worktree
+        self.assertFalse(os.path.exists(os.path.join(self.wt, ".claude")))
+        self.assertEqual(subprocess.run(["git", "-C", self.wt, "status", "--porcelain"], capture_output=True, text=True).stdout, "")
+        self.assertTrue(self.wait_until(lambda: self.status_row()["guard"] == "on"), self.status_row())
+        self.assertEqual(self.status_row()["guard"], "on")
+
+    def test_preview_writes_no_file_and_no_guard_says_off(self):
+        self.assertEqual(self.go(write=False), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.ln["work_dir"], "guard-settings.json")))
+        self.assertIn("guard    ", "\n".join(self.lines))
+        self.lines.clear()
+        self.assertEqual(self.go(guard=False), 0)
+        self.assertTrue(self.wait_until(lambda: self.jsonl("starts.jsonl")))
+        self.assertNotIn("--settings", self.jsonl("starts.jsonl")[0]["argv"])
+        self.assertIn("OFF (--no-guard)", "\n".join(self.lines))
+        self.assertTrue(self.wait_until(lambda: self.status_row()["guard"] == "off"))
+
+
 WORKER_PROMPT = """# Round prompt
 
 ```text
@@ -521,6 +652,73 @@ class NewRepairs(_tn.RoundFixture):
             rnd.load_config()
         self.assertIn("pai init", str(cm.exception))
         self.assertIn(missing, str(cm.exception))
+
+    # -- R7-RUL-033 (F21): the core configuration -------------------------------------------------
+    def core_path(self):
+        return os.environ["PAI_CONFIG"]
+
+    def core_new(self, *extra, write=True):
+        return self.new("--prompt", self.prompt, *extra, write=write)
+
+    def test_preview_lists_the_core_table_and_writes_nothing(self):
+        code, out, err = self.core_new(write=False)
+        self.assertIn("core config %s  [projects.widget]: NO FILE" % self.core_path(), out)
+        self.assertIn("[projects.widget]", out)
+        self.assertIn('memory = "Agent Inbox/R9-TEST"', out)
+        self.assertFalse(os.path.exists(self.core_path()))
+
+    def test_write_creates_the_file_and_seal_can_load_the_project(self):
+        code, out, err = self.core_new()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(os.stat(self.core_path()).st_mode & 0o777, 0o600)
+        from pai import config as core
+        proj = core.load("widget", self.core_path())
+        self.assertEqual((proj.repo, proj.vault), (os.path.realpath(self.repo), os.path.realpath(self.vault)))
+        r = rnd.load_round(os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json"))
+        self.assertEqual(r["core_config"], {"path": self.core_path(), "project": "widget"})
+        self.assertIn("created", out)
+
+    def test_an_existing_file_gets_the_table_appended_and_a_present_project_is_left_alone(self):
+        with open(os.path.join(HERE, "fixtures", "df1", "pai.toml"), encoding="utf-8") as f:
+            text = f.read()
+        with open(self.core_path(), "w") as f:
+            f.write(text)
+        before = os.stat(self.core_path()).st_size
+        code, out, err = self.core_new()
+        self.assertEqual(code, 0, out + err)
+        with open(self.core_path(), encoding="utf-8") as f:
+            now = f.read()
+        self.assertTrue(now.startswith(text))  # the drill's own [projects.practice] is untouched
+        self.assertIn("[projects.widget]", now)
+        self.assertGreater(len(now), before)
+        size = len(now)
+        shutil.rmtree(os.path.join(self.vault, "Agent Inbox", "R9-TEST"))  # a second run: the project is there now
+        for l in ("alpha", "beta"):
+            subprocess.run(["git", "-C", self.repo, "worktree", "remove", "--force", os.path.join(self.tmp, "workers", "R9-TEST", l)],
+                           capture_output=True)
+            subprocess.run(["git", "-C", self.repo, "branch", "-D", "worker/R9-TEST/" + l], capture_output=True)
+        code, out, err = self.core_new()
+        self.assertEqual(code, 0, out + err)
+        with open(self.core_path(), encoding="utf-8") as f:
+            self.assertEqual(len(f.read()), size)
+        self.assertNotIn("created", out.split("core config")[-1][:80])
+
+    def test_no_core_config_skips_it(self):
+        code, out, err = self.core_new("--no-core-config")
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(os.path.exists(self.core_path()))
+        r = rnd.load_round(os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json"))
+        self.assertNotIn("core_config", r)  # nothing was checked, so nothing is claimed
+
+    def test_a_project_the_core_config_cannot_take_refuses_with_the_command(self):
+        unfit = os.path.join(self.tmp, "cfg-bad.toml")
+        with open(unfit, "w") as f:
+            f.write("[projects\n")
+        os.environ["PAI_CONFIG"] = unfit
+        code, out, err = self.core_new()
+        self.assertNotEqual(code, 0)
+        self.assertIn("pai init widget", out + err)
+        self.assertFalse(os.path.isdir(os.path.join(self.tmp, "workers", "R9-TEST", "alpha")))  # refused before any worktree
 
     def test_an_unknown_placeholder_still_refuses(self):
         with open(self.prompt, "w", encoding="utf-8") as f:

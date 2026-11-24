@@ -295,7 +295,8 @@ class LaunchL2(unittest.TestCase):
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux), 0, lines)
         starts = self.jsonl("starts.jsonl")
         self.assertEqual(starts[0]["argv"], ["--remote-control", "--name", "W R9 alpha", "--add-dir", ln["handoff_dir"],
-                                             "--add-dir", ln["work_dir"]])
+                                             "--add-dir", ln["work_dir"],
+                                             "--settings", os.path.join(ln["work_dir"], "guard-settings.json")])
         self.assertIn("does not exist; left out", "\n".join(lines))  # {state_dir}/x
 
     def test_round_launch_refuses_stale_l2(self):

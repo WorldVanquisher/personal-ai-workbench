@@ -48,6 +48,7 @@ IDLE = ("\x1b[2J\x1b[H Claude Code (fake)\r\n\r\n" + "─" * 40 + "\r\n❯ \r\n"
 BUSY = IDLE.replace("(shift+tab to cycle)", "(shift+tab to cycle) · esc to interrupt")
 TEACH = ("\x1b[2J\x1b[H Teach auto mode about your environment?\r\n\r\n ❯ 1. Yes, set it up\r\n   2. Not now\r\n\r\n"
          " Enter to confirm · Esc to cancel\r\n")
+IDLE0 = IDLE  # the same screen without the typed draft: Ctrl-U (R7 clear-draft) brings it back
 if behavior.get("draft"):
     IDLE = IDLE.replace("❯ \r\n", "❯ " + behavior["draft"] + "\r\n")
     BUSY = BUSY.replace("❯ \r\n", "❯ " + behavior["draft"] + "\r\n")
@@ -77,6 +78,11 @@ try:
         if not b:
             break
         buf += b
+        if b"\x15" in buf:  # Ctrl-U: kill the typed line
+            buf = buf.replace(b"\x15", b"")
+            if behavior.get("draft"):
+                IDLE, BUSY = IDLE0, IDLE0.replace("(shift+tab to cycle)", "(shift+tab to cycle) · esc to interrupt")
+                out(BUSY if behavior.get("busy") else IDLE)
         while True:
             if pasting:
                 i = buf.find(b"\x1b[201~")

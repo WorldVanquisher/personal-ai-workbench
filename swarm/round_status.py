@@ -343,10 +343,22 @@ def totals_text(c):
 
 
 # -- status ----------------------------------------------------------------------------------
+def needs_owner(ln, kind, window):
+    """What the owner has to look at when a dialog holds a lane's screen (R7-RUL-035): the exact command for the folder-trust
+    dialog (`pai round answer`, the owner's own command: no mastermind or worker runs it), the window for any other dialog."""
+    sess = (ln.get("tmux_target") or window or "").split(":")[0]
+    attach = "tmux attach -t %s" % sess if sess else None
+    if kind == "trust":
+        return {"kind": "trust", "what": "the folder-trust dialog",
+                "commands": ["pai round answer %s --trust yes --write" % ln["name"], "pai round answer %s --trust no --write   (declines: Claude exits)" % ln["name"]],
+                "attach": attach}
+    return {"kind": kind, "what": "a Claude Code dialog (%s): pai answers only the folder-trust dialog" % kind, "commands": [], "attach": attach}
+
+
 def lane_status(ln, tmux, procs):
     row = {"lane": ln["name"], "target": ln.get("tmux_target"), "session_name": ln.get("session_name"),
            "window": None, "state": "no-window", "why": "no tmux window %s" % ln.get("tmux_target"),
-           "agent_pid": None, "agent_name": None, "name_ok": None}
+           "agent_pid": None, "agent_name": None, "name_ok": None, "guard": "-", "needs_owner": None}
     w = window(tmux, ln["tmux_target"]) if ln.get("tmux_target") else None
     if w:
         row["window"] = w["window"]
@@ -363,6 +375,7 @@ def lane_status(ln, tmux, procs):
         row["busy"] = busy(screen) if agents else False
         row["draft_chars"] = len(draft(screen) or "") if agents else 0
         row["input"] = input_box(screen) is not None if agents else False
+        row["needs_owner"] = needs_owner(ln, row["dialog"], w["window"]) if row.get("dialog") else None
         row.update(screen_flags(screen) if agents else {"fresh": False, "update": False})
         if row["state"] != "idle":
             row["fresh"] = False
@@ -370,6 +383,8 @@ def lane_status(ln, tmux, procs):
             row["why"] = "the start screen: Claude runs but has had no prompt yet"
         row["quiet_seconds"] = max(0, int(time.time()) - w["activity"]) if w.get("activity") else None
         row["record"] = claude_record(agents[0]) if agents else None
+        import round_guard  # R7-RUL-034
+        row["guard"] = round_guard.guard_state(ln, procs[agents[0]]["argv"] if agents else None)
     wt = ln.get("worktree")
     if wt and os.path.isdir(wt):
         d = gitprep.dirty(wt)
@@ -401,8 +416,8 @@ def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     for x in rows:
         cp = x["checkpoint"]
-        out.append("  %-10s %-13s %-16s %-11s l2 %-7s cp %-8s queue %s" % (
-            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"], x.get("l2", "-"),
+        out.append("  %-10s %-13s %-16s %-11s l2 %-7s guard %-3s cp %-8s queue %s" % (
+            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"], x.get("l2", "-"), x.get("guard", "-"),
             (cp["name"] + ("+R" if cp["restart"] else "")) if cp else "-", totals_text(x["queue"])))
         for pr in [y for y in x.get("l2_problems") or [] if y["level"] == "error"][:2]:
             out.append("             L2 %s: %s" % (pr["code"], pr["message"]))
@@ -421,8 +436,12 @@ def render(r, rows):
         if x["agent_name"] and x["name_ok"] is False:
             out.append("             session name %r, expected %r" % (x["agent_name"], x["session_name"]))
         if x["state"] == "blocked-on-dialog":
-            out.append("             %s: answer it yourself in %s (pai never answers it)" % (
-                "TRUST" if x.get("dialog") == "trust" else "DIALOG %s" % x.get("dialog"), x["window"] or x["target"]))
+            n = x.get("needs_owner") or {}
+            out.append("             NEEDS THE OWNER: %s in %s" % (n.get("what") or "a dialog", x["window"] or x["target"]))
+            for c in n.get("commands") or []:
+                out.append("               run: %s" % c)
+            if n.get("attach"):
+                out.append("               or answer it in the window: %s" % n["attach"])
         if x["state"] == "owner-draft":
             out.append("             DRAFT: unsent text in the input box; send or clear it yourself")
     return "\n".join(out)

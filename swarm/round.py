@@ -7,6 +7,8 @@
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
+    pai round answer LANE --trust yes|no [--write]  the owner answers a lane's folder-trust dialog (no tmux needed)
+    pai round metrics [LANE] [--json]            deterministic behaviour metrics of each sealed checkpoint (no JEV)
     pai round brief                              a 1-2k token handover package for a fresh mastermind
     pai round log "DECISION" --why "REASON"      one line in COORDINATOR-LOG.md
     pai round close [--only-re RE] [--write]     acceptance checklist, then reclaim clean, idle worktrees
@@ -476,7 +478,98 @@ def plan_new(a, cfg):
         except lane_l2.L2Error as e:
             raise RoundError(str(e))
     actions = worktree_actions(r)
-    return {"round": r, "prompts": prompts, "missing": missing, "actions": actions}
+    core = core_plan(r, pc.get("core_project"), bool(getattr(a, "no_core_config", False)))
+    core["round"] = r["round"]
+    if core["state"] != "skipped":
+        r["core_config"] = {"path": core["path"], "project": core["project"]}
+    return {"round": r, "prompts": prompts, "missing": missing, "actions": actions, "core": core}
+
+
+def status_watch(a, out, sleep=None, count=None):
+    """`pai round status --watch SECONDS` (R7-RUL-036, AC-4): rewrite the round's vault notes every SECONDS until Ctrl-C, reading
+    the round and collect results afresh each time. A note whose content did not change is still touched when its `updated`
+    is 5 minutes old, so PAI/Home.md and the lane notes stay under 15 minutes old even in a quiet round. `count` ends the loop
+    after that many refreshes (tests)."""
+    import time
+    import round_status
+    import round_vault
+    sleep = sleep or time.sleep
+    if a.watch <= 0:
+        raise RoundError("--watch SECONDS: a positive number")
+    n = 0
+    try:
+        while True:
+            r = _round(a)
+            rows = round_status.status(r)
+            res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
+            tally = {}
+            for v in res.values():
+                tally[v.split()[0]] = tally.get(v.split()[0], 0) + 1
+            print("%s  refreshed %d note(s): %s; lanes: %s" % (now(), len(res), ", ".join("%s %d" % kv for kv in sorted(tally.items())),
+                  ", ".join("%s %s" % (x["lane"], x["state"]) for x in rows)), file=out, flush=True)
+            n += 1
+            if count and n >= count:
+                return 0
+            sleep(a.watch)
+    except KeyboardInterrupt:
+        print("stopped (Ctrl-C) after %d refresh(es)" % n, file=out)
+        return 0
+
+
+# -- the core configuration (R7-RUL-033, F21) ------------------------------------------------------
+def core_plan(r, key=None, skip=False):
+    """What `pai handoff seal` needs and `pai round` never made: the project in PAI's core configuration (PAI_CONFIG, else
+    pai.local.toml / the user config). -> {"path", "project", "state": ok | add | create | skipped | problem, "text", "problem",
+    "command"}; "text" is the [projects.KEY] table that would be written. Reads only."""
+    key = key or r["project"]
+    out = {"project": key, "path": None, "state": "skipped", "text": None, "problem": None, "command": None}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from pai import config as core, initcfg
+    out["path"] = core.config_path()
+    args = {"name": key, "repo": r["repo"], "vault": r["vault"], "memory": "%s/%s" % (INBOX, r["round"]), "inbox": INBOX,
+            "instructions": [n for n in ("AGENTS.md", "README.md") if os.path.isfile(os.path.join(r["repo"], n))][:1],
+            "repo_docs": [], "instruction_always": [], "markdown_roots": [], "project_notes": [],
+            "proposal_files": ["knowledge-proposals.md"], "budget": 16000}
+    out["command"] = "pai init %s --repo %s --vault %s --memory %s --inbox %s --config %s --write" % (
+        key, r["repo"], r["vault"], args["memory"], INBOX, out["path"])
+    if skip:
+        return out
+    exists = os.path.isfile(out["path"])
+    if exists:
+        try:
+            _, data = core.read(out["path"])
+        except core.ConfigError as e:
+            out.update(state="problem", problem=str(e))
+            return out
+        if key in (data.get("projects") or {}):
+            out["state"] = "ok"
+            return out
+    try:
+        out["text"], _ = initcfg.prepare(key, args)
+    except core.ConfigError as e:
+        out.update(state="problem", problem="cannot build [projects.%s] from this round: %s" % (key, e))
+        return out
+    out["state"] = "add" if exists else "create"
+    return out
+
+
+def core_apply(core, log):
+    """Write what core_plan listed: a new file (mode 0600, exclusive) or the table appended to the existing one. Another
+    project's table is never touched. A problem is a RoundError that names the command to run by hand."""
+    if core["state"] == "problem":
+        raise RoundError("%s\n  Fix it, or create the project by hand:  %s" % (core["problem"], core["command"]))
+    if core["state"] not in ("add", "create"):
+        return
+    from pai import initcfg
+    if core["state"] == "create":
+        initcfg.write(core["path"], core["text"])
+    else:
+        table = "[projects." + core["text"].split("[projects.", 1)[1]
+        with open(core["path"], "a", encoding="utf-8", newline="\n") as f:
+            f.write("\n# added by `pai round new` for round %s (R7-RUL-033)\n%s" % (core.get("round", ""), table))
+    log("  core config %s: [projects.%s] %s" % (core["path"], core["project"], "created" if core["state"] == "create" else "added"))
 
 
 def worktree_actions(r):
@@ -520,6 +613,8 @@ def apply_new(p, log):
     bad = [x for x in p["actions"] if x["action"] == "CONFLICT"]
     if bad:
         raise RoundError("CONFLICT: %s; nothing was written" % "; ".join("%s: %s" % (x["lane"], x["why"]) for x in bad))
+    if p.get("core"):  # before any worktree: a project the core config cannot take refuses the whole write
+        core_apply(p["core"], log)
     path = round_path(r["vault"], r["round"])
     if os.path.exists(path):
         old = load_round(path)
@@ -640,6 +735,15 @@ def render_new(p, write):
              "  tmux        session %s" % r["tmux_session"]]
     if r["prompt"]:
         lines.append("  prompt      %s  sha256 %s" % (r["prompt"]["file"], r["prompt"]["sha256"][:16]))
+    c = p.get("core")
+    if c:
+        lines.append("  core config %s  [projects.%s]: %s" % (c["path"], c["project"], {
+            "ok": "present", "skipped": "not checked (--no-core-config)", "problem": "PROBLEM",
+            "add": "MISSING: --write appends this table", "create": "NO FILE: --write creates it with this table"}[c["state"]]))
+        if c["state"] == "problem":
+            lines.append("       %s\n       by hand: %s" % (c["problem"], c["command"]))
+        if c["text"] and c["state"] in ("add", "create"):
+            lines += ["       " + t for t in c["text"].split("\n") if t and not t.startswith("#")]
     if p["missing"]:
         lines.append("  REFUSED: placeholders left in the prompt: %s" % ", ".join(p["missing"]))
     if r.get("lanes_file"):
@@ -685,6 +789,8 @@ def parser():
     n.add_argument("--set", action="append", metavar="NAME=VALUE", help="an extra prompt placeholder value")
     n.add_argument("--lanes", metavar="LANES.toml", help="the lane definitions (pai-lanes/1, docs/LANES.md; default: "
                    "LANES.toml in the round folder when it is there)")
+    n.add_argument("--no-core-config", action="store_true", help="do not check or create the project in PAI's core configuration "
+                   "(PAI_CONFIG / pai.local.toml); `pai handoff seal` needs it")
     n.add_argument("--no-l2", action="store_true", help="do not write the lanes' L2 files (CLAUDE.local.md / "
                    "AGENTS.override.md; written by default when the lanes have a LANES.toml definition)")
     n.add_argument("--json", action="store_true")
@@ -701,12 +807,15 @@ def parser():
     s.add_argument("--json", action="store_true")
     s.add_argument("--board", action="store_true", help="also rewrite the board's generated block")
     s.add_argument("--write-vault", action="store_true", help="also write PAI/rounds/<ROUND>/, PAI/decisions/ and PAI/Home.md")
+    s.add_argument("--watch", type=float, metavar="SECONDS", help="refresh the vault notes every SECONDS until Ctrl-C (implies --write-vault; "
+                   "the notes' `updated` never gets older than 5 minutes while it runs)")
     la = sub.add_parser("launch", help="start a lane's Claude Code session in tmux (preview unless --write)")
     la.add_argument("lane")
     la.add_argument("--round-file")
     la.add_argument("--paste-prompt", action="store_true", help="paste the lane's prompt once the input box is ready")
     la.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the input box (with --paste-prompt)")
     la.add_argument("--write", action="store_true")
+    la.add_argument("--no-guard", action="store_true", help="start without the guard hooks (swarm/guard.py via --settings)")
     la.add_argument("--allow-stale-l2", action="store_true", help="start even when the lane's L2 is missing, stale or "
                     "dirty (pai round l2 LANE --check says why)")
     la.add_argument("--allow-unbracketed", action="store_true", help="paste even when this tmux cannot tell whether the program asked for bracketed paste and it is not "
@@ -721,7 +830,10 @@ def parser():
                     "claude, node or codex (each line may then be entered on its own)")
     ij = sub.add_parser("inject", help="one message into a lane, only when safe (no dialog, no draft, window there)")
     ij.add_argument("lane")
-    ij.add_argument("--file", required=True, help="the message (UTF-8 text)")
+    ij.add_argument("--file", help="the message (UTF-8 text)")
+    ij.add_argument("--clear-draft", action="store_true", help="instead of a message: clear unsent text left in the input box (Ctrl-U once; "
+                    "preview unless --write)")
+    ij.add_argument("--write", action="store_true", help="with --clear-draft: do it")
     ij.add_argument("--round-file")
     ij.add_argument("--queue-ok", action="store_true", help="allow it while Claude is working (Claude queues it); "
                     "an owner draft in the input box still refuses")
@@ -737,6 +849,17 @@ def parser():
     sp.add_argument("--write", action="store_true", help="do it (the default only previews)")
     sp.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready for /exit")
     sp.add_argument("--exit-wait", type=float, default=30.0, help="seconds to wait for Claude to exit after /exit")
+    an = sub.add_parser("answer", help="the owner's answer to a lane's folder-trust dialog (preview unless --write)")
+    an.add_argument("lane")
+    an.add_argument("--trust", required=True, choices=("yes", "no"))
+    an.add_argument("--round-file")
+    an.add_argument("--write", action="store_true", help="press the keys (the default only previews)")
+    an.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the dialog to go away after the keys")
+    mt = sub.add_parser("metrics", help="behaviour metrics of each checkpoint: stop, placeholders, Totals vs queue, labelled numbers, "
+                        "NEXT-PR readable (deterministic; no JEV)")
+    mt.add_argument("lane", nargs="?")
+    mt.add_argument("--round-file")
+    mt.add_argument("--json", action="store_true")
     b = sub.add_parser("brief", help="a 1-2k token package for a fresh mastermind")
     b.add_argument("round_file", nargs="?")
     b.add_argument("--out", help="also write it to this file")
@@ -753,6 +876,7 @@ def parser():
     bu = sub.add_parser("budget", help="usage per lane and a suggested next batch")
     bu.add_argument("round_file", nargs="?")
     bu.add_argument("--remaining", type=float, help="remaining budget in USD")
+    bu.add_argument("--no-write", action="store_true", help="do not record each lane's Claude tokens in ROUND.json")
     bu.add_argument("--per-item", type=float, help="assumed USD per item (default: measured, else 0.5)")
     bu.add_argument("--add", nargs=2, metavar=("LANE", "USD"), help="record a Remote Control session's usage by hand")
     bu.add_argument("--note", help="with --add: where the number comes from")
@@ -812,6 +936,8 @@ def main(argv=None):
             return 1 if p.get("l2_refused") else 0
         if a.cmd == "l2":
             return l2_main(a, out)
+        if a.cmd == "status" and getattr(a, "watch", None):
+            return status_watch(a, out)
         if a.cmd == "status":
             import round_status
             r = _round(a)
@@ -825,6 +951,13 @@ def main(argv=None):
             print(json.dumps(round_status.as_json(r, rows), indent=1, ensure_ascii=False) if a.json
                   else round_status.render(r, rows))
             return 0
+        if a.cmd == "metrics":
+            import round_metrics
+            return round_metrics.main(a, load_round(find_round(a.round_file)), cfg, out)
+        if a.cmd == "answer":
+            import round_answer
+            r = load_round(find_round(a.round_file))
+            return round_answer.main(a, r, cfg, out)
         if a.cmd == "stop":
             import round_stop
             r = load_round(find_round(a.round_file))

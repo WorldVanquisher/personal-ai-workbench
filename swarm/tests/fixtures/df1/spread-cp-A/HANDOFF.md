@@ -10,7 +10,7 @@ base_sha: cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab
 head_sha: cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab
 queue: <DOGFOOD_HOME>/cache/practice-DF1-20261123/spread/queue
 queue_sha256: 25a387831ba1d3be2a9922840076d989416875aab77114d35ebeca6231dfcc5f
-sealed_sha256: 0ca01ccc7997ef7a132bcaf8004154d92712278b5d02ccb774c979298578a9a9
+sealed_sha256: 10c1182bfb7c690c35db25483677e1ef0cb8cee1a01b8c2e631e279fb3e8e961
 approval: pending
 ---
 # HANDOFF spread cp-A

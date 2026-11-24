@@ -10,7 +10,7 @@ base_sha: cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab
 head_sha: cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab
 queue: <DOGFOOD_HOME>/cache/practice-DF1-20261123/dispersion/queue
 queue_sha256: 3b0881c12b4434b1861fe8f66f121a5e9e87e581fe9944a8aa327dd0f58d6f79
-sealed_sha256: c0ad956e01fce37827a5e6b031be52141762426b4bfacbce8a7240a0b1e34e22
+sealed_sha256: 1080bd1d3d53603cc782f1dccf0183e0187c3f92886986ec08d5c3a37ef2a148
 approval: pending
 ---
 

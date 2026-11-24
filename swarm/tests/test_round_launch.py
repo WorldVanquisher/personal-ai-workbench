@@ -142,7 +142,8 @@ class Launch(unittest.TestCase):
         starts = self.jsonl("starts.jsonl")
         self.assertEqual(len(starts), 1)
         self.assertEqual(starts[0]["argv"], ["--remote-control", "--name", "W R9 alpha",
-                                             "--add-dir", self.ln["work_dir"]])  # R7-RUL-029: no LANES.toml, existing folders only
+                                             "--add-dir", self.ln["work_dir"],
+                                             "--settings", os.path.join(self.ln["work_dir"], "guard-settings.json")])  # R7-RUL-029: no LANES.toml, existing folders only
         self.assertEqual(os.path.realpath(starts[0]["cwd"]), os.path.realpath(self.wt))
         self.assertEqual(self.launch(), 0)
         self.assertIn("already running", "\n".join(self.lines))

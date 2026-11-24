@@ -23,6 +23,7 @@ COMMANDS = {
     "plan": ("splitplan", "propose | check | assign | accept: split a goal into worker slices and queue them"),
     "round": ("round", "a round of parallel lanes: new | l2 | launch | status | collect | integrate | close ..."),
     "decide": ("decide", "the round's decision sheets: list | answer ..."),
+    "rules": ("rules_view", "show the rules a worker really sees (L0 + L1 + L2, each with its source)"),
     "agents": ("agents_inbox", "AGENTS proposals: seal | inbox | approve | reject | modify | prplan | log | revert; plan"),
 }
 

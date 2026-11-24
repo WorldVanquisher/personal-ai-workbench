@@ -1,6 +1,6 @@
 {
  "base_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
- "body_sha256": "0ca01ccc7997ef7a132bcaf8004154d92712278b5d02ccb774c979298578a9a9",
+ "body_sha256": "10c1182bfb7c690c35db25483677e1ef0cb8cee1a01b8c2e631e279fb3e8e961",
  "checkpoint": "cp-A",
  "checks": [
   "pai-handoff/2 form",
@@ -17,7 +17,7 @@
  },
  "format": "pai-seal/1",
  "generator": "pai 0.5.0",
- "handoff_sha256": "17797233e943a438e45322ccaf41e1fbc620e8cd1c43b14711dcdec1e3a14d10",
+ "handoff_sha256": "fb0a5928c6eb62d67321867cba026c97c9a2e5067929eab86d1bcc77043d96af",
  "head_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
  "items": 4,
  "lane": "spread",
