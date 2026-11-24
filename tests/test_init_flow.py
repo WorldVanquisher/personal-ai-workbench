@@ -27,6 +27,25 @@ sys.path.insert(0, str(ROOT / "tools"))
 import build_bundle  # noqa: E402
 from pai import config, initcfg  # noqa: E402
 
+
+@contextlib.contextmanager
+def manual_module(fake):
+    """Stand in for the agents lane's pai.mastermind_local (None: this pai has none). `from pai import mastermind_local`
+    reads the package attribute before sys.modules, so once any earlier test imported the real module, patching
+    sys.modules alone is not enough: the attribute is replaced too, and put back afterwards."""
+    import pai
+    missing = object()
+    old = pai.__dict__.pop("mastermind_local", missing)
+    if fake is not None:
+        pai.mastermind_local = fake
+    try:
+        with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+            yield
+    finally:
+        pai.__dict__.pop("mastermind_local", None)
+        if old is not missing:
+            pai.mastermind_local = old
+
 GIT_ENV = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
            "GIT_COMMITTER_NAME": "PAI Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
            "GIT_CONFIG_NOSYSTEM": "1"}
@@ -639,26 +658,33 @@ class Flow(Sandbox):
 
     def test_manual_is_installed_through_the_agents_installer(self):
         calls = []
+        made = []
+        real_text = initcfg.coordinator_text
+
+        def text_spy(*a, **k):
+            made.append(real_text(*a, **k))
+            return made[-1]
 
         class MastermindError(Exception):
             pass
 
         def install(repo, text, write=False):
-            calls.append((repo, write, text == initcfg.coordinator_text()))
+            calls.append((repo, write, text in made))  # the text init made for this project (F12)
             if write:
                 Path(repo, "CLAUDE.local.md").write_text("<!-- pai-mastermind/1 begin -->\n")
             return {"ok": True, "action": "create", "path": os.path.join(repo, "CLAUDE.local.md")}
         fake = types.SimpleNamespace(install=install, MastermindError=MastermindError)
         d = self.folder()
-        with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+        with manual_module(fake), mock.patch.object(initcfg, "coordinator_text", text_spy):
             code, out = self.init(d)
         self.assertEqual(code, 0, out)
+        self.assertTrue(made and all(made), "init made the manual text")
         self.assertEqual([c[1] for c in calls], [True])  # a new repository: nothing to preview, one install after "yes"
         self.assertTrue(all(c[0] == d and c[2] for c in calls))
         self.assertIn("CLAUDE.local.md", out)
         calls.clear()
         existing = initcfg.create_repo(self.folder("existing"))
-        with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+        with manual_module(fake):
             code, out = self.init(existing)
         self.assertEqual([c[1] for c in calls], [False, True])  # an existing repository: preview, then install
 
@@ -666,19 +692,19 @@ class Flow(Sandbox):
             raise MastermindError("CLAUDE.local.md is tracked by git: untrack it")
         fake.install = refuse
         d2 = self.folder("other")
-        with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+        with manual_module(fake):
             code, out = self.init(d2)
         self.assertEqual(code, 1, out)  # a PROBLEM line, and the rest of init still ran
         self.assertIn("PROBLEM     mastermind manual: CLAUDE.local.md is tracked by git: untrack it", out)
         self.assertTrue(os.path.isfile(os.path.join(d2, "AGENTS.md")))
         initcfg.create_repo(d3 := self.folder("third"))
-        with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+        with manual_module(fake):
             code, out = self.init(d3)
         self.assertIn("skipped  CLAUDE.local.md", out)  # an existing repository: the preview already says why
 
     def test_no_manual_without_the_installer(self):
         d = self.folder()
-        with mock.patch.dict(sys.modules, {"pai.mastermind_local": None}):
+        with manual_module(None):
             code, out = self.init(d)
         self.assertEqual(code, 0)
         self.assertIn("no pai/mastermind_local.py", out)
@@ -1004,7 +1030,7 @@ class ManualText(unittest.TestCase):
                              ({"damaged": True}, "PROBLEM  p: the mastermind manual block")):
                 fake = types.SimpleNamespace(status=lambda repo, text, st=st: st)
                 r = doctor.Report()
-                with mock.patch.dict(sys.modules, {"pai.mastermind_local": fake}):
+                with manual_module(fake):
                     doctor.check_manual(r, "p", t, "/abs/v")
                 with self.subTest(st=st):
                     self.assertTrue(any(want in l for l in r.lines), r.lines)
