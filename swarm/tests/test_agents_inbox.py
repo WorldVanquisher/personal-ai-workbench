@@ -260,13 +260,18 @@ class Jev(unittest.TestCase):
             self.assertEqual(rec["jev"]["state"], "ok")
             self.assertEqual((rec["jev"]["ambiguity"], rec["jev"]["conflict"], rec["jev"]["lang"]), (0.2, 0.64, "en"))
             state = MockJev.seen[-1]["state"]
-            self.assertIn("EXISTING RULES", state)
-            # R7-INB-022: the deleted rule itself is sent, marked as deleted, not only a count of deleted lines
-            change = state.split("PROPOSED RULE CHANGE", 1)[1]
-            self.assertIn('Lines marked "- " are DELETED', change)
+            # R7-INB-029: the whole rule text as it reads AFTER the change; the replaced rule is not in it
+            rules, change = state.split("THE CHANGE.", 1)
+            self.assertTrue(rules.startswith("RULES AFTER THE CHANGE"))
+            self.assertIn("- Agents never push.", rules)
+            self.assertIn("- Agents may run read-only git (status, diff, log, show).", rules)
+            self.assertNotIn("Agents run no git commands", rules)
+            # R7-INB-022: the deleted rule itself is still shown to JEV, marked as deleted
+            self.assertIn('"- " were DELETED', change)
             self.assertIn("\n- - Agents run no git commands.\n", change)
-            self.assertIn("\n+ - Agents may run read-only git (status, diff, log, show).", change)
-            self.assertIn('lines the change deletes (marked "- ")', MockJev.seen[-1]["questions"]["conflict"]["instructions"])
+            q = MockJev.seen[-1]["questions"]["conflict"]["instructions"]
+            self.assertIn("contradict each other", q)
+            self.assertNotIn("PROPOSED RULE CHANGE", q)
             line = json.loads(rd(usage).splitlines()[-1])
             self.assertEqual((line["kind"], line["input_tokens"]), ("agents-proposal", 321))
 
@@ -285,6 +290,21 @@ class Jev(unittest.TestCase):
         files = ai.parse_patch("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-a\n+工作者可以运行只读命令\n".encode())
         got = ai.jev_scores("", files, ask=lambda s, q: {"clear": {"noul": 0.5}, "conflict": {"noul": 0.1}})
         self.assertEqual(got["lang"], "zh")
+
+
+class JevAfterText(unittest.TestCase):
+    def test_without_a_repository_the_old_text_minus_deleted_plus_added_stands_in(self):
+        files = ai.parse_patch(b"--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,2 +1,2 @@\n- keep\n-- drop\n+- add\n".replace(b"- keep", b" - keep"))
+        text = ai.jev_state_text("- keep\n- drop", files)
+        rules = text.split("THE CHANGE.", 1)[0]
+        self.assertIn("- keep", rules)
+        self.assertIn("- add", rules)
+        self.assertNotIn("- drop", rules)
+
+    def test_two_contradicting_rules_are_what_is_asked(self):
+        q = ai.JEV_QUESTIONS["conflict"]
+        self.assertIn("RULES AFTER THE CHANGE", q)
+        self.assertIn("contradict each other", q)
 
 
 class Decide(unittest.TestCase):

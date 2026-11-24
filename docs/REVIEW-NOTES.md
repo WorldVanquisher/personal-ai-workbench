@@ -27,7 +27,7 @@ One note is one Markdown file, written once and never edited (append-only; Obsid
 
 - The folder starts with `_`, so `/api/round/decisions`, `pai handoff list` and the lane scan never mistake it for a
   lane (they accept names that start with a letter or digit).
-- A note on the round as a whole uses `<lane>` = `_round` and checkpoint = `_`.
+- Notes on the round as a whole (`<lane>` = `_round`) are not built: a note belongs to a sealed checkpoint of a lane.
 - Written with `O_EXCL` and fsync, like `DECISION.json`: two people writing at the same second get two files.
 
 ```markdown
@@ -65,7 +65,11 @@ When a step has consumed a note it appends `{"note": "<file name>", "in": "cp-C"
 A note is "open" until it has a line there. Nothing is ever deleted or edited, so the page can always show
 "written, read in cp-C, answered".
 
-(The prototype writes and shows notes. `USED.jsonl` and the resume block are specified here and not built yet.)
+Built (R7-INB-031): `pai agents notes list ROUND [--lane L] [--all]` lists the notes nobody used yet; `pai agents notes draft ROUND LANE
+[--write]` prints, and with `--write` saves as `_notes/<lane>/DRAFT-resume.txt` and `DRAFT-items.txt`, the resume message for the mastermind
+and the lines for the next Block (`PREFIX-NNN. first line (Source: note ID)`, numbered after the lane's last item; readable by
+`pai queue add --from`); `pai agents notes done ROUND NOTE_ID --in cp-C` appends the `USED.jsonl` line (once per note; a second mark is
+refused). Nothing is sent from here: the mastermind reads the draft and sends it. The boss view shows "N notes, M not processed".
 
 ### 1.3 Notes and `sealed_sha256`
 
@@ -120,10 +124,11 @@ New files only; the lane and decision formats stay as they are.
 
 | Interface | Shape |
 | --- | --- |
-| `GET /api/round/boss?round=R` | `{format: "pai-round-boss", version: 1, round, lanes: [{lane, goal, state, checkpoint, items: {done, total}, accept: {state, reason}, todo: [{kind, id, text, dir?, sha?}], notes: n}], pending: n}` |
-| `GET /api/round/notes?round=R[&dir=lane/cp]` | `{format: "pai-round-notes", version: 1, notes: [{id, lane, checkpoint, target, target_ref, target_sha256, author, at, via, current: bool, used_in: null, text}]}` |
-| `POST /api/round/note` | `{dir: "lane/cp", expect_sha, text, target?, target_ref?}` → `{state: "written", id}`; login, `X-CSRF-Token` and Host/Origin checks as every POST; refused `409` on a sha mismatch, `400` on an empty or over-long text, `404` on a checkpoint that is not sealed |
-| `swarm/review_notes.py` | `boss(round_rec)`, `notes(state_dir, dir=None)`, `write_note(state_dir, dir, expect_sha, text, ...)`; standard library only |
+| `GET /api/round/boss?round=R` | `{format: "pai-round-boss", version: 1, round, lanes: [{lane, goal, state, checkpoint, items: {done, total}, accept: {state, reason}, todo: [{kind: handoff|proposal|decision|dialog, id, text, dir?, sha?, dialog?, command?}], notes: n, notes_open: n}], pending: n}` |
+| `GET /api/round/notes?round=R[&dir=lane/cp]` | `{format: "pai-round-notes", version: 1, notes: [{id, lane, checkpoint, target, target_ref, target_sha256, author, at, via, current: bool, used_in: null | "cp-C", text}]}` |
+| `POST /api/round/note` | `{dir: "lane/cp", expect_sha, text, target?, target_ref?}` → `{state: "written", id}`; login, the `X-PAI-CSRF` header and Host/Origin checks as every POST; refused `409` on a sha mismatch, `400` on an empty or over-long text, `404` on a checkpoint that is not sealed |
+| `GET /api/round/ledger?round=R` | section 3.1 |
+| `swarm/review_notes.py` | `boss(round_rec, pending, rows)`, `ledger(round_rec)`, `notes(state_dir, dir=None)`, `write_note(...)`, `open_notes`, `mark_used`, `drafts`, `write_drafts`; standard library only |
 
 `lane.state` is derived, never stored: `done` (the last checkpoint is `cp-final` or the Totals have nothing todo),
 `working` (a queue with open items and no unapproved handoff), `waiting for you` (a sealed, unapproved handoff or an open
@@ -132,14 +137,25 @@ decision blocks it), `no handoff yet` (no sealed checkpoint), `unknown` (a file 
 Failure behaviour: a missing or unreadable file makes that lane's row say `unknown` with the reason; the page never
 shows a green state it could not read.
 
-## 4. What the prototype does (R7-INB-027) and what it does not
+### 3.1 The decision ledger (R7-INB-030, P6)
 
-Does: the boss screen above `/rules`; write a note on a sealed handoff (sha-checked, CSRF, login) and read it back
-on the page; plain Markdown files in the round folder; handoff bytes untouched (tested).
+`GET /api/round/ledger` (`pai-decision-ledger/1`) is the boss view's second table: every decision of the round with four things —
+evidence (path + sealed sha256), the version approved (sha256), who decided (`owner`, or `mastermind` with the owner's quoted words;
+`via web`/`note`; from the `by` of `pai decide`, DECISION.json), and the default (the sheet's 默认 line; `applied` only when
+the answer says it took it). No new state: it is computed from decision sheets, handoff SEAL/DECISION.json and proposal seals.
+Owner decisions R7-INB-D2, D3, D4: A (mastermind, 2026-11-23; pending the owner).
 
-Does not: `USED.jsonl`, the resume block, "note to item" conversion, notes on items and proposals (the format allows
-them; the page writes handoff notes only), notification, editing or deleting a note, accounts other than the one
-sign-in.
+## 4. What is built, and what is not
+
+Built: the boss screen above `/rules` (done?, can I accept it?, what is mine, notes open) and, under it, the decision ledger
+(section 3.1); a note box on every sealed handoff (sha-checked, CSRF, login), stored as plain Markdown in the round folder with the
+handoff bytes untouched; processing notes (1.2); lanes stopped at a trust or permission dialog listed as the owner's first task with the
+command to run (`pai round answer LANE --choice N --write`, the shape is the rules lane's to confirm; the page runs nothing and
+sends no key).
+
+Not built: notes on items and proposals (the format allows them; the page writes handoff notes only), the mastermind's own note route
+(R7-INB-D2: the page writes `author: owner`; `--by mastermind --quote` for notes is not there), refusing or warning an approval because of
+open notes (R7-INB-D3 = warn: the count is shown, nothing blocks), notification, editing or deleting a note.
 
 ## 5. Questions for the owner (decision sheet form; by recommendation, pending)
 

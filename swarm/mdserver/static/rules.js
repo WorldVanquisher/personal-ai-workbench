@@ -161,6 +161,29 @@
     box.appendChild(ta); box.appendChild(acts);
     return box;
   }
+  async function loadLedger() {
+    const d = await get("/api/round/ledger");
+    $("ledger-counts").textContent = "待决 " + d.counts.open + " · 已决 " + d.counts.decided;
+    const tb = $("ledger").querySelector("tbody");
+    tb.textContent = "";
+    const kinds = { decision: "决策单", handoff: "交接", proposal: "AGENTS 提议" };
+    d.entries.forEach((e) => {
+      const tr = el("tr", null, e.state);
+      const c1 = el("td"); c1.appendChild(el("strong", e.id)); c1.appendChild(el("div", kinds[e.kind] + " · " + (e.title || ""), "muted"));
+      c1.appendChild(el("div", e.state === "open" ? "还没决定" : "已决：" + (e.decision || "-"), "muted")); tr.appendChild(c1);
+      const c2 = el("td"); c2.appendChild(el("div", e.evidence.path || "-")); c2.appendChild(el("span", (e.evidence.sha256 || "-").slice(0, 16), "sha")); tr.appendChild(c2);
+      const c3 = el("td"); c3.appendChild(el("span", e.version.sha256 ? e.version.sha256.slice(0, 16) : "-", "sha")); c3.appendChild(el("div", e.version.what, "muted")); tr.appendChild(c3);
+      const b = e.decided_by;
+      const c4 = el("td");
+      c4.appendChild(el("div", b ? ({ owner: "owner 本人", mastermind: "mastermind 代答" }[b.by] || b.by) + (b.via ? " · via " + b.via : "") : "-"));
+      if (b && b.quote) c4.appendChild(el("div", "owner 原话：" + b.quote, "muted"));
+      if (b && b.at) c4.appendChild(el("div", b.at, "muted"));
+      tr.appendChild(c4);
+      const c5 = el("td"); c5.appendChild(el("div", e.default.text));
+      c5.appendChild(el("div", e.state === "open" ? "还没按默认执行" : (e.default.applied ? "已按默认执行" : "没有按默认"), "muted")); tr.appendChild(c5);
+      tb.appendChild(tr);
+    });
+  }
   async function loadBoss() {
     const b = await get("/api/round/boss");
     const tb = $("boss").querySelector("tbody");
@@ -182,12 +205,17 @@
       if (!l.todo.length) c4.appendChild(el("span", "不用你做什么", "muted"));
       l.todo.slice(0, 1).forEach((t) => {
         c4.appendChild(el("div", t.text));
+        if (t.kind === "dialog") {  // the owner answers it; the page names the command and presses nothing
+          c4.appendChild(el("div", "你运行：", "muted"));
+          c4.appendChild(el("code", t.command));
+          return;
+        }
         c4.appendChild(button("去处理" + (l.todo.length > 1 ? "（共 " + l.todo.length + " 件）" : ""), "primary", () => {
           const card = document.querySelector('[data-key="' + t.kind + ":" + (t.dir || t.id) + '"]');
           (card || $("h-pending")).scrollIntoView({ behavior: "smooth", block: "start" });
         }));
       });
-      if (l.notes) c4.appendChild(el("div", l.notes + " 条批注", "muted"));
+      if (l.notes) c4.appendChild(el("div", l.notes + " 条批注，" + l.notes_open + " 条还没处理", "muted"));
       tr.appendChild(c4);
       tb.appendChild(tr);
     });
@@ -236,6 +264,7 @@
     $("unsealed").textContent = "";
     un.forEach((u) => $("unsealed").appendChild(el("li", (u.id || "?") + " · " + u.file + " · " + u.why)));
     await loadBoss();
+    await loadLedger();
   }
 
   // ---- the rules panel -------------------------------------------------------------------------

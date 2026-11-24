@@ -13,6 +13,9 @@
     pai guide --handoff interrupted   the session dies with its delivery uncertain; the continuation
                                    carries that open decision; a fresh session finishes; nothing is
                                    sent twice
+    pai guide --round              a two-lane round with no agent at all: synthetic project, LANES.toml, `pai round new`
+                                   (the lanes' L2 files), a preset AGENTS proposal sealed into the inbox, and the one
+                                   page where you approve it (R7-INB-015; used by newcomers and by CI)
     pai guide --cleanup DIR        remove a guided demo folder (only one that `pai guide` made)
 
 No account, credentials, network or model are needed, and nothing outside the demo folder is
@@ -135,7 +138,8 @@ def cleanup(demo):
 def main(a):
     if a.cleanup:
         return cleanup(a.cleanup)
-    missing = [t for t in ("git", "tmux") if not shutil.which(t)]
+    need = ("git",) if getattr(a, "round", False) else ("git", "tmux")  # --round starts no tmux and no agent
+    missing = [t for t in need if not shutil.which(t)]
     if missing:
         say("pai guide needs %s (the run itself uses them). Nothing was created." % " and ".join(missing))
         return 2
@@ -151,6 +155,8 @@ def main(a):
     sock = socket_path(demo, token)
     pai, pai_root = pai_argv()
     try:
+        if getattr(a, "round", False):
+            return walk_round(demo, token, pai, pai_root)
         if getattr(a, "handoff", None):
             return walk_handoff(demo, sock, token, pai, pai_root, a.handoff)
         return walk(demo, sock, token, pai, pai_root, a)
@@ -322,6 +328,150 @@ def walk(demo, sock, token, pai, pai_root, a):
     for line in next_lines():
         say(line)
     say("Remove this demo: pai guide --cleanup %s" % shlex.quote(demo))
+    return 0
+
+
+ROUND_ID = "R-DEMO"
+ROUND_LANES = """format = "pai-lanes/1"
+round = "%s"
+
+[defaults]
+agent = "claude"
+
+[lanes.alpha]
+prefix = "DEM-A"
+goal = "the demo's source file"
+items = "DEM-A-001..DEM-A-003"
+scope.write = ["src/"]
+
+[lanes.beta]
+prefix = "DEM-B"
+goal = "the demo's documentation"
+items = "DEM-B-001..DEM-B-003"
+scope.write = ["docs/"]
+""" % ROUND_ID
+ROUND_AGENTS = "# Rules\n\n- Agents never push.\n- Agents run no git commands.\n"
+ROUND_PROPOSAL_ID = "DEM-A-P001"
+ROUND_PATCH = """--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,4 +1,4 @@
+ # Rules
+ 
+ - Agents never push.
+-- Agents run no git commands.
++- Agents may run read-only git (status, diff, log, show).
+"""
+ROUND_PROPOSAL = """---
+format: pai-agents-proposal/1
+id: %s
+status: draft
+approved: false
+round: %s
+lane: alpha
+checkpoint: cp-A
+author: worker:alpha
+layer: L0
+targets: AGENTS.md
+patch: AGENTS-readonly-git.patch
+---
+
+## Why
+
+The demo worker could not see what it had changed: "no git commands" also forbids `git status` and `git diff`.
+
+## Change
+
+Replace the rule with one that allows the read-only git commands.
+
+## Affected lanes
+
+all
+
+## Conflicts
+
+Replaces the "no git commands" rule.
+
+## If rejected
+
+Workers keep the old rule and report changes in their handoff instead.
+""" % (ROUND_PROPOSAL_ID, ROUND_ID)
+
+
+def walk_round(demo, token, pai, pai_root):
+    """`pai guide --round`: a round with two lanes and one sealed AGENTS proposal; no agent, no tmux, no network."""
+    with open(os.path.join(demo, MARK), "w", encoding="utf-8") as f:
+        f.write("%s\nfolder: %s\nid: %s\n\nEverything in this folder was made by `pai guide` and can be deleted: "
+                "pai guide --cleanup %s\n" % (MARK_HEAD, demo, token, shlex.quote(demo)))
+    env = demo_env(demo, pai_root, "")
+    repo, origin, vault = (os.path.join(demo, d) for d in ("project", "origin.git", "vault"))
+    rdir = os.path.join(vault, "Agent Inbox", ROUND_ID)
+
+    def git(*args, cwd=None):
+        p = subprocess.run(["git"] + list(args), cwd=cwd, env=env, capture_output=True, text=True)
+        if p.returncode != 0:
+            raise Stuck("git %s failed: %s" % (" ".join(args), p.stderr.strip()))
+        return p.stdout.strip()
+
+    def run(args, cwd=None):
+        say("\n$ pai %s" % " ".join(shlex.quote(os.path.relpath(x, demo) if x.startswith(demo) else x) for x in args))
+        p = subprocess.run(pai + list(args), cwd=cwd or repo, env=env, capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        out = (p.stdout + p.stderr).rstrip().replace(demo, "$DEMO")
+        say("\n".join("  " + l for l in out.splitlines()[:40]))
+        if p.returncode != 0:
+            raise Stuck("pai %s failed (exit %d)" % (args[0], p.returncode))
+        return p
+
+    say("pai guide --round: a round with two lanes and one AGENTS proposal, offline, with NO agent (nothing is started).")
+    say("Demo folder (disposable; nothing outside it is touched): %s" % demo)
+    say("\n1. A synthetic project with a rule file, and a vault")
+    git("init", "-q", "--bare", "-b", "main", origin)
+    git("init", "-q", "-b", "main", repo)
+    os.makedirs(os.path.join(repo, "src"))
+    os.makedirs(os.path.join(vault, ".obsidian"))
+    os.makedirs(rdir)
+    for rel, text in (("AGENTS.md", ROUND_AGENTS), ("src/app.py", "print('demo')\n"), ("README.md", "# Round demo\n")):
+        with open(os.path.join(repo, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    git("add", ".", cwd=repo)
+    git("commit", "-q", "-m", "guided round demo: initial commit", cwd=repo)
+    git("remote", "add", "origin", origin, cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    base = git("rev-parse", "HEAD", cwd=repo)
+    lanes_file = os.path.join(rdir, "LANES.toml")
+    with open(lanes_file, "w", encoding="utf-8") as f:
+        f.write(ROUND_LANES)
+    say("  project  %s  (rule file: AGENTS.md)\n  vault    %s\n  lanes    %s  (alpha owns src/, beta owns docs/)" % (repo, vault, lanes_file))
+
+    say("\n2. Open the round: two lanes, each with its own worktree, branch and L2 file (nothing is started)")
+    run(["round", "new", "demo", ROUND_ID, "--repo", repo, "--origin-url", origin, "--vault", vault, "--trusted-root",
+         os.path.join(demo, "worktrees"), "--work-root", os.path.join(demo, "work"), "--lane", "alpha", "--lane", "beta",
+         "--lanes", lanes_file, "--write"])
+    for ln in ("alpha", "beta"):
+        l2 = os.path.join(demo, "worktrees", ROUND_ID, ln, "CLAUDE.local.md")
+        if not os.path.isfile(l2):
+            raise Stuck("lane %s has no L2 file (%s)" % (ln, l2))
+    say("  each lane's L2 file is in its worktree (CLAUDE.local.md; git-excluded): the instructions for this round and lane only.")
+
+    say("\n3. What alpha's worker would hand in: one proposal to change a rule (L0 is never edited by a worker)")
+    pdir = os.path.join(rdir, "alpha", "proposals")
+    os.makedirs(pdir)
+    md = os.path.join(pdir, "AGENTS-readonly-git.md")
+    with open(md, "w", encoding="utf-8") as f:
+        f.write(ROUND_PROPOSAL.replace("checkpoint: cp-A\n", "checkpoint: cp-A\nbase_sha: %s\n" % base))
+    with open(os.path.join(pdir, "AGENTS-readonly-git.patch"), "w", encoding="utf-8") as f:
+        f.write(ROUND_PATCH)
+    say("  proposal %s  (a note and a patch; the project's AGENTS.md is NOT changed)" % os.path.relpath(md, demo))
+    run(["agents", "seal", md, "--repo", repo])
+    run(["agents", "inbox", rdir])
+    if git("status", "--porcelain", cwd=repo):
+        raise Stuck("the project changed; a proposal must not edit it")
+    say("\n4. Where you decide: the one page")
+    say("  Start it (it prints a link that signs you in once; Ctrl-C stops it):")
+    say("    pai worktree web --repo %s --round %s --no-browser" % (shlex.quote(repo), shlex.quote(os.path.join(rdir, "ROUND.json"))))
+    say("  Open <link>, then %s/rules. The card %s shows the diff, the lanes it affects and its sha256." % ("http://127.0.0.1:PORT", ROUND_PROPOSAL_ID))
+    say("  Approve or reject it there. Nothing is applied by approving: `pai agents prplan` plans the PR afterwards.")
+    say("\nDone: two lanes, one sealed proposal waiting for you. Remove this demo: pai guide --cleanup %s" % shlex.quote(demo))
     return 0
 
 

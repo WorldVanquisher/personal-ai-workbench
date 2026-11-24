@@ -307,6 +307,39 @@ def apply_check(repo, rev, patch, files):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def apply_result(repo, rev, patch, files):
+    """{path: text} of the changed files as they read after PATCH applied to REV (temporary folder, like apply_check);
+    None when it does not apply or there is no repository."""
+    if not (repo and rev):
+        return None
+    tmp = tempfile.mkdtemp(prefix="pai-agents-after-")
+    try:
+        for f in files:
+            if f["old"]:
+                data = file_at(repo, rev, f["old"])
+                if data is None:
+                    return None
+                p = os.path.join(tmp, f["old"])
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(data)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(tmp)
+        if subprocess.run(["git", "apply", "-"], cwd=tmp, input=patch, capture_output=True, env=env, timeout=60).returncode:
+            return None
+        out = {}
+        for f in files:
+            if f["new"]:
+                try:
+                    with open(os.path.join(tmp, f["new"]), encoding="utf-8", errors="replace") as fh:
+                        out[f["new"]] = fh.read()
+                except OSError:
+                    out[f["new"]] = ""
+        return out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def applies(repo, base, head, patch, files):
     """{at_base, at_head, base_sha, head_sha, detail}; None values when there is no repository."""
     out = {"at_base": None, "at_head": None, "base_sha": None, "head_sha": None, "detail": {}}
@@ -475,12 +508,11 @@ JEV_KIND = "agents-proposal"
 CJK_RE = re.compile(r"[㐀-鿿豈-﫿]")
 # Wording: docs/research/JEV-QUESTIONS.md §4. CLEAR is the calibrated Q2 of §1.1 applied to a change.
 JEV_QUESTIONS = {
-    "clear": "A careful developer given the PROPOSED RULE CHANGE above would know what action the changed rule "
+    "clear": "A careful developer given THE CHANGE above would know what action the changed rule "
              "requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms.",
-    "conflict": "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires "
-                "something an existing rule forbids, or forbids something an existing rule requires, and that existing "
-                "rule is not one of the lines the change deletes (marked \"- \"). Answer yes only for a direct "
-                "contradiction.",
+    "conflict": "Two of the RULES AFTER THE CHANGE above contradict each other: one of them requires something another "
+                "one forbids, so no one could follow both. Answer yes only for a direct contradiction between two rules "
+                "that are both written in the text above.",
 }
 
 
@@ -492,17 +524,24 @@ def lang_of(text):
     return "zh" if sum(1 for c in letters if CJK_RE.match(c)) * 5 >= len(letters) else "en"
 
 
-def jev_state_text(existing, files):
-    """What JEV reads: the rule files as they are, then the change with every deleted line itself (R7-INB-022: with
-    only a count, a change that replaces a rule looked like a contradiction of it; mastermind calibration F2)."""
+def jev_state_text(existing, files, after=None):
+    """What JEV reads (R7-INB-029): the rules as they read AFTER the change, whole, then the change itself (deleted lines
+    marked "- ", added "+ "). The conflict question asks about the rules after the change contradicting each other, not
+    about the change against the old rules: calibration at Block B showed a replacement read as a contradiction of the
+    line it replaces. AFTER is {file: text}; without it (no repository) the old text plus the added lines stands in."""
     removed = "\n".join("- " + r for f in files for r in f.get("removed_text") or [])
     added = "\n".join("+ " + a for f in files for a in f["added"])
-    return ("EXISTING RULES (the rule files before the change):\n%s\n\nPROPOSED RULE CHANGE. Lines marked \"- \" are "
-            "DELETED from the existing rules by this change; lines marked \"+ \" are ADDED.\n%s\n%s"
-            % (existing[:12000] or "(none)", removed[:4000] or "(no line is deleted)", added[:6000] or "(no line is added)"))
+    if after:
+        rules = "\n\n".join(after[k] for k in sorted(after))
+    else:
+        gone = {r for f in files for r in f.get("removed_text") or []}
+        rules = "\n".join([l for l in (existing or "").split("\n") if l not in gone] + [a for f in files for a in f["added"]])
+    return ("RULES AFTER THE CHANGE (the whole text of the changed rule files once the change is applied):\n%s\n\n"
+            "THE CHANGE. Lines marked \"- \" were DELETED; lines marked \"+ \" were ADDED.\n%s\n%s"
+            % (rules[:12000] or "(none)", removed[:4000] or "(no line is deleted)", added[:6000] or "(no line is added)"))
 
 
-def jev_scores(existing, files, ask=None):
+def jev_scores(existing, files, ask=None, after=None):
     """{ambiguity, conflict, lang, state, detail, questions}. A hint for ordering the inbox; never a gate
     (C3 A-15). ASK defaults to swarm/jev.py's ask (its usage goes to the JEV usage ledger)."""
     lang = lang_of("\n".join(a for f in files for a in f["added"]))
@@ -516,7 +555,7 @@ def jev_scores(existing, files, ask=None):
         ask = lambda s, q: jev.ask(s, q, kind=JEV_KIND)  # noqa: E731
     qs = {k: {"type": "noul", "instructions": v} for k, v in JEV_QUESTIONS.items()}
     try:
-        ans = ask(jev_state_text(existing, files), qs)
+        ans = ask(jev_state_text(existing, files, after), qs)
     except Exception as e:  # noqa: BLE001  timeout, HTTP error, no network: the seal goes on without scores
         out.update(state="error", detail=("%s: %s" % (type(e).__name__, e))[:200])
         return out
@@ -605,7 +644,7 @@ def seal_proposal(md_path, repo=None, use_jev=False, now=None, *, head=None, rou
     if use_jev:
         existing = "\n\n".join((file_at(repo, rev, f["old"]) or b"").decode("utf-8", "replace")
                                for f in files if repo and rev and f["old"])
-        jev = jev_scores(existing, files, jev_ask)
+        jev = jev_scores(existing, files, jev_ask, apply_result(repo, rev, p["patch"], files))
     rec = {"format": SEAL_FORMAT, "version": 1, "id": p["meta"]["id"], "round": p["round"], "lane": p["lane"],
            "checkpoint": checkpoint or p["meta"].get("checkpoint"), "file": os.path.basename(p["path"]),
            "patch": os.path.basename(p["patch_path"]), "body_sha256": p["body_sha256"],
@@ -1357,6 +1396,12 @@ def parser():
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "notes":  # review notes: list, draft the next step's input, mark used (R7-INB-031)
+        import review_notes
+        return review_notes.main(argv[1:])
+    if argv and argv[0] == "vault":  # the rules notes in Obsidian (R7-INB-017)
+        import rules_vault
+        return rules_vault.main(argv[1:])
     if argv and argv[0] == "plan":  # the split plan is the agents lane's (swarm/agents_plan.py)
         import agents_plan
         return agents_plan.main(argv[1:])

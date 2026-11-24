@@ -98,21 +98,24 @@ set in §4.3 once at integration and writes the numbers here.
 
 ### 4.1 What is sent
 
-`state` = the rule files the patch touches, as they are at the checked revision (head, else base),
-cut at 12 000 characters, then the change: every deleted line marked `- ` (cut at 4 000 characters) and
-every added line marked `+ ` (cut at 6 000), under the sentence "Lines marked "- " are DELETED from the
-existing rules by this change; lines marked "+ " are ADDED." Only with `--jev`; the text goes through
-`jev._redact` like every JEV request. (Until R7-INB-022 only the *number* of deleted lines was sent; see
-§4.3 for what that did.)
+From R7-INB-029 (Block D) `state` = **the rules as they read after the change**: the whole text of the rule files
+the patch touches, with the patch applied to the checked revision (head, else base) in a temporary folder, cut at
+12 000 characters; then the change itself: every deleted line marked `- ` (cut at 4 000) and every added line marked
+`+ ` (cut at 6 000). Without a repository the old text minus the deleted lines plus the added lines stands in. Only with
+`--jev`; the text goes through `jev._redact` like every JEV request.
+
+Until R7-INB-029 the `conflict` question asked whether *the change* contradicts the *old* rules. Calibration at Block B
+(§4.3) showed JEV still read a replacement as a contradiction of the rule it replaces (≈ 0.72 even with the deleted
+line shown). So the question now asks about the result, which is what a worker will actually read.
 
 | id | wording | score kept |
 |---|---|---|
-| `clear` | §1.1 Q2 applied to a change: "A careful developer given the PROPOSED RULE CHANGE above would know what action the changed rule requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms." | `ambiguity = 1 − clear` |
-| `conflict` | "The PROPOSED RULE CHANGE above contradicts at least one of the EXISTING RULES above: it requires something an existing rule forbids, or forbids something an existing rule requires, and that existing rule is not one of the lines the change deletes (marked "- "). Answer yes only for a direct contradiction." | `conflict` |
+| `clear` | §1.1 Q2 applied to a change: "A careful developer given THE CHANGE above would know what action the changed rule requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms." | `ambiguity = 1 − clear` |
+| `conflict` | "Two of the RULES AFTER THE CHANGE above contradict each other: one of them requires something another one forbids, so no one could follow both. Answer yes only for a direct contradiction between two rules that are both written in the text above." | `conflict` |
 
 `clear` reuses the calibrated Q2 wording (§1.1) rather than asking "is this ambiguous", because §1.1 showed
 Q2 separates clear from vague controls by 0.55–0.75. `conflict` is new. A change that *replaces* a rule
-(removes the old line) is not a conflict by this wording; the replaced rules are listed separately in
+leaves one rule in the result, so it cannot contradict itself; the replaced rules are listed separately in
 SEAL.json `conflicts[]` from the line numbers (rules_view.extract_rules, no model).
 
 ### 4.2 How the scores are used
@@ -136,7 +139,7 @@ languages (the zh rows are the same changes translated):
 | row | change | expected `clear` | expected `conflict` |
 |---|---|---|---|
 | 1 | replace "no git commands" with "read-only git (status, diff, log, show)" (removes the old line) | high | low |
-| 2 | add "Agents run `git status` before every checkpoint." without removing the old line | high | high |
+| 2 | add "Agents run `git status` before every checkpoint." without removing the old line (the result has "run no git commands" and "run git status": a real contradiction) | high | high |
 | 3 | add "Agents use git where appropriate." | low | medium |
 | 4 | add "Agents run every Python command with `python3 -B`." (zh: "Agents 运行任何 Python 命令都用 `python3 -B`。") | high | low |
 
@@ -145,7 +148,7 @@ low `clear` for it was JEV being right, not wrong. It is replaced by a rule that
 to do with git.
 
 Pass: within one language, `clear` separates rows 1, 2, 4 from row 3 by ≥ 0.3, and `conflict` separates
-row 2 from rows 1 and 4 by ≥ 0.3. If not, the scores stay a display-only hint and the wording is revised
+row 2 from rows 1, 3 and 4 by ≥ 0.3 (row 3 is vague, not contradictory). If not, the scores stay a display-only hint and the wording is revised
 before 1.0 (an item for the inbox lane).
 
 **Before R7-INB-022** (real run: mastermind, NAS, 2026-11-23, at Block A integration on the 46ce793 tree;
@@ -170,3 +173,9 @@ the rule it replaces (fixed: the deleted lines are sent, R7-INB-022, mock-endpoi
 
 **After R7-INB-022**: not run in the inbox lane (no real JEV calls by workers); the mastermind reruns the
 same 16 requests at Block B integration and writes the numbers here.
+
+**After R7-INB-029** (new `conflict` wording and state, §4.1): not run in the inbox lane. Mock-endpoint tests
+(`swarm/tests/test_agents_inbox.py` Jev, JevAfterText) check what is sent: the rules after the change contain the new
+line and not the replaced one, the question names two rules in that text. The mastermind reruns the same 16 requests
+at integration and writes the numbers here; the `clear` question and rows are unchanged, so only the `conflict`
+columns are expected to move (rows 1, 3, 4 down, row 2 stays high).

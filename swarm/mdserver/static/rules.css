@@ -35,3 +35,7 @@ td.unloaded { color: var(--muted); }
 .note .src { color: var(--muted); font-family: var(--ef-mono); font-size: 11px; display: block; }
 .note.old { opacity: .6; }
 .notes textarea { width: 100%; min-height: 4rem; font-size: 13px; }
+#ledger { border-collapse: collapse; width: 100%; font-size: 12px; }
+#ledger th, #ledger td { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+#ledger tr.open td:first-child { border-left: 3px solid #b0007a; }
+#ledger .sha { font-family: var(--ef-mono); }

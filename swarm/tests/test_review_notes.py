@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 import review_notes  # noqa: E402
-from test_rules_web import Base, sealed_handoff, rd, wr  # noqa: E402
+from test_rules_web import Base, sealed_handoff, rd, wr, write_proposal  # noqa: E402
 
 TOTALS_OPEN = "## Summary\nx\n\nTotals: todo 2, doing 0, done 4, prototype 0, blocked 0, owner-only 0 (6 items)\n"
 TOTALS_DONE = "## Summary\nx\n\nTotals: todo 0, doing 0, done 6, prototype 0, blocked 0, owner-only 0 (6 items)\n"
@@ -112,6 +112,18 @@ class Notes(Base):
         self.assertIn("sealed again", d["error"])
         self.assertFalse(self.get("/api/round/notes")[1]["notes"][0]["current"])
 
+    def test_a_linked_lane_or_checkpoint_notes_folder_is_refused_and_junk_in_used_is_skipped(self):
+        os.makedirs(os.path.join(self.rd, "_notes", "rules"))
+        os.symlink(self.t, os.path.join(self.rd, "_notes", "rules", "cp-A"))
+        with self.assertRaises(review_notes.NoteError) as e:
+            review_notes.write_note(self.rd, self.dir, self.sha, "x")
+        self.assertEqual(e.exception.status, 400)
+        os.remove(os.path.join(self.rd, "_notes", "rules", "cp-A"))
+        a = review_notes.write_note(self.rd, self.dir, self.sha, "one")
+        with open(os.path.join(self.rd, "_notes", "rules", "USED.jsonl"), "w") as f:
+            f.write("{torn\n[1]\n" + json.dumps({"note": a["id"].split("/")[2], "in": "cp-B"}) + "\n" + json.dumps({"note": a["id"].split("/")[2], "in": "cp-Z"}) + "\n")
+        self.assertEqual(review_notes.notes(self.rd)[0]["used_in"], "cp-B", "junk lines are skipped, the first real line stands")
+
     def test_two_notes_in_the_same_second_are_two_files(self):
         now = time.gmtime(1_795_000_000)
         a = review_notes.write_note(self.rd, self.dir, self.sha, "one", now=now)
@@ -124,6 +136,102 @@ class Notes(Base):
         os.symlink(self.t, os.path.join(self.rd, "_notes"))
         with self.assertRaises(review_notes.NoteError):
             review_notes.write_note(self.rd, self.dir, self.sha, "x")
+
+
+class Process(Base):
+    """R7-INB-031: open notes -> a resume draft and next-Block item drafts -> marked as used. Nothing is sent."""
+
+    def setUp(self):
+        super().setUp()
+        self.cp, self.sha = sealed_handoff(self.rd, "rules", "cp-A", body=TOTALS_OPEN)
+        self.r = dict(self.round, state_dir=self.rd)
+        self.r["lanes"][0]["def"].update(prefix="R7-RUL", items="R7-RUL-001..R7-RUL-020")
+        self.a = review_notes.write_note(self.rd, "rules/cp-A", self.sha, "Show me the test name for the CSRF check.\nAnd the file.",
+                                         now=time.gmtime(1_795_000_000))
+        self.b = review_notes.write_note(self.rd, "rules/cp-A", self.sha, "# Split the page\nIt is too long.", author="mastermind",
+                                         now=time.gmtime(1_795_000_100))
+
+    def run_cli(self, *args):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = review_notes.main(list(args))
+        return rc, out.getvalue()
+
+    def test_open_notes_by_round_and_lane(self):
+        self.assertEqual([n["id"] for n in review_notes.open_notes(self.rd)], [self.a["id"], self.b["id"]])
+        self.assertEqual(review_notes.open_notes(self.rd, "inbox"), [])
+        rc, out = self.run_cli("list", self.rd)
+        self.assertEqual(rc, 0)
+        self.assertIn(self.a["id"], out)
+        self.assertIn("2 note(s) open", out)
+        rc, out = self.run_cli("list", self.rd, "--lane", "inbox")
+        self.assertIn("0 note(s) open", out)
+
+    def test_drafts_are_text_for_the_mastermind_and_queue_lines_and_are_not_sent(self):
+        d = review_notes.drafts(self.r, "rules")
+        self.assertIn("2 open", d["resume"])
+        self.assertIn(self.a["id"], d["resume"])
+        self.assertIn("Show me the test name for the CSRF check.", d["resume"])
+        self.assertIn("mastermind on cp-A", d["resume"])
+        self.assertEqual(d["items"].splitlines(), [
+            "R7-RUL-021. Show me the test name for the CSRF check. (Source: note %s)" % self.a["id"],
+            "R7-RUL-022. Split the page (Source: note %s)" % self.b["id"]])
+        self.assertEqual(review_notes.write_drafts(self.r, "rules", d)[0], os.path.join(self.rd, "_notes", "rules", "DRAFT-resume.txt"))
+        self.assertEqual(rd(os.path.join(self.rd, "_notes", "rules", "DRAFT-items.txt")), d["items"])
+        # the queue accepts the lines as they are
+        q = os.path.join(self.t, "items.txt")
+        wr(q, d["items"])
+        import subprocess
+        p = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(HERE), "..", "bin", "pai.py"), "queue", "init", os.path.join(self.t, "q.json"),
+                            "--from", q], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.get("/api/round/decisions")[1]["counts"]["handoff"], 1, "drafting changes nothing on the page")
+
+    def test_preview_writes_nothing_and_write_writes_two_files(self):
+        rc, out = self.run_cli("draft", self.rd, "rules")
+        self.assertIn("preview", out)
+        self.assertFalse(os.path.exists(os.path.join(self.rd, "_notes", "rules", "DRAFT-resume.txt")))
+        rc, out = self.run_cli("draft", self.rd, "rules", "--write")
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("wrote ")]), 2)
+        self.assertEqual(self.run_cli("draft", self.rd, "inbox")[1].strip(), "no open note for lane inbox")
+
+    def test_marking_a_note_used_is_append_only_once_and_changes_the_lists(self):
+        res = review_notes.mark_used(self.rd, self.a["id"], "cp-C")
+        self.assertEqual((res["state"], res["in"]), ("used", "cp-C"))
+        used = os.path.join(self.rd, "_notes", "rules", "USED.jsonl")
+        first = rd(used)
+        self.assertEqual(json.loads(first)["in"], "cp-C")
+        self.assertEqual([n["id"] for n in review_notes.open_notes(self.rd)], [self.b["id"]])
+        notes = {n["id"]: n for n in review_notes.notes(self.rd)}
+        self.assertEqual((notes[self.a["id"]]["used_in"], notes[self.b["id"]]["used_in"]), ("cp-C", None))
+        with self.assertRaises(review_notes.NoteError) as e:
+            review_notes.mark_used(self.rd, self.a["id"], "cp-D")
+        self.assertEqual(e.exception.status, 409)
+        self.assertEqual(rd(used), first, "the log was not touched by the refused second mark")
+        self.assertIn("used in cp-C", self.run_cli("list", self.rd, "--all")[1])
+        self.assertNotIn("1 draft", self.run_cli("draft", self.rd, "rules")[1])
+        self.assertEqual(review_notes.drafts(self.r, "rules")["notes"], [self.b["id"]])
+        b = self.get("/api/round/boss")[1]["lanes"][0]
+        self.assertEqual((b["notes"], b["notes_open"]), (2, 1))
+        self.assertEqual(self.get("/api/round/notes")[1]["notes"][0]["used_in"], "cp-C")
+
+    def test_refusals(self):
+        for nid, label, st in (("rules/cp-A/none", "cp-C", 404), ("rules/cp-A", "cp-C", 400), ("../x/cp-A/y", "cp-C", 400),
+                               (self.a["id"], "", 400), (self.a["id"], "a b", 400)):
+            with self.assertRaises(review_notes.NoteError) as e:
+                review_notes.mark_used(self.rd, nid, label)
+            self.assertEqual(e.exception.status, st, (nid, label))
+        self.assertEqual(self.run_cli("done", self.rd, "rules/cp-A/none", "--in", "cp-C")[0], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.rd, "_notes", "rules", "USED.jsonl")))
+
+    def test_the_command_is_routed_through_pai_agents(self):
+        import subprocess
+        p = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(HERE), "..", "bin", "pai.py"), "agents", "notes", "list", self.rd],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("2 note(s) open", p.stdout)
 
 
 class Boss(Base):
@@ -154,12 +262,157 @@ class Boss(Base):
         self.assertEqual((b["accept"]["state"], b["todo"]), ("not yet", []))
         self.assertIn("rejected", b["accept"]["reason"])
 
+    def dialog_row(self, lane, screen):
+        """A `pai round status` row built by round_status's own classifier from a screen."""
+        import round_status as rs
+        state, why = rs.classify(screen, False, True)
+        return {"lane": lane, "state": state, "why": why, "dialog": rs.dialog(screen)}
+
+    TRUST = ("\x1b[2J\x1b[H Quick safety check: Is this a project you created or one you trust?\r\n\r\n"
+             " Claude Code'll be able to read, edit, and execute files here.\r\n\r\n"
+             " ❯ 1. Yes, I trust this folder\r\n   2. No, exit\r\n\r\n Enter to confirm · Esc to cancel\r\n")
+    PERMISSION = ("\x1b[2J\x1b[H Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n"
+                  " Esc to cancel\r\n")
+
+    def test_a_lane_stopped_at_a_dialog_is_the_owners_first_task_with_the_command_and_no_button(self):
+        from unittest import mock
+        import rules_web
+        sealed_handoff(self.rd, "rules", "cp-A", body=TOTALS_OPEN)
+        rows = [self.dialog_row("rules", self.TRUST), self.dialog_row("inbox", self.PERMISSION)]
+        self.assertEqual([r["dialog"] for r in rows], ["trust", "permission"])
+        with mock.patch.object(rules_web.RulesWeb, "lane_rows", lambda self_, r: rows):
+            b = {l["lane"]: l for l in self.get("/api/round/boss")[1]["lanes"]}
+        rules, inbox = b["rules"], b["inbox"]
+        self.assertEqual(rules["state"], "waiting for you")
+        first = rules["todo"][0]
+        self.assertEqual((first["kind"], first["dialog"], first["command"]), ("dialog", "trust", "pai round answer rules --choice N --write"))
+        self.assertIn("folder-trust", first["text"])
+        self.assertEqual(rules["todo"][1]["kind"], "handoff", "the sealed handoff is still theirs, after the dialog")
+        self.assertEqual((inbox["todo"][0]["dialog"], inbox["state"]), ("permission", "waiting for you"))
+        self.assertIn("permission", inbox["todo"][0]["text"])
+        js = self.req("GET", "/static/rules.js")[2].decode()
+        self.assertIn('t.kind === "dialog"', js)
+        self.assertNotIn("answer-dialog", js)
+        self.assertNotIn("sendKeys", js)
+        self.assertEqual(self.post("/api/round/answer-dialog", {"lane": "rules"})[0], 404)
+
+    def test_no_dialog_no_dialog_task(self):
+        from unittest import mock
+        import rules_web
+        rows = [{"lane": "rules", "state": "idle", "why": "", "dialog": None}]
+        with mock.patch.object(rules_web.RulesWeb, "lane_rows", lambda self_, r: rows):
+            b = self.get("/api/round/boss")[1]["lanes"]
+        self.assertTrue(all(t["kind"] != "dialog" for l in b for t in l["todo"]))
+
     def test_the_page_carries_the_boss_table_and_the_note_form(self):
         st, _, html = self.req("GET", "/rules", cookie=self.cookie)
         self.assertIn(b'id="boss"', html)
         st, _, js = self.req("GET", "/static/rules.js")
         self.assertIn(b"/api/round/note", js)
         self.assertIn(b"/api/round/boss", js)
+
+
+class Ledger(Base):
+    """R7-INB-030: every decision with its evidence, the approved sha, who decided and the default."""
+
+    def setUp(self):
+        super().setUp()
+        import agents_inbox as ai
+        self.md = write_proposal(self.rd, base=self.base)
+        self.psha = ai.seal_proposal(self.md, self.repo)["sealed_sha256"]
+        _, self.hsha = sealed_handoff(self.rd, "rules", "cp-A", body=TOTALS_OPEN)
+        self.sheet = os.path.join(self.rd, "DECISIONS.md")
+        wr(self.sheet, "- [ ] **R7-D7 Scope**：x\n  - 选项：A；B\n  - 默认：A（需要明确勾选前按推荐执行）\n\n"
+                       "- [ ] **R7-D8 Naming**：y\n  - 选项：A；B\n  - 默认：B\n")
+
+    def entries(self):
+        st, d = self.get("/api/round/ledger")
+        self.assertEqual(st, 200, d)
+        self.assertEqual(d["format"], "pai-decision-ledger")
+        return {e["id"]: e for e in d["entries"]}
+
+    def sha_of(self, did):
+        import decide
+        return [x for x in decide.parse(rd(self.sheet)) if x["id"] == did][0]["sha"][:12]
+
+    def test_needs_login_and_unanswered_items_show_the_default_and_that_it_was_not_applied(self):
+        self.assertEqual(self.req("GET", "/api/round/ledger")[0], 401)
+        e = self.entries()
+        d7 = e["R7-D7"]
+        self.assertEqual((d7["state"], d7["decided_by"], d7["default"]["applied"]), ("open", None, False))
+        self.assertIn("A（需要明确勾选前按推荐执行）", d7["default"]["text"])
+        self.assertEqual(e["R7-D8"]["default"]["text"], "B")
+        self.assertEqual(len(d7["evidence"]["sha256"]), 64)
+        self.assertTrue(d7["evidence"]["path"].endswith("DECISIONS.md"))
+        for k in ("evidence", "version", "decided_by", "default"):
+            self.assertIn(k, d7)
+        self.assertIn("none", e["R7-RUL-P001"]["default"]["text"])
+
+    def test_the_four_things_for_every_kind_of_decision(self):
+        # a decision answered by the owner on the page, one answered by the mastermind with the owner's words,
+        # one that took the default; a handoff approved on the page; a proposal approved on the page
+        st, d = self.post("/api/round/answer", {"sheet": "DECISIONS.md", "id": "R7-D7", "sha": self.sha_of("R7-D7"), "choice": "A"})
+        self.assertEqual(st, 200, d)
+        import decide
+        decide.answer(self.sheet, "R7-D8", self.sha_of("R7-D8"), "按默认 B", write=True, by="mastermind", quote="就按默认吧")
+        self.assertEqual(self.post("/api/round/handoff", {"dir": "rules/cp-A", "action": "approve", "expect_sha": self.hsha})[0], 200)
+        st, d = self.post("/api/rules/decide", {"id": "R7-RUL-P001", "file": os.path.relpath(self.md, self.rd), "action": "approve",
+                                                "expect_sha": self.psha})
+        self.assertEqual(st, 200, d)
+        e = self.entries()
+        self.assertEqual({k: v["state"] for k, v in e.items() if k in ("R7-D7", "R7-D8", "R7-T/rules/cp-A", "R7-RUL-P001")},
+                         {"R7-D7": "decided", "R7-D8": "decided", "R7-T/rules/cp-A": "decided", "R7-RUL-P001": "decided"})
+        a = e["R7-D7"]["decided_by"]
+        self.assertEqual((a["by"], a["via"]), ("owner", "web"))
+        m = e["R7-D8"]["decided_by"]
+        self.assertEqual((m["by"], m["quote"]), ("mastermind", "就按默认吧"))
+        self.assertTrue(e["R7-D8"]["default"]["applied"])
+        self.assertFalse(e["R7-D7"]["default"]["applied"])
+        h = e["R7-T/rules/cp-A"]
+        self.assertEqual((h["decision"], h["decided_by"]["by"], h["decided_by"]["via"]), ("approved", "owner", "web"))
+        self.assertEqual((h["evidence"]["path"], h["evidence"]["sha256"], h["version"]["sha256"]), ("rules/cp-A/HANDOFF.md", self.hsha, self.hsha))
+        p = e["R7-RUL-P001"]
+        self.assertEqual((p["decision"], p["decided_by"]["by"], p["decided_by"]["via"]), ("approved", "owner", "web"))
+        self.assertEqual((p["evidence"]["sha256"], p["version"]["sha256"]), (self.psha, self.psha))
+        self.assertTrue(p["evidence"]["path"].endswith("AGENTS-readonly-git.md"))
+
+    def test_the_page_cannot_claim_another_decider(self):
+        """The signed-in session is the owner: a `by` in the request body is ignored (F14's record stays honest)."""
+        self.assertEqual(self.post("/api/round/handoff", {"dir": "rules/cp-A", "action": "approve", "expect_sha": self.hsha,
+                                                          "by": "mastermind"})[0], 200)
+        self.assertEqual(self.post("/api/rules/decide", {"id": "R7-RUL-P001", "file": os.path.relpath(self.md, self.rd),
+                                                         "action": "approve", "expect_sha": self.psha, "by": "mastermind"})[0], 200)
+        e = self.entries()
+        self.assertEqual((e["R7-T/rules/cp-A"]["decided_by"]["by"], e["R7-RUL-P001"]["decided_by"]["by"]), ("owner", "owner"))
+
+    def test_a_decision_with_no_decision_yet_lists_first_and_nothing_new_is_stored(self):
+        files = lambda: sorted(os.path.join(r, f) for r, _, fs in os.walk(self.rd) for f in fs)
+        before = files()
+        d = self.get("/api/round/ledger")[1]
+        self.assertEqual(files(), before, "reading the ledger writes nothing")
+        self.assertEqual([x["state"] for x in d["entries"]], ["open"] * d["counts"]["open"] + ["decided"] * d["counts"]["decided"])
+
+    def test_a_handoff_edited_after_its_approval_is_flagged_stale_in_the_ledger(self):
+        self.assertEqual(self.post("/api/round/handoff", {"dir": "rules/cp-A", "action": "approve", "expect_sha": self.hsha})[0], 200)
+        e = self.entries()["R7-T/rules/cp-A"]
+        self.assertFalse(e["stale"])
+        hp = os.path.join(self.rd, "rules", "cp-A", "HANDOFF.md")
+        wr(hp, rd(hp) + "\nsneaked in after approval\n")
+        e = self.entries()["R7-T/rules/cp-A"]
+        self.assertTrue(e["stale"], e)
+        self.assertEqual(e["state"], "decided")
+
+    def test_an_unreadable_lane_is_unknown_not_green(self):
+        from unittest import mock
+        with mock.patch.object(review_notes, "_checkpoints", side_effect=OSError("disk gone")):
+            rows = {l["lane"]: l for l in self.get("/api/round/boss")[1]["lanes"]}
+        self.assertEqual((rows["rules"]["state"], rows["rules"]["accept"]["state"]), ("unknown", "unknown"))
+        self.assertIn("disk gone", rows["rules"]["accept"]["reason"])
+
+    def test_the_page_has_the_ledger_table(self):
+        html = self.req("GET", "/rules", cookie=self.cookie)[2]
+        self.assertIn(b'id="ledger"', html)
+        self.assertIn(b"/api/round/ledger", self.req("GET", "/static/rules.js")[2])
 
 
 if __name__ == "__main__":

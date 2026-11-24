@@ -30,6 +30,12 @@ class Mock(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        if type(self).mode == "garbage":
+            self.send_response(200)
+            self.send_header("Content-Length", "5")
+            self.end_headers()
+            self.wfile.write(b"{torn")
+            return
         if type(self).mode == "500":
             self.send_response(500)
             self.send_header("Content-Length", "0")
@@ -93,6 +99,23 @@ class OneLedger(Base):
         self.assertEqual(len(rows), 1, "the real client records it; promptjev adds no second line")
         self.assertEqual((rows[0]["kind"], rows[0]["input_tokens"], rows[0]["output_tokens"]), ("lint-rule", 100, 7))
         self.assertEqual(jev.usage_summary(self.log)["input_tokens"], 100)
+
+    def test_prompt_lib_failure_is_one_error_line_not_two(self):
+        from pai import promptjev
+        Mock.mode = "500"
+        promptjev._jev.clear()
+        promptjev._jev.append(jev)
+        self.addCleanup(promptjev._jev.clear)
+        with self.assertRaises(promptjev.JevError):
+            promptjev.ask("rule text", Q, "lint-rule")
+        rows = self.rows()
+        self.assertEqual([(r["kind"], r["state"], r["http"]) for r in rows], [("lint-rule", "error", 500)])
+
+    def test_a_reply_that_is_not_json_is_counted_too(self):
+        Mock.mode = "garbage"
+        with self.assertRaises(ValueError):
+            jev.ask("s", Q, kind="verify")
+        self.assertEqual([r["state"] for r in self.rows()], ["error"])
 
     def test_agents_inbox_jev_questions_reach_the_ledger(self):
         import agents_inbox

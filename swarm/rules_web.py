@@ -11,6 +11,7 @@
     POST /api/round/handoff        {dir, expect_sha, action, reason?}: pai handoff approve / reject
     POST /api/round/answer         {sheet, id, sha, choice, note?}: pai decide answer --write
     GET  /api/round/boss           the boss view: one row per lane, done / can I accept / what do I do (R7-INB-027)
+    GET  /api/round/ledger         every decision with its evidence, approved sha, who decided, and the default (R7-INB-030)
     GET  /api/round/notes          [?dir=lane/cp]: the developer notes on handoffs (docs/REVIEW-NOTES.md)
     POST /api/round/note           {dir, expect_sha, text, target_ref?}: write one note (a new file; the handoff is not touched)
 
@@ -123,10 +124,26 @@ class RulesWeb:
         return round_decisions(self.round(q, required=True))
 
     # -- the boss view and developer notes (R7-INB-027) ----------------------------------------
+    def lane_rows(self, r):
+        """`pai round status` rows of the round's lanes (tmux and /proc only, no model); [] when they cannot be read."""
+        if not (r or {}).get("lanes"):
+            return []
+        try:
+            import rc
+            import round_status
+            return round_status.status(r, rc.Tmux(os.environ.get("PAI_ROUND_TMUX_SOCKET") or None))
+        except Exception:  # noqa: BLE001  no tmux, a lane without a window: the boss view then just has no dialog rows
+            return []
+
     def boss(self, q, sid):
         import review_notes
         r = self.round(q, required=True)
-        return review_notes.boss(r, round_decisions(r)["pending"])
+        return review_notes.boss(r, round_decisions(r)["pending"], self.lane_rows(r))
+
+    def ledger(self, q, sid):
+        import review_notes
+        r = self.round(q, required=True)
+        return review_notes.ledger(r)
 
     def notes(self, q, sid):
         import review_notes
@@ -176,7 +193,7 @@ class RulesWeb:
             raise server.Refused(400, "patch is the edited patch text")
         try:
             res = agents_inbox.decide_proposal(path, str(d.get("action") or ""), str(d.get("expect_sha") or ""),
-                                               by=d.get("by") or "owner (web)", reason=d.get("reason"),
+                                               by="owner (web)", reason=d.get("reason"),
                                                patch=patch.encode("utf-8") if patch is not None else None, via="web")
         except agents_inbox.ProposalError as e:
             raise server.Refused(409, str(e))
@@ -217,7 +234,7 @@ class RulesWeb:
             raise server.Refused(400, "action is approve or reject")
         h = agents_inbox._handoff()
         try:
-            return h.decide(path, action, str(d.get("expect_sha") or ""), by=d.get("by") or "owner (web)",
+            return h.decide(path, action, str(d.get("expect_sha") or ""), by="owner (web)",
                             reason=d.get("reason"))
         except h.HandoffError as e:
             raise server.Refused(409, str(e))
@@ -268,7 +285,7 @@ def install(app, web):
     app.pages = dict(app.pages, **{"/rules": "rules.html"})
     app.get_routes.update({"/api/rules/effective": rw.effective, "/api/rules/inbox": rw.inbox,
                            "/api/round/decisions": rw.decisions, "/api/round/boss": rw.boss,
-                           "/api/round/notes": rw.notes})
+                           "/api/round/notes": rw.notes, "/api/round/ledger": rw.ledger})
     app.post_routes.update({"/api/rules/decide": rw.decide, "/api/round/handoff": rw.handoff,
                             "/api/round/answer": rw.answer, "/api/round/note": rw.note})
     return rw

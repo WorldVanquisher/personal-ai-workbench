@@ -9,6 +9,7 @@ free text, written once with O_EXCL and fsync, never edited. The `_` folder is i
 names that start with a letter or digit). A note carries the sealed_sha256 of the handoff it was written against and is
 refused when the handoff is not that one any more. Standard library only.
 """
+import json
 import os
 import re
 import time
@@ -91,6 +92,10 @@ def notes(state_dir, d=None):
                 pairs.append((lane, cp))
     h = _handoff()
     out = []
+    used = {}
+    for lane, cp in pairs:
+        if lane not in used:
+            used[lane] = used_map(state_dir, lane)
     for lane, cp in pairs:
         nd = os.path.join(root, lane, cp)
         if not (NAME.match(lane) and h.CHECKPOINT.fullmatch(cp)) or not os.path.isdir(nd) or os.path.islink(nd):
@@ -109,8 +114,28 @@ def notes(state_dir, d=None):
             out.append({"id": "%s/%s/%s" % (lane, cp, fn[:-3]), "lane": lane, "checkpoint": cp, "target": fm.get("target"),
                         "target_ref": fm.get("target_ref") or "", "target_sha256": fm.get("target_sha256"),
                         "author": fm.get("author"), "at": fm.get("at"), "via": fm.get("via"),
-                        "current": bool(sha and fm.get("target_sha256") == sha), "text": body.strip()})
+                        "current": bool(sha and fm.get("target_sha256") == sha), "text": body.strip(),
+                        "used_in": (used[lane].get(fn[:-3]) or {}).get("in")})
     return sorted(out, key=lambda n: (n["at"] or "", n["id"]))
+
+
+def used_map(state_dir, lane):
+    """{note file stem: the USED.jsonl line} of one lane; a torn or foreign line is skipped. Append-only: the first line for a
+    note stands."""
+    out = {}
+    path = os.path.join(state_dir, "_notes", lane, "USED.jsonl")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and isinstance(d.get("note"), str):
+                    out.setdefault(d["note"], d)
+    except OSError:
+        pass
+    return out
 
 
 def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target_ref="", now=None):
@@ -138,6 +163,9 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
     nd = os.path.join(state_dir, "_notes", lane, cp)
     if os.path.islink(os.path.join(state_dir, "_notes")):
         raise NoteError(400, "_notes is a link; refusing")
+    for part in (os.path.join(state_dir, "_notes", lane), nd):
+        if os.path.islink(part):
+            raise NoteError(400, "%s is a link; refusing" % os.path.relpath(part, state_dir))
     os.makedirs(nd, exist_ok=True)
     t = now or time.gmtime()
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", t)
@@ -160,6 +188,104 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
     raise NoteError(409, "too many notes in one second; try again")
 
 
+# -- processing notes (R7-INB-031) -------------------------------------------------------------
+USED_RE = re.compile(r"[A-Za-z0-9._-]{1,80}\Z")
+
+
+def open_notes(state_dir, lane=None):
+    """Notes nobody has marked as used, oldest first; optionally one lane's."""
+    return [n for n in notes(state_dir) if not n["used_in"] and (not lane or n["lane"] == lane)]
+
+
+def mark_used(state_dir, note_id, label, now=None):
+    """Append `{note, in, at}` to the lane's USED.jsonl: this note was read by the step LABEL (a checkpoint or a Block, such as
+    cp-C). Refused for an unknown note or one already used (a note is processed once; nothing is edited or removed)."""
+    parts = str(note_id or "").split("/")
+    if len(parts) != 3 or not all(NAME.match(x) for x in parts[:1]) or not USED_RE.match(parts[2]):
+        raise NoteError(400, "a note id is <lane>/<checkpoint>/<file name without .md>, as `pai agents notes list` prints it")
+    label = (label or "").strip()
+    if not USED_RE.match(label):
+        raise NoteError(400, "--in is the step that used the note: a checkpoint or Block name such as cp-C")
+    lane = parts[0]
+    found = [n for n in notes(state_dir, "%s/%s" % (parts[0], parts[1])) if n["id"] == note_id]
+    if not found:
+        raise NoteError(404, "no note %s" % note_id)
+    if found[0]["used_in"]:
+        raise NoteError(409, "%s was already used in %s; a note is processed once" % (note_id, found[0]["used_in"]))
+    d = os.path.join(state_dir, "_notes", lane)
+    line = json.dumps({"note": parts[2], "in": label, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", now or time.gmtime())},
+                      sort_keys=True) + "\n"
+    fd = os.open(os.path.join(d, "USED.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+    return {"state": "used", "id": note_id, "in": label}
+
+
+def _first_line(text, n=100):
+    for l in text.splitlines():
+        l = l.strip().lstrip("#-* ").strip()
+        if l:
+            return l[:n]
+    return "(empty)"
+
+
+def _next_number(df):
+    """(prefix, next number, width) after the lane's last item id, or (prefix, None, 3)."""
+    prefix = (df or {}).get("prefix") or "PREFIX"
+    items = (df or {}).get("items")
+    nums = [(int(m.group(1)), len(m.group(1))) for m in (re.search(r"-(\d+)$", i) for i in (items if isinstance(items, list) else
+            re.findall(r"[A-Z0-9-]+-\d+", items or ""))) if m]
+    if not nums:
+        return prefix, None, 3
+    return prefix, max(n for n, _ in nums) + 1, nums[0][1]
+
+
+def drafts(r, lane):
+    """{resume, items, notes}: plain-text drafts from the lane's open notes. `resume` is a message for the mastermind to read and
+    send itself (never sent from here); `items` are lines for `pai queue add --from FILE` for the next Block."""
+    mine = open_notes(r["state_dir"], lane)
+    ln = next((x for x in r.get("lanes") or [] if x.get("name") == lane), {})
+    prefix, num, width = _next_number(ln.get("def"))
+    cps = sorted({n["checkpoint"] for n in mine})
+    head = ["Review notes for lane %s (%d open, written on %s). The owner or the mastermind wrote them while reviewing; answer each "
+            "one by its id in your next handoff (Decisions within authority: one line per note id), or say why not." % (
+                lane, len(mine), ", ".join(cps) or "-"), ""]
+    body = []
+    for n in mine:
+        body += ["- note %s (%s on %s, %s%s)" % (n["id"], n["author"], n["checkpoint"], n["at"],
+                                                  "; the handoff was sealed again since" if not n["current"] else "")]
+        body += ["    " + l for l in n["text"].splitlines()] + [""]
+    resume = "\n".join(head + body).rstrip() + "\n" if mine else ""
+    items = []
+    for i, n in enumerate(mine):
+        ident = "%s-%0*d" % (prefix, width, num + i) if num else "%s-NNN" % prefix
+        items.append("%s. %s (Source: note %s)" % (ident, _first_line(n["text"]), n["id"]))
+    return {"resume": resume, "items": "\n".join(items) + ("\n" if items else ""), "notes": [n["id"] for n in mine]}
+
+
+def write_drafts(r, lane, d=None):
+    """Write the drafts to `<round folder>/_notes/<lane>/DRAFT-resume.txt` and `DRAFT-items.txt` (replaced each time: a draft is
+    not a record). Returns the two paths; empty when there is no open note."""
+    d = d or drafts(r, lane)
+    if not d["notes"]:
+        return []
+    if not NAME.match(lane):
+        raise NoteError(400, "lane is a lane name")
+    folder = os.path.join(r["state_dir"], "_notes", lane)
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    for fn, text in (("DRAFT-resume.txt", d["resume"]), ("DRAFT-items.txt", d["items"])):
+        p = os.path.join(folder, fn)
+        tmp = "%s.%d.tmp" % (p, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, p)
+        out.append(p)
+    return out
+
+
 # -- the boss view ----------------------------------------------------------------------------
 def _totals(text):
     m = TOTALS.search(text)
@@ -170,7 +296,26 @@ def _totals(text):
     return {"done": int(m.group(1)), "total": int(m.group(2)), "open": open_}
 
 
-def boss(r, pending=None):
+ANSWER_COMMAND = "pai round answer %(lane)s --choice N --write"  # NOTES-FOR-rules.md: the shape assumed; the page never runs it
+DIALOG_WORDS = {"trust": "the folder-trust question", "permission": "a permission question",
+                "teach-auto-mode": "the \"Teach auto mode\" question", "other": "a question"}
+
+
+def dialog_todos(rows):
+    """{lane: todo} for each lane whose row (pai round status) says it waits in a Claude Code dialog. The owner answers it;
+    this only names the lane, what is asked and the command to run."""
+    out = {}
+    for row in rows or []:
+        if row.get("state") == "blocked-on-dialog":
+            kind = row.get("dialog") or "other"
+            out[row["lane"]] = {"kind": "dialog", "id": "dialog:%s" % row["lane"], "dialog": kind,
+                                "text": "lane %s is stopped at %s: read the screen (pai round status, or its tmux window) and answer it "
+                                        "yourself" % (row["lane"], DIALOG_WORDS.get(kind, DIALOG_WORDS["other"])),
+                                "command": ANSWER_COMMAND % {"lane": row["lane"]}, "dir": None, "sha": None}
+    return out
+
+
+def boss(r, pending=None, rows=None):
     """{format, version, round, lanes: [{lane, goal, state, checkpoint, items, accept, todo, notes}], pending}.
     Everything is read from the round's folders each time; a lane that cannot be read says `unknown` and why."""
     h = _handoff()
@@ -181,13 +326,15 @@ def boss(r, pending=None):
         names = [n for n in sorted(os.listdir(sd)) if NAME.match(n) and os.path.isdir(os.path.join(sd, n))
                  and _checkpoints(sd, n)]
     all_notes = notes(sd)
+    dialogs = dialog_todos(rows)
     lanes = []
     for name in names:
         ln = next((x for x in r.get("lanes") or [] if x.get("name") == name), {})
         df = ln.get("def") or {}
         row = {"lane": name, "goal": df.get("goal") or "", "state": "no handoff yet", "checkpoint": None, "items": None,
                "accept": {"state": "not yet", "reason": "the lane has not sealed a handoff"}, "todo": [],
-               "notes": sum(1 for n in all_notes if n["lane"] == name)}
+               "notes": sum(1 for n in all_notes if n["lane"] == name),
+               "notes_open": sum(1 for n in all_notes if n["lane"] == name and not n["used_in"])}
         try:
             cps = _checkpoints(sd, name)
             if cps:
@@ -220,7 +367,171 @@ def boss(r, pending=None):
                         "decision": "answer %s: %s" % (p.get("id"), p.get("title") or "")}[p["kind"]]
                 row["todo"].append({"kind": p["kind"], "id": p.get("id"), "text": what, "dir": p.get("dir"),
                                     "sha": p.get("sha")})
+        if name in dialogs:  # the lane cannot go on until the owner answers: first among what is theirs
+            row["todo"].insert(0, dialogs[name])
         if row["todo"] and row["state"] != "unknown":
             row["state"] = "waiting for you"
         lanes.append(row)
     return {"format": "pai-round-boss", "version": 1, "round": r.get("round"), "lanes": lanes, "pending": len(pending)}
+
+
+# -- the decision ledger (R7-INB-030) ---------------------------------------------------------
+ANSWER_BY = re.compile(r"by pai decide, (?P<at>[^,；）]+)(?:, by (?P<by>owner|mastermind))?(?:, via (?P<via>web|note))?"
+                       r"(?:；owner said: “(?P<quote>[^”]*)”)?")
+DEFAULT_WORDS = re.compile(r"默认|default", re.I)
+
+
+def _json(path):
+    try:
+        import json
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def who_answered(answer):
+    """{by, via, quote, at} from a decision sheet's answer text (`pai decide` record; F14). An answer written by hand
+    (no `by pai decide`) is `by: unknown`: nothing is guessed."""
+    m = ANSWER_BY.search(answer or "")
+    if not m:
+        return {"by": "unknown", "via": None, "quote": None, "at": None}
+    return {"by": m.group("by") or "owner", "via": m.group("via") or "terminal", "quote": m.group("quote"), "at": m.group("at")}
+
+
+def _by_string(by):
+    """DECISION.json `by` of a handoff or proposal: "owner", "owner (web)", "mastermind"."""
+    by = str(by or "owner")
+    via = "web" if "(web)" in by else None
+    return {"by": "mastermind" if by.startswith("mastermind") else ("owner" if by.startswith("owner") else by),
+            "via": via, "quote": None}
+
+
+def ledger(r, proposals=None):
+    """{format: pai-decision-ledger/1, round, entries: [...]}. One entry per decision of the round, read from the files
+    that already hold it (decision sheets, SEAL.json / DECISION.json of handoffs, proposals' seal and decision); nothing is
+    stored for the ledger itself. Entry: {kind, id, title, state: open|decided, decision, evidence: {path, sha256},
+    version: {sha256, what}, decided_by: {by, via, quote, at} | None, default: {text, applied}}.
+    `applied` is true only when the sheet's answer says it took the default; an open decision shows what would happen."""
+    import decide
+    import round_board
+    h = _handoff()
+    sd = r["state_dir"]
+    out = []
+    for sheet in round_board.sheets(r):
+        try:
+            items = decide.parse(decide.read(sheet)[1]) if os.path.isfile(sheet) else []
+        except decide.DecideError:
+            continue
+        rel = os.path.relpath(sheet, r.get("vault") or sd)
+        for d in items:
+            f = d["fields"]
+            ans = f.get("answer")
+            took = bool(ans and DEFAULT_WORDS.search(ans.split("（by pai decide")[0]))
+            out.append({"kind": "decision", "id": d["id"], "title": d["title"], "state": "decided" if d["answered"] else "open",
+                        "decision": (ans or "").split("（by pai decide")[0] or None,
+                        "evidence": {"path": rel, "sha256": d["sha"]},
+                        "version": {"sha256": d["sha"], "what": "the sheet item as it reads now (its sha256 changes when answered)"},
+                        "decided_by": who_answered(ans) if d["answered"] else None,
+                        "default": {"text": f.get("default") or "none written", "applied": took if d["answered"] else False}})
+    for lane in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
+        for cp, cd in _checkpoints(sd, lane):
+            st = h.sealed_state(cd)
+            dec = _json(os.path.join(cd, "DECISION.json"))
+            decided = bool(dec and dec.get("decision"))
+            sha = st.get("handoff_sha256")
+            out.append({"kind": "handoff", "id": "%s/%s/%s" % (r["round"], lane, cp), "title": st.get("task") or cp,
+                        "state": "decided" if decided else "open", "decision": (dec or {}).get("decision"),
+                        "evidence": {"path": "%s/%s/HANDOFF.md" % (lane, cp), "sha256": sha},
+                        "version": {"sha256": (dec or {}).get("body_sha256") or (dec or {}).get("handoff_sha256") or (sha if decided else None),
+                                    "what": "sealed handoff body"},
+                        "decided_by": dict(_by_string(dec.get("by")), at=dec.get("at")) if decided else None,
+                        "stale": bool(decided and st.get("approval") == "stale"),
+                        "default": {"text": "none: an undecided handoff stays unapproved (A-14)", "applied": False}})
+    if proposals is None:
+        import agents_inbox
+        proposals = agents_inbox.inbox(sd)["proposals"]
+    for e in proposals:
+        dec = e.get("decision") or None
+        decided = bool(dec and dec.get("decision"))
+        out.append({"kind": "proposal", "id": e["id"], "title": e.get("title") or e["id"],
+                    "state": "decided" if decided else "open", "decision": (dec or {}).get("decision"),
+                    "evidence": {"path": "%s/proposals/%s" % (e.get("lane"), os.path.basename(e.get("file") or "")) if e.get("file") else e.get("file"),
+                                 "sha256": e.get("sealed_sha256")},
+                    "version": {"sha256": (dec or {}).get("sealed_sha256") if decided else None,
+                                "what": "sealed proposal (note + patch)"
+                                        + ("; the owner's edited patch " + str((dec or {}).get("patch_sha256"))[:16] if (dec or {}).get("decision") == "modified" else "")},
+                    "stale": bool(decided and e.get("status") == "stale"),
+                    "decided_by": dict(_by_string(dec.get("by")), via=dec.get("via") or None, at=dec.get("at")) if decided else None,
+                    "default": {"text": "none: an undecided proposal stays in the inbox (A-14)", "applied": False}})
+    out.sort(key=lambda x: (x["state"] != "open", x["kind"], x["id"]))
+    return {"format": "pai-decision-ledger", "version": 1, "round": r.get("round"), "entries": out,
+            "counts": {"open": sum(1 for x in out if x["state"] == "open"), "decided": sum(1 for x in out if x["state"] == "decided")}}
+
+
+# -- the command: pai agents notes ... -------------------------------------------------------
+def load(round_arg):
+    """The round record of a round folder or ROUND.json; a folder kept by hand gets a record without lanes."""
+    import round as rnd
+    path = os.path.abspath(os.path.expanduser(round_arg))
+    folder = os.path.dirname(path) if path.endswith(".json") else path
+    try:
+        return rnd.load_round(os.path.join(folder, "ROUND.json"))
+    except rnd.RoundError:
+        if not os.path.isdir(folder):
+            raise NoteError(404, "%s is not a round folder" % folder)
+        return {"round": os.path.basename(folder), "state_dir": folder, "lanes": []}
+
+
+def main(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="pai agents notes", description="review notes written on the page: list the open ones, "
+                                 "draft the next step's input from them, mark one as used")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ls = sub.add_parser("list", help="the notes of a round (open ones unless --all)")
+    ls.add_argument("round")
+    ls.add_argument("--lane")
+    ls.add_argument("--all", action="store_true", help="also the notes already used")
+    ls.add_argument("--json", action="store_true")
+    dr = sub.add_parser("draft", help="a resume message for the mastermind and next-Block item lines from the lane's open notes "
+                        "(plain text; nothing is sent)")
+    dr.add_argument("round")
+    dr.add_argument("lane")
+    dr.add_argument("--write", action="store_true", help="write DRAFT-resume.txt and DRAFT-items.txt under _notes/<lane>/")
+    dn = sub.add_parser("done", help="mark one note as used by a step (append-only)")
+    dn.add_argument("round")
+    dn.add_argument("note", help="the id `list` prints: <lane>/<checkpoint>/<file>")
+    dn.add_argument("--in", dest="label", required=True, help="the checkpoint or Block that used it, such as cp-C")
+    a = ap.parse_args(argv)
+    try:
+        r = load(a.round)
+        if a.cmd == "list":
+            got = notes(r["state_dir"]) if a.all else open_notes(r["state_dir"])
+            got = [n for n in got if not a.lane or n["lane"] == a.lane]
+            if a.json:
+                print(json.dumps(got, indent=1, ensure_ascii=False))
+                return 0
+            for n in got:
+                print("%s  %s  %s  %s%s" % (n["id"], n["author"], n["at"], "used in %s  " % n["used_in"] if n["used_in"] else "",
+                                            _first_line(n["text"])))
+            print("%d note(s)%s" % (len(got), "" if a.all else " open"))
+            return 0
+        if a.cmd == "draft":
+            d = drafts(r, a.lane)
+            if not d["notes"]:
+                print("no open note for lane %s" % a.lane)
+                return 0
+            print(d["resume"] + "\nNext Block item drafts (pai queue add FILE --from <this text>):\n" + d["items"])
+            if a.write:
+                for p in write_drafts(r, a.lane, d):
+                    print("wrote %s" % p)
+            else:
+                print("(preview: add --write to save the two drafts; nothing is sent either way)")
+            return 0
+        res = mark_used(r["state_dir"], a.note, a.label)
+        print("%s: used in %s" % (res["id"], res["in"]))
+        return 0
+    except NoteError as e:
+        print("pai agents notes: %s" % e)
+        return 2
