@@ -1619,6 +1619,11 @@ def cmd_doctor(a):
                 live += sum(1 for r in rc.collect_status(m, rc.Tmux(m.socket))[0] if r["rc"]["state"] == "verified")
         rows.append({"tool": "rc sessions", "used_by": "-", "state": "info",
                      "detail": "%d lane(s) of %s with verified Remote Control now" % (live, proj["name"]), "fix": None})
+    try:  # A3 (init lane): every configuration field checked, each wrong one named with its line
+        from pai import doctor as pai_doctor
+        rows += pai_doctor.config_rows()
+    except ImportError:
+        pass
     for r in rows:
         r.setdefault("need", doctor.need(r))
     if a.json:
