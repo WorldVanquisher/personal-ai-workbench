@@ -174,6 +174,41 @@ class Install(Base):
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         self.assertFalse({"subprocess", "socket", "urllib"} & names)
 
+    def test_crlf_file_is_updated_in_place(self):
+        self.commit()
+        ml.install(self.repo, MANUAL, write=True)
+        with open(self.local, "rb") as f:
+            raw = f.read()
+        with open(self.local, "wb") as f:
+            f.write(raw.replace(b"\n", b"\r\n"))
+        r = ml.install(self.repo, MANUAL + "more\n", write=True)      # not "a marker that is not a valid block"
+        self.assertEqual(r["action"], "update")
+        t = read(self.local)
+        self.assertEqual(t.count(MARK + " begin"), 1)
+        self.assertIn("more", t)
+        st = ml.status(self.repo, MANUAL + "more\n")
+        self.assertEqual((st["import_line"], st["damaged"], st["ok"]), (True, None, True))
+        with open(self.local, "wb") as f:       # a whole CRLF file (an owner on Windows): still a valid block
+            f.write(read(self.local).replace("\n", "\r\n").encode())
+        self.assertIsNone(ml.status(self.repo, MANUAL + "more\n")["damaged"])
+
+    def test_gitignore_that_unignores_the_file_is_refused_before_anything_is_written(self):
+        write(os.path.join(self.repo, ".gitignore"), "*.local.md\n!CLAUDE.local.md\n")
+        self.commit()
+        with self.assertRaises(ml.MastermindError) as c:
+            ml.install(self.repo, MANUAL, write=True)
+        self.assertIn("un-ignores", str(c.exception))
+        self.assertFalse(os.path.exists(self.local))
+        self.assertNotIn("CLAUDE.local.md", read(self.exclude) if os.path.exists(self.exclude) else "")
+
+    def test_dot_claude_claude_md_counts_as_a_claude_md(self):
+        os.makedirs(os.path.join(self.repo, ".claude"))
+        write(os.path.join(self.repo, ".claude", "CLAUDE.md"), "@../AGENTS.md\n")
+        self.commit()
+        r = ml.install(self.repo, MANUAL, write=True)
+        self.assertFalse(r["import_line"])
+        self.assertNotIn("@AGENTS.md", read(self.local))
+
     def test_existing_gitignore_rule_means_no_exclude_line(self):
         write(os.path.join(self.repo, ".gitignore"), "CLAUDE.local.md\n")
         self.commit()
@@ -276,6 +311,58 @@ class LaneSafety(Base):
         wt = self.lane("late")
         self.assertFalse(os.path.exists(os.path.join(wt, "CLAUDE.local.md")))
         self.assertEqual(ml.status(self.repo, MANUAL)["leaked"], [])
+
+
+class CommandLine(Base):
+    """R7-AGT-016: python3 -B -m pai.mastermind_local --status REPO"""
+
+    def run_cli(self, *args):
+        p = subprocess.run([sys.executable, "-B", "-m", "pai.mastermind_local", *args], cwd=ROOT, capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_not_installed_is_reported_not_an_error(self):
+        self.commit()
+        rc, out, _ = self.run_cli("--status", self.repo)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("not installed", out)
+        self.assertIn("no lane has it", out)
+
+    def test_installed_current_stale_and_leaked(self):
+        self.commit()
+        wt = self.lane("a")
+        ml.install(self.repo, MANUAL, write=True)
+        txt = os.path.join(self.tmp, "manual.md")
+        write(txt, MANUAL)
+        rc, out, _ = self.run_cli("--status", self.repo, "--text", txt)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("installed (sha256", out)
+        self.assertIn("yes", out)
+        write(txt, MANUAL + "newer\n")
+        rc, out, _ = self.run_cli("--status", self.repo, "--text", txt)
+        self.assertEqual(rc, 1)
+        self.assertIn("PROBLEM", out)
+        self.assertIn("not the current one", out)
+        write(txt, MANUAL)
+        shutil.copy(self.local, os.path.join(wt, "CLAUDE.local.md"))
+        rc, out, _ = self.run_cli("--status", self.repo, "--text", txt)
+        self.assertEqual(rc, 1)
+        self.assertIn("the manual is in:", out)
+
+    def test_json_and_errors(self):
+        import json
+        self.commit()
+        ml.install(self.repo, MANUAL, write=True)
+        txt = os.path.join(self.tmp, "m.md")
+        write(txt, MANUAL)
+        rc, out, _ = self.run_cli("--status", self.repo, "--text", txt, "--json")
+        d = json.loads(out)
+        self.assertEqual((rc, d["ok"], d["installed"], d["stale"], d["leaked"]), (0, True, True, False, []))
+        wt = self.lane("b")
+        rc, _, err = self.run_cli("--status", wt)
+        self.assertEqual(rc, 2)
+        self.assertIn("linked worktree", err)
+        self.assertEqual(self.run_cli("--status", os.path.join(self.tmp, "nope"))[0], 2)
+        self.assertEqual(self.run_cli()[0], 2)
 
 
 if __name__ == "__main__":

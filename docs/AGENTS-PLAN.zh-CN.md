@@ -9,7 +9,7 @@
 只属于某一轮的 lane 指令（L2），以及该删的行。它只**建议**：写出计划文件和草稿，从不改仓库。人看过、
 改过计划，再由 owner 以提议（L3）的方式批准改动。
 
-它不是 `pai init`（那是给项目装 PAI）。工作台的 `pai init` 最后一行会提示运行 `pai agents plan`（Block B）。
+它不是 `pai init`（那是给项目装 PAI）。工作台的 `pai init` 最后一行会提示运行 `pai agents plan`。
 
 ## 1. 它做什么
 
@@ -18,9 +18,9 @@
 | detect | 每个入口文件的形态（普通文件、`@` 导入、符号链接、被检出成文本的符号链接、不存在）、行数、字节、换行符，以及按文档规则谁读什么 | 可用 |
 | plan | `AGENTS-SPLIT.json`：源文件在每个标题处切成段，每段一个默认的层，理由写"按标题，待人改" | 可用 |
 | check | 覆盖、sha256、去向、大小预算、lint；`--schema` 还会校验 JSON | 可用 |
-| render | 去向草稿（`AGENTS.md`、`docs/contracts/*.md`、`l2/<lane>.md`）和行号映射 | 可用；`pai-agents-line-map/1` 文件和 `--per-line` 在 Block B |
-| view | 给 Obsidian 看的计划表 | 可用；写进 vault 在 Block B |
-| 进度报告、过期内容、契约路径 | 比"按标题"更好的默认值 | Block B |
+| render | 去向草稿（`AGENTS.md`、`docs/contracts/*.md`、`l2/<lane>.md`）和行号映射 | 可用；`LINE-MAP.json` 是 `pai-agents-line-map/1`（`--per-line` 时逐行） |
+| view | 给 Obsidian 看的计划表 | 可用；`--view PLAN OUT` 写出 `AGENTS-SPLIT.view.md`（文件或文件夹；不覆盖不是它写的页面） |
+| 进度报告、过期内容、契约路径 | 删除候选（日期、轮次编号、done / 已废弃的文字）和根据仓库里的名字给出的 `paths` / `triggers` 候选，都标 `候选，待人改` | 可用；启发式，只在 1 个样本上测过 |
 
 这里不调用任何 agent，也不调用 JEV。JEV 分（`segments[].jev`）是可选的提示，由别的工具填。
 
@@ -39,11 +39,11 @@ python3 -B swarm/agents_plan.py --check examples/agents-split/b1/AGENTS-SPLIT.js
 
 | 形式 | 状态 |
 | --- | --- |
-| `--check PLAN --rendered DIR`：把渲染结果和源文件逐行比较（N7） | Block B |
-| `--routing PATHS`：每个改动路径归哪个契约，以及不管任何文件的契约（N15） | Block B |
-| `--refs`：报告仓库里其他地方会被拆分弄断的链接和章节名；只报告，不改写；默认跳过历史目录（N13） | Block B |
+| `--check PLAN --rendered DIR`：把渲染结果和源文件逐行比较（N7） | 可用 |
+| `--routing PATHS`：每个改动路径归哪个契约，以及不管任何文件的契约（N15）；PATHS 是文本文件、`-` 或逗号列表 | 可用 |
+| `--refs`：报告仓库里其他地方会被拆分弄断的链接和章节名；只报告，不改写；默认跳过历史目录；`--history`、`--skip DIR`（N13） | 可用 |
 
-退出码：0 正常；1 `--check` 有错误，或者没有源文件；2 用法错误，或者用了 Block B 的形式。
+退出码：0 正常；1 `--check` 有错误，或者没有源文件；2 用法错误。
 
 ## 3. 计划文件
 
@@ -99,12 +99,12 @@ Schema：[agents-split.schema.json](agents-split.schema.json)（JSON Schema 2020
 | 6 | 进宪法的文字里没有本机路径（`/home/`、`/srv/`、`~/`…） | 错误 |
 | 7 | 冲突有 `decision` ID（否则原样照抄） | 警告 |
 | 8 | 进宪法的文字里没有轮次或条目编号（`R6-RND-080`、`round 4`） | 警告 |
-| 9 | 宪法不超过 250 行、不超过 Codex 字节上限；有 `budget.exception` 时降为提示（N10，Block B） | 警告 |
+| 9 | 宪法不超过 250 行、不超过 Codex 字节上限；有 `budget.exception` 时降为提示（N10） | 警告 |
 | 10 | 每个去向都收到一个段、一个标题副本或一个插入块 | 警告 |
-| 11 | 标题段的排序和它那一块的规则段一致（N5，Block B） | 警告 |
-| 12 | `copies` 只用于 `kind: heading`（N1，Block B）；`paths` 里不许有反引号（N6：`--schema`） | 错误 |
+| 11 | 标题段的排序和它那一块的规则段一致（N5） | 警告 |
+| 12 | `copies` 只用于 `kind: heading`（N1）；`paths` 里不许有反引号（N6：`--schema`） | 错误 |
 
-规则 6 和 8 读的是真正落进宪法的文字：改写段的 `new_text`，不是被替换的旧行。大小报两个数（N11，Block B）：
+规则 6 和 8 读的是真正落进宪法的文字：改写段的 `new_text`，不是被替换的旧行。大小报两个数（N11）：
 来自源文件的行数，和带着文件头、链接、表格的渲染文件。
 
 ## 6. 渲染
@@ -113,7 +113,7 @@ Schema：[agents-split.schema.json](agents-split.schema.json)（JSON Schema 2020
 没有 `index` 时，每个契约在宪法末尾、它的 `referenced_from` 标题下得到一行列表项，和格式的第一版一样。
 `link-only` 段什么都不写；`edited` 段写它的 `new_text`。
 
-`--check --rendered DIR`（Block B）证明没有误改文字：渲染文件里的非空行，作为多重集合，必须和源文件相同；
+`--check --rendered DIR` 证明没有误改文字：渲染文件里的非空行，作为多重集合，必须和源文件相同；
 例外只有计划本身改的（改写文字、副本、插入块、生成的链接）和 `rendered_allowlist`。它移植自 owner 在另一个
 项目里已经在用的一个标准库检查器（N7）。
 
@@ -143,14 +143,14 @@ PAI 的例子是提议，不在本仓库里：owner 批准之前，PAI 没有 `A
 | N2 | 没有源行的文字：`inserts[]` | schema |
 | N3 | 契约索引用列表或表格，带兜底行：`index`、`dests[].link` | schema |
 | N4 | `order` 是排序键；`after: S###` | schema |
-| N5 | 标题顺序检查 | check（Block B） |
+| N5 | 标题顺序检查 | check |
 | N6 | `paths`（glob）和 `triggers`（自由文本） | schema |
-| N7 | 渲染比较和 `rendered_allowlist` | schema；check（Block B） |
+| N7 | 渲染比较和 `rendered_allowlist` | schema；check |
 | N8 | `mentions_l0` | schema |
 | N9 | `duplicate` = 同文字、同范围 | schema、本页 |
-| N10 | `budget.exception` | schema；check（Block B） |
-| N11 | `outputs.constitution`：源行数和渲染大小 | schema；check（Block B） |
-| N12 | `pai-agents-line-map/1`：按范围，`--per-line` 时逐行 | schema（`$defs.line_map`）；render（Block B） |
-| N13 | `--refs` 只报告、不改写 | 命令（Block B） |
+| N10 | `budget.exception` | schema；check |
+| N11 | `outputs.constitution`：源行数和渲染大小 | schema；check |
+| N12 | `pai-agents-line-map/1`：按范围，`--per-line` 时逐行 | schema（`$defs.line_map`）；render |
+| N13 | `--refs` 只报告、不改写 | 命令 |
 | N14 | JEV 差值小于 0.05 算噪声 | 本页 |
-| N15 | `--routing PATHS` | 命令（Block B） |
+| N15 | `--routing PATHS` | 命令 |

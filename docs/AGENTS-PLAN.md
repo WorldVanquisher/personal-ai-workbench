@@ -12,7 +12,7 @@ plan file and drafts, never the repository. A person reads the plan, edits it, a
 approves the change as a proposal (L3).
 
 It is not `pai init` (which sets PAI up for a project). The workbench's `pai init` ends with a hint
-to run `pai agents plan` (Block B).
+to run `pai agents plan`.
 
 ## 1. What it does
 
@@ -21,9 +21,9 @@ to run `pai agents plan` (Block B).
 | detect | each entry file's form (plain file, `@` import, symlink, symlink checked out as text, absent), lines, bytes, line ends, and who reads what by the documented rules | works |
 | plan | `AGENTS-SPLIT.json`: the source cut into segments at every heading, each with a default layer and the reason `按标题，待人改` ("by heading, to be edited by a person") | works |
 | check | coverage, sha256, destinations, size budget, lint; `--schema` also validates the JSON | works |
-| render | the destination drafts (`AGENTS.md`, `docs/contracts/*.md`, `l2/<lane>.md`) and a line map | works; the `pai-agents-line-map/1` file and `--per-line` are Block B |
-| view | a Markdown table of the plan for Obsidian | works; writing it into the vault is Block B |
-| status reports, outdated text, contract paths | better defaults than "by heading" | Block B |
+| render | the destination drafts (`AGENTS.md`, `docs/contracts/*.md`, `l2/<lane>.md`) and a line map | works; `LINE-MAP.json` is `pai-agents-line-map/1` (per source line with `--per-line`) |
+| view | a Markdown table of the plan for Obsidian | works; `--view PLAN OUT` writes `AGENTS-SPLIT.view.md` to a file or folder (never over a page it did not write) |
+| status reports, outdated text, contract paths | delete candidates (dates, round ids, done / deprecated text) and `paths` / `triggers` candidates from the repository's names, all marked `候选，待人改` | works; heuristics, measured on one sample only |
 
 Nothing here runs an agent or JEV. JEV scores (`segments[].jev`) are optional hints filled in by
 other tools.
@@ -43,12 +43,11 @@ python3 -B swarm/agents_plan.py --check examples/agents-split/b1/AGENTS-SPLIT.js
 
 | Form | Status |
 | --- | --- |
-| `--check PLAN --rendered DIR`: compare the rendered files with the source line by line (N7) | Block B |
-| `--routing PATHS`: which contract each changed path falls under, and contracts that govern no file (N15) | Block B |
-| `--refs`: report links and section names elsewhere in the repository that the split would break; report only, never rewrite; historical folders are skipped by default (N13) | Block B |
+| `--check PLAN --rendered DIR`: compare the rendered files with the source line by line (N7) | works |
+| `--routing PATHS`: which contract each changed path falls under, and contracts that govern no file (N15); PATHS is a text file, `-` or a comma list | works |
+| `--refs`: report links and section names elsewhere in the repository that the split would break; report only, never rewrite; historical folders are skipped by default; `--history`, `--skip DIR` (N13) | works |
 
-Exit codes: 0 fine; 1 `--check` found an error, or there is no source file; 2 usage, or a Block B
-form.
+Exit codes: 0 fine; 1 `--check` found an error, or there is no source file; 2 usage.
 
 ## 3. The plan file
 
@@ -109,13 +108,13 @@ segment that holds a local path becomes `delete` / `environment`. Every default 
 | 6 | no local machine path (`/home/`, `/srv/`, `~/`, …) in text that lands in the constitution | error |
 | 7 | a conflict has a `decision` id (otherwise it is copied as is) | warning |
 | 8 | no round or item id (`R6-RND-080`, `round 4`) in text that lands in the constitution | warning |
-| 9 | the constitution within 250 lines and the Codex byte limit; with `budget.exception` this is info (N10, Block B) | warning |
+| 9 | the constitution within 250 lines and the Codex byte limit; with `budget.exception` this is info (N10) | warning |
 | 10 | every destination receives a segment, a heading copy or an insert | warning |
-| 11 | a heading segment sorts consistently with the rules of its block (N5, Block B) | warning |
-| 12 | `copies` only on `kind: heading` (N1, Block B); no backticks in `paths` (N6: `--schema`) | error |
+| 11 | a heading segment sorts consistently with the rules of its block (N5) | warning |
+| 12 | `copies` only on `kind: heading` (N1); no backticks in `paths` (N6: `--schema`) | error |
 
 Rules 6 and 8 read the text that lands: the `new_text` of an edited segment, not the lines it
-replaces. Sizes are reported twice (N11, Block B): the lines that come from the source, and the
+replaces. Sizes are reported twice (N11): the lines that come from the source, and the
 rendered file with headers, links and tables.
 
 ## 6. Rendering
@@ -125,7 +124,7 @@ contracts index) by `order`, then placing every `after` piece. Without an `index
 gets a bullet under its `referenced_from` heading at the end of the constitution, as in the first
 version of the format. `link-only` segments write nothing; `edited` ones write their `new_text`.
 
-`--check --rendered DIR` (Block B) proves that nothing was reworded by accident: the non-empty lines
+`--check --rendered DIR` proves that nothing was reworded by accident: the non-empty lines
 of the rendered files must equal the source's, counted as a multiset, except for what the plan
 itself changes (edited text, copies, inserts, generated links) and `rendered_allowlist`. It is a
 port of a standard-library checker the owner already uses in another project (N7).
@@ -159,14 +158,14 @@ in `paths`). The rows come from a field test on one real hand split (1 sample).
 | N2 | text without a source line: `inserts[]` | schema |
 | N3 | the contracts index as bullets or a table, with a catch-all: `index`, `dests[].link` | schema |
 | N4 | `order` is a sort key; `after: S###` | schema |
-| N5 | heading order check | check (Block B) |
+| N5 | heading order check | check |
 | N6 | `paths` (globs) and `triggers` (free text) | schema |
-| N7 | rendered comparison and `rendered_allowlist` | schema; check (Block B) |
+| N7 | rendered comparison and `rendered_allowlist` | schema; check |
 | N8 | `mentions_l0` | schema |
 | N9 | `duplicate` = same text, same scope | schema, this page |
-| N10 | `budget.exception` | schema; check (Block B) |
-| N11 | `outputs.constitution`: source and rendered size | schema; check (Block B) |
-| N12 | `pai-agents-line-map/1`: ranges, per line with `--per-line` | schema (`$defs.line_map`); render (Block B) |
-| N13 | `--refs` reports, never rewrites | command (Block B) |
+| N10 | `budget.exception` | schema; check |
+| N11 | `outputs.constitution`: source and rendered size | schema; check |
+| N12 | `pai-agents-line-map/1`: ranges, per line with `--per-line` | schema (`$defs.line_map`); render |
+| N13 | `--refs` reports, never rewrites | command |
 | N14 | JEV differences below 0.05 are noise | this page |
-| N15 | `--routing PATHS` | command (Block B) |
+| N15 | `--routing PATHS` | command |

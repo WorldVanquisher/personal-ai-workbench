@@ -246,6 +246,13 @@ class StaleText(unittest.TestCase):           # R7-AGT-002
             self.assertNotEqual(g[h]["layer"], "delete", h)
             self.assertEqual(g[h]["kind"], "rule" if h != "Rules" else g[h]["kind"])
 
+    def test_a_callers_own_time_string_does_not_crash(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        write_repo(t, "# T\n\n## A\nAs of 2020-01-01 we use x.\n")
+        p = agents_plan.plan(t, now="yesterday")
+        self.assertEqual((p["segments"][1]["layer"], p["segments"][1]["kind"]), ("delete", "outdated"))   # the clock decides
+
     def test_plan_still_checks_clean_and_round_ids_leave_the_constitution(self):
         p = self.plan()
         self.assertEqual(errors(p, self.SRC), [])
@@ -457,6 +464,15 @@ class RoutingAndRefs(unittest.TestCase):      # R7-AGT-004: --routing (N15), --r
         self.assertEqual((s["paths"], s["routed"], s["contracts"], s["contracts_hit"]), (4, 1, 2, 1)) if False else None
         self.assertEqual((s["routed"], s["contracts_hit"]), (1, 1))
 
+    def test_dot_directories_keep_their_dot(self):      # lstrip("./") used to turn .github/x into github/x
+        pl = {"dests": [{"file": "docs/contracts/ci.md", "layer": "contract", "paths": [".github/**"]}]}
+        probs, s = agents_plan.routing(pl, [".github/workflows/ci.yml", "./.github/a.yml", "github/ci.yml"])
+        self.assertEqual((s["routed"], s["paths"]), (2, 3))
+        self.assertIn("path github/ci.yml belongs to no contract", [m for _, m in probs])
+        files = [".claude/rules/a.md", "claude/rules/b.md", "docs/x.md"]
+        paths, _, _ = agents_plan.contract_candidates(files, "Rules", ["see `.claude/rules/a.md` and `./docs/x.md`"])
+        self.assertEqual(paths[:2], [".claude/rules/a.md", "docs/x.md"])
+
     def test_routing_contract_without_paths(self):
         pl = copy.deepcopy(self.plan)
         pl["dests"][1]["paths"] = []
@@ -530,6 +546,21 @@ class RoutingAndRefs(unittest.TestCase):      # R7-AGT-004: --routing (N15), --r
             rc, o, _ = self.run_main(["--refs", pp, os.path.join(t, "repo")])
             self.assertEqual(rc, 0)
             self.assertIn("report only", o)
+
+    def test_view_without_a_plan_is_usage(self):
+        self.assertEqual(self.run_main(["--view"])[0], 2)
+
+    def test_merged_allowlist_accepts_a_duplicate_kept_fewer_times(self):
+        src = "# T\nsame rule\nsame rule\n"
+        pl = {"format": "pai-agents-split", "version": 1, "source": {"path": "AGENTS.md"},
+              "segments": [{"id": "S001", "lines": [1, 3], "layer": "constitution", "dest": {"file": "AGENTS.md", "order": 1}}],
+              "dests": [{"file": "AGENTS.md", "layer": "constitution"}], "rendered_allowlist": {"merged": ["same rule"]}}
+        with tempfile.TemporaryDirectory() as t:
+            with open(os.path.join(t, "AGENTS.md"), "w") as f:
+                f.write("# T\nsame rule\n")
+            self.assertEqual(agents_plan.check_rendered(pl, src, t), [])
+            pl["rendered_allowlist"] = {}
+            self.assertTrue(agents_plan.check_rendered(pl, src, t))
 
     def test_refs_without_plan_is_usage(self):
         rc, _, err = self.run_main(["--refs"])

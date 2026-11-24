@@ -36,9 +36,9 @@ FILE = "CLAUDE.local.md"
 IMPORT_LINE = "@AGENTS.md"
 BEGIN_FMT = ("<!-- pai-mastermind/1 begin sha256=%s bytes=%d (written by `pai init`; the manual for the mastermind "
              "of this main clone, never for a lane worker; edits inside the block are overwritten, text outside is yours) -->")
-BEGIN_RE = re.compile(r"^<!-- pai-mastermind/1 begin sha256=([0-9a-f]{64}) bytes=(\d+)\b[^>]*-->[ \t]*$", re.M)
+BEGIN_RE = re.compile(r"^<!-- pai-mastermind/1 begin sha256=([0-9a-f]{64}) bytes=(\d+)\b[^>]*-->[ \t]*\r?$", re.M)
 END = "<!-- pai-mastermind/1 end -->"
-END_RE = re.compile(r"^<!-- pai-mastermind/1 end -->[ \t]*$", re.M)
+END_RE = re.compile(r"^<!-- pai-mastermind/1 end -->[ \t]*\r?$", re.M)
 MARK_RE = re.compile(r"<!--\s*pai-mastermind/\d+\b")
 EXCLUDE_WHY = "the mastermind manual of the main clone, never committed, never in a lane (R7-AGT-012)"
 
@@ -101,14 +101,12 @@ def _split(text):
     return text[:b.start()], body, text[e.end():], b.group(1), int(b.group(2))
 
 
-IGNORE_NAMES = ("CLAUDE.local.md", "*.local.md", "CLAUDE.local.*", "CLAUDE.*.md")
-
-
 def _ignored_by(path):
-    """True when a plain pattern line of the ignore file PATH (no `!`, no inner `/`) matches CLAUDE.local.md at the root."""
+    """True / False when the last plain pattern line of the ignore file PATH (no inner `/`) that matches CLAUDE.local.md
+    at the root ignores / un-ignores it (`!`); None when no line matches."""
     if not os.path.isfile(path):
-        return False
-    hit = False
+        return None
+    hit = None
     for raw in _read(path).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -122,7 +120,12 @@ def _ignored_by(path):
 
 
 def _exclude_present(root, cdir):
-    return _ignored_by(os.path.join(cdir, "info", "exclude")) or _ignored_by(os.path.join(root, ".gitignore"))
+    """.gitignore beats info/exclude in git's order, so an un-ignoring `!CLAUDE.local.md` there is not hidden by our line."""
+    for path in (os.path.join(root, ".gitignore"), os.path.join(cdir, "info", "exclude")):
+        r = _ignored_by(path)
+        if r is not None:
+            return r
+    return False
 
 
 def _add_exclude(cdir):
@@ -174,6 +177,11 @@ def _worktrees(cdir):
     return out
 
 
+def _has_claude_md(root):
+    """Claude Code reads CLAUDE.md or .claude/CLAUDE.md (a dangling symlink counts: the owner put it there)."""
+    return any(os.path.lexists(os.path.join(root, n)) for n in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md")))
+
+
 def _compose(old, coordinator_text, has_claude_md):
     """The new file text, from the old one: block replaced in place (or appended), import line first when needed."""
     text = coordinator_text.strip("\n") + "\n"
@@ -187,7 +195,7 @@ def _compose(old, coordinator_text, has_claude_md):
     else:
         rest = after.lstrip("\n")
         new = before + block + ("\n" + rest if rest.strip() else "")
-    if not has_claude_md and not re.search(r"^%s[ \t]*$" % re.escape(IMPORT_LINE), new, re.M):
+    if not has_claude_md and not re.search(r"^%s[ \t]*\r?$" % re.escape(IMPORT_LINE), new, re.M):
         new = IMPORT_LINE + "\n\n" + new  # A2 R-1: keep the AGENTS.md fallback alive
     return new
 
@@ -211,8 +219,11 @@ def install(repo_root, coordinator_text, *, write=False):
     if _tracked(cdir):
         raise MastermindError("%s is tracked by git: the manual would be committed and reach every lane; "
                               "`git rm --cached %s` first (a human step), nothing written" % (FILE, FILE))
+    if _ignored_by(os.path.join(root, ".gitignore")) is False:
+        raise MastermindError(".gitignore un-ignores %s (a `!%s` line): git would see the manual; remove that line, nothing written"
+                              % (FILE, FILE))
     old = _read(path) if os.path.exists(path) else ""
-    has_claude_md = os.path.exists(os.path.join(root, "CLAUDE.md"))
+    has_claude_md = _has_claude_md(root)
     new = _compose(old, coordinator_text, has_claude_md)
     text = coordinator_text.strip("\n") + "\n"
     exclude = "already" if _exclude_present(root, cdir) else "will-add"
@@ -244,7 +255,7 @@ def status(repo_root, coordinator_text=None):
     root, _, cdir = _repo(repo_root)
     path = os.path.join(root, FILE)
     res = {"format": FORMAT, "path": path, "installed": False, "stale": None, "damaged": None, "excluded": _exclude_present(root, cdir),
-           "tracked": _tracked(cdir), "import_line": False, "has_claude_md": os.path.exists(os.path.join(root, "CLAUDE.md")),
+           "tracked": _tracked(cdir), "import_line": False, "has_claude_md": _has_claude_md(root),
            "block_sha256": None, "expected_sha256": None, "leaked": [], "ok": True, "problems": []}
     if coordinator_text is None:
         src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts", "COORDINATOR.md")
@@ -253,14 +264,14 @@ def status(repo_root, coordinator_text=None):
         res["expected_sha256"] = _sha(coordinator_text.strip("\n") + "\n")
     if os.path.exists(path):
         text = _read(path)
-        res["import_line"] = bool(re.search(r"^%s[ \t]*$" % re.escape(IMPORT_LINE), text, re.M))
+        res["import_line"] = bool(re.search(r"^%s[ \t]*\r?$" % re.escape(IMPORT_LINE), text, re.M))
         try:
             _, body, _, rec, nbytes = _split(text)
         except MastermindError as e:
             res["damaged"] = str(e)
             body = None
         if body is not None:
-            actual = _sha(body.strip("\n") + "\n")
+            actual = _sha(body.replace("\r\n", "\n").strip("\n") + "\n")
             res["installed"] = True
             res["block_sha256"] = rec
             if actual != rec:
@@ -283,3 +294,42 @@ def status(repo_root, coordinator_text=None):
         res["problems"].append(res["damaged"])
     res["ok"] = not res["problems"]
     return res
+
+
+# -- command line (R7-AGT-016) -----------------------------------------------------------------
+def main(argv=None):
+    """`python3 -B -m pai.mastermind_local --status REPO [--text FILE] [--json]`: is the manual installed, is it
+    stale (against the packaged COORDINATOR.md, or against FILE: the rendered manual), does it leak into a lane.
+    Read only. Exit 0 = nothing wrong (a manual that is not installed is reported, not an error); 1 = a problem
+    (stale, damaged, tracked, not excluded, leaked); 2 = usage or not a main clone."""
+    import argparse
+    import json
+    import sys
+    ap = argparse.ArgumentParser(prog="python3 -B -m pai.mastermind_local", description=main.__doc__.split("\n\n")[0])
+    ap.add_argument("--status", metavar="REPO", required=True, help="the main clone to look at")
+    ap.add_argument("--text", metavar="FILE", help="compare with this manual text (the rendered one) instead of the packaged COORDINATOR.md")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        text = _read(a.text) if a.text else None
+        s = status(a.status, text)
+    except (MastermindError, OSError) as e:
+        print("pai.mastermind_local: %s" % e, file=sys.stderr)
+        return 2
+    stale = bool(s["stale"])
+    problems = list(s["problems"]) + (["the installed manual is not the current one: run `pai init` again (or install() with the rendered text)"] if stale else [])
+    if a.json:
+        print(json.dumps(dict(s, stale=s["stale"], problems=problems, ok=not problems), indent=1))
+    else:
+        print("manual     %s" % ("installed (sha256 %s)" % s["block_sha256"][:12] if s["installed"] else "not installed"))
+        print("current    %s" % ("n/a" if s["stale"] is None else ("no: older than %s" % ("the given text" if a.text else "COORDINATOR.md") if stale else "yes")))
+        print("file       %s (excluded: %s, tracked: %s)" % (s["path"], s["excluded"], s["tracked"]))
+        print("lanes      %s" % ("the manual is in: " + ", ".join(s["leaked"]) if s["leaked"] else "no lane has it"))
+        for p in problems:
+            print("PROBLEM    %s" % p)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())

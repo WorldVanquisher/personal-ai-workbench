@@ -627,7 +627,7 @@ def contract_candidates(files, heading, texts):
         tk = tk.strip()
         if " " in tk or tk.startswith(("-", "$", "http")) or "://" in tk:
             continue
-        c = tk.lstrip("./")
+        c = tk[2:] if tk.startswith("./") else tk
         if not c or c.startswith("/") or ".." in c:
             continue
         if c in fileset:
@@ -694,7 +694,10 @@ def plan(repo, source="AGENTS.md", now=None, generated_by="pai agents plan"):
     contracts, ctexts = {}, {}
     current = None   # the heading in force (for a preamble: none)
     stack = []       # [(level, text)] headings in force, for classify_stale
-    now_ts = calendar.timegm(time.strptime(now, "%Y-%m-%dT%H:%M:%SZ"))
+    try:
+        now_ts = calendar.timegm(time.strptime(now, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:      # a caller's own time string: the age rule then uses the clock
+        now_ts = time.time()
     for i, a in enumerate(starts):
         if not src:
             break
@@ -904,7 +907,8 @@ def routing(plan, paths):
     hits = {d["file"]: [] for d in contracts}
     orphans = []
     for p in paths:
-        p = p.strip().lstrip("./")
+        p = p.strip()
+        p = p[2:] if p.startswith("./") else p
         mine = [f for f, rs in pats.items() if any(r.match(p) for r in rs)]
         for f in mine:
             hits[f].append(p)
