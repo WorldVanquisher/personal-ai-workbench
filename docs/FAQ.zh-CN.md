@@ -91,3 +91,43 @@
 ## 15. 为什么叫"润滑层"？
 
 PAI 不替代 agent，也不替你做决定。每一轮工作所需的东西，由它准备好、串起来、收回来交给你，让你能快速、有依据地做决定。见 [WHY-PAI.md](WHY-PAI.md)（英文）。
+
+## 16. `pai status` 说某条 lane `blocked on a dialog`，怎么办？
+
+Claude Code 在等一个回答（权限框、"Teach auto mode"，或别的对话框），所以不管进程还在不在，这条 lane
+并没有在干活。`pai status` 把它标成 `not-accepting-input`，打印 `NEEDS YOU` 和确切的命令
+（`pai attach LANE --run RUN`），并以 1 退出。到窗口里回答，再用 Ctrl-b d 脱离。pai 和 mastermind
+都不会替你回答。
+
+## 17. `pai logs LANE` 显示什么？
+
+Claude 的 lane：显示 Claude 自己的对话记录里最后一条回复（回答和交接），不是屏幕最后几行（全屏界面的
+底部是输入框）。`--tail N` 只取最后 N 行。`pai logs LANE --screen` 和 `--follow` 显示屏幕，二者都会去掉
+Claude 的灰色输入建议和空行。找不到对话记录时，退回显示屏幕。
+
+## 18. 没有 GitHub PR，lane 能接下一个任务吗？
+
+能，适用于本地远端，或者你自己在本地合并的情况。`pai task done NOTE` 表示任务完成（由你确认，pai 记下
+`done_by: owner` 和时间）。`pai cleanup --apply --stop-running` 把它停掉的 worker 的笔记标成 `stopped`，
+Obsidian 就不会一直显示"在做"。然后 `pai next LANE --confirm-merged`：你声明这条 lane 的工作已经合并到
+base 分支，git 必须认同（分支的 tip 在 base 分支里，或者你已用 `pai task done` 关掉笔记，squash 合并就这样
+确认）。不加这个参数时，`pai next` 仍然等 GitHub 上已合并的 PR。
+
+## 19. 有 lane 在等信任框，而我不在终端前
+
+没有谁会替你回答，Remote Control 也不能：Remote Control 会话要信任框回答之后才连上。`pai status` 会写出
+是哪条 lane 和命令：`pai attach LANE --run RUN`，或者在终端里用 `pai trust --run RUN` 依次走完每个信任框。
+没有终端时运行 `pai trust` 不会打开任何东西，只打印同样的命令。之后 `pai resume` 把任务送过去。
+
+## 20. 守卫是什么，怎么看？
+
+对 Remote Control 的 Claude lane，`pai run` 用 `--settings` 启动 Claude，指向 `swarm/guard.py` 的钩子：
+不能执行改变任何东西的 git 或 `gh` 命令，不能写 `.git`，不能写 lane 的 worktree 之外（笔记有 `paths:` 时，
+是这些路径之外）。`pai status` 每条 lane 打印一行 `guard`，读的是正在运行的进程，所以没带守卫启动的
+lane 会写 `off` 和原因。`pai run --no-guard` 只对这一次关掉；项目设置 `run.guard = false` 对所有 run 关掉。
+
+## 21. Claude 的 lane 除了 worktree 还能用哪些目录？
+
+任务笔记所在的目录（lane 在那里读自己的笔记）会给每条 Claude lane 加上 `--add-dir`。要多加，例如前端
+和 lane 共用的目录：`pai run --add-dir DIR`（可重复）、`PAI_RUN_ADD_DIRS`（用 `:` 分隔的列表），或项目
+设置 `run.add_dirs`。不存在的目录会被略过。哪一项都不依赖 Obsidian vault。

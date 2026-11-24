@@ -168,3 +168,8 @@ docs/ROUND.zh-CN.md
 docs/LANES.zh-CN.md
 swarm/rules_vault.py
 docs/MASTERMIND.md
+# R7-FIX-006 (F11): the two documents that `pai round --help` and the checkpoint/handoff templates point at.
+docs/ROUND.md
+docs/HANDOFF-V2.md
+# docs/ROUND.md links it, and a bundled manual may link only what is bundled (tools/doc_check.py, R7-FIX-008).
+docs/LANES.md

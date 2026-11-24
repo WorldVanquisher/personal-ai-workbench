@@ -57,6 +57,9 @@ FORBIDDEN = ("pai.local.toml", "*.local.toml", "trial-evidence/*", "trial-eviden
              "*.key", "*.pem", "dist/*", "release/*", "tools/*", "tests/*", "Agent Inbox/*",
              "context-*.md", ".DS_Store", "*~")
 EXECUTABLE = ("bin/pai",)
+# Documents that the shipped program itself points at (pai round --help, the checkpoint and handoff
+# templates). A bundle without them leaves the reader with a path to nowhere (R7 F11).
+POINTED_AT = ("docs/ROUND.md", "docs/HANDOFF-V2.md")
 ZIP_MIN_EPOCH = 315532800  # 1980-01-01T00:00:00Z, the earliest time a ZIP entry can record
 DEV_PATH = re.compile(r"/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/|/srv/data/|[A-Za-z]:\\Users\\")
 
@@ -129,6 +132,12 @@ def check_entries(root, entries):
         raise BuildError(f"runtime files not in the allowlist (add them or remove them): {', '.join(missing)}")
 
 
+def check_pointed_at(entries):
+    missing = [d for d in POINTED_AT if d not in entries]
+    if missing:
+        raise BuildError(f"the program points at documents that are not in the allowlist: {', '.join(missing)}")
+
+
 def scan_dev_paths(root, entries):
     for rel in entries:
         text = Path(root, rel).read_text(encoding="utf-8", errors="replace")
@@ -197,6 +206,7 @@ def build(root, out, epoch):
     version = read_version(root)
     entries = read_allowlist(root)
     check_entries(root, entries)
+    check_pointed_at(entries)
     scan_dev_paths(root, entries)
     check_line_endings(root, entries)
     out = os.path.abspath(out)

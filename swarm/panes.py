@@ -230,3 +230,109 @@ def send_keys(tmux, pane_id, items):
             raise Refused("tmux", "tmux could not send the keys: %s"
                           % (p.stderr.decode("utf-8", "replace").strip() or "error"))
     return {"sent": len(items)}
+
+
+# ---------------------------------------------------------------- reading a pane back (pai logs)
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-_]")
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+
+
+def _dim_after(state, params):
+    """The dim (SGR 2) state after one SGR sequence. 0 and 22 end it; 2 starts it; 38/48 take
+    their own colour arguments (5;N or 2;R;G;B) which are not attributes."""
+    ps = [p for p in (params.split(";") if params else ["0"])]
+    i = 0
+    while i < len(ps):
+        p = ps[i] or "0"
+        if p in ("38", "48"):
+            i += 3 if i + 1 < len(ps) and ps[i + 1] == "5" else 5 if i + 1 < len(ps) and ps[i + 1] == "2" else 1
+            continue
+        if p in ("0", "22"):
+            state = False
+        elif p == "2":
+            state = True
+        i += 1
+    return state
+
+
+def strip_dim(screen, mark=None):
+    """A capture-pane -e screen as plain text without Claude's grey (dim) text: its input
+    suggestions and placeholders, which look like something typed but are not. With `mark`
+    (a string such as "[grey] "), dim text is kept and each line that has some starts with it.
+    Same rule as pai round status (round_status.DIM_RE): SGR 2 is dim, 0 and 22 end it."""
+    out = []
+    for line in (screen or "").split("\n"):
+        keep, dimmed, dim, pos = [], [], False, 0
+        for m in _SGR.finditer(line):
+            seg = line[pos:m.start()]
+            (dimmed if dim else keep).append(seg)
+            dim = _dim_after(dim, m.group(1))
+            pos = m.end()
+        seg = line[pos:]
+        (dimmed if dim else keep).append(seg)
+        plain = lambda parts: ANSI.sub("", "".join(parts))  # noqa: E731
+        if mark is None:
+            text = plain(keep).rstrip()
+            if plain(dimmed).strip() and not text.strip():
+                text = ""  # a line that was only a suggestion
+            # the prompt arrow alone, left behind when its suggestion was removed, is an empty input line
+            out.append(text)
+        else:
+            text = ANSI.sub("", line).rstrip()
+            out.append((mark + text) if plain(dimmed).strip() else text)
+    return "\n".join(out)
+
+
+def squeeze(text, tail):
+    """The last `tail` non-empty lines of `text` (blank lines removed: a full-screen UI pads
+    the bottom of the screen with them)."""
+    lines = [l for l in text.split("\n") if l.strip()]
+    return lines[-tail:] if tail else lines
+
+
+def last_reply(claude_dir, worktree, session_id=None):
+    """The text of the last assistant message in Claude's own conversation transcript for
+    `worktree`, or None: {"text", "at", "path"}. Looks at the jsonl of `session_id` when it is
+    known, else the newest transcript of the worktree's project folder
+    (<claude_dir>/projects/<worktree path with every non-alphanumeric character as ->). Only
+    text blocks count: tool calls and thinking are not an answer."""
+    import glob
+    import json
+    import os
+    if not claude_dir:
+        return None
+    projects = os.path.join(claude_dir, "projects")
+    paths = []
+    if isinstance(session_id, str) and session_id:
+        paths += glob.glob(os.path.join(glob.escape(projects), "*", glob.escape(session_id) + ".jsonl"))
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(worktree))
+    paths += sorted(glob.glob(os.path.join(glob.escape(projects), glob.escape(slug), "*.jsonl")),
+                    key=lambda p: os.path.getmtime(p), reverse=True)
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - (8 << 20)))
+                data = f.read()
+        except OSError:
+            continue
+        if size > 8 << 20 and b"\n" in data:
+            data = data.split(b"\n", 1)[1]
+        for line in reversed(data.decode("utf-8", "replace").splitlines()):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            msg = d.get("message") if isinstance(d, dict) and isinstance(d.get("message"), dict) else {}
+            if d.get("type") != "assistant" or msg.get("role") != "assistant":
+                continue
+            content = msg.get("content")
+            texts = [content] if isinstance(content, str) else [
+                x["text"] for x in content if isinstance(x, dict) and x.get("type") == "text"
+                and isinstance(x.get("text"), str)] if isinstance(content, list) else []
+            text = "\n".join(t for t in texts if t.strip()).strip()
+            if text:
+                return {"text": text, "at": d.get("timestamp"), "path": path}
+    return None

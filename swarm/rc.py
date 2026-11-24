@@ -164,6 +164,11 @@ class Manifest:
         self.tasks_dir = absolute(d["tasks"]) if d.get("tasks") else None
         self.review = d.get("review") or {}
         self.dispatch = bool(d.get("dispatch"))
+        extra = d.get("add_dirs") or []
+        if not (isinstance(extra, list) and all(isinstance(x, str) for x in extra)):
+            raise ManifestError("add_dirs must be a list of folders (strings)")
+        self.add_dirs = [absolute(x) for x in extra]  # R7-FIX-010: more folders a Claude lane may read and write
+        self.guard = bool(d.get("guard"))  # R7-FIX-011: Remote Control Claude lanes run under swarm/guard.py
 
         raw, count = d.get("workers"), workers if workers is not None else d.get("count")
         if raw is None:
@@ -275,8 +280,48 @@ class Manifest:
             argv = [self._fmt(x, vals) for x in self.command]
         else:
             argv = w.adapter.argv([self._fmt(x, vals) for x in self.program(w)], w.mode, w.name, w.model, w.effort)
+        if self.command is None and w.agent == "claude":
+            more = []  # right after the program, so the model and effort stay the end of the line
+            for d in self.lane_add_dirs(w):
+                more += ["--add-dir", d]
+            if self.guarded(w):
+                more += ["--settings", self.guard_settings(w, rl)]
+            k = len(self.program(w))
+            argv[k:k] = more
         # tmux starts the pane with its server's PATH, not this shell's: pin the program now.
         return [shutil.which(argv[0]) or argv[0]] + argv[1:]
+
+    def lane_add_dirs(self, w):
+        """Folders `claude --add-dir` gets (R7-FIX-010, F1/A6): the task notes folder (the lane reads its note
+        there and a front-end session shares it) and the manifest's own add_dirs; existing ones only, no
+        duplicates, not the worktree itself."""
+        out = []
+        for d in ([self.tasks_dir] if self.tasks_dir else []) + self.add_dirs:
+            if d and os.path.isdir(d) and d != w.worktree and d not in out:
+                out.append(d)
+        return out
+
+    def guarded(self, w):
+        return bool(self.guard and self.command is None and w.agent == "claude" and w.mode == "rc")
+
+    def guard_dir(self):
+        return os.path.join(os.path.dirname(self.path), "guard")
+
+    def guard_settings(self, w, rl):
+        """Write (idempotently) the lane's settings file with the guard hooks of swarm/guard.py (the same
+        settings pai_swarm gives its workers, F5) and the git/gh shims; return the settings path."""
+        import pai_swarm
+        paths = []
+        if self.tasks_dir and rl.get("note") and os.path.isfile(os.path.join(self.tasks_dir, rl["note"] + ".md")):
+            paths = notes.Task(os.path.join(self.tasks_dir, rl["note"] + ".md")).paths
+        os.makedirs(self.guard_dir(), exist_ok=True)
+        pai_swarm.write_shims(os.path.join(self.guard_dir(), "bin"))
+        path = os.path.join(self.guard_dir(), "settings-%s.json" % w.lane)
+        text = json.dumps(pai_swarm.worker_settings(w.worktree, paths), indent=2)
+        if not os.path.isfile(path) or open(path, encoding="utf-8").read() != text:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return path
 
     def pane_env(self, w, rec, rl):
         """(variables to set, variables to remove) for the lane's process. SSH_AUTH_SOCK is
@@ -293,6 +338,10 @@ class Manifest:
             env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
         if w.agent == "codex" and "CODEX_HOME" not in self.env and os.environ.get("CODEX_HOME"):
             env["CODEX_HOME"] = os.environ["CODEX_HOME"]
+        if self.guarded(w):  # git and gh in the lane go through the guard's shims first
+            shims = os.path.join(self.guard_dir(), "bin")
+            env.update(PATH=shims + os.pathsep + os.environ.get("PATH", ""), PAI_SHIM_DIR=shims,
+                       PAI_REAL_GIT=shutil.which("git") or "", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
         unset = []
         if "SSH_AUTH_SOCK" not in self.env:
             if os.environ.get("SSH_AUTH_SOCK"):
@@ -1102,6 +1151,31 @@ def report_startup(m, tmux, rows, pai=False):
 
 # ---------------------------------------------------------------- status
 
+def guard_state(m, w, proc, table):
+    """{"state": on | off | not-applicable | unknown, "evidence"}: does this lane's agent run under swarm/guard.py (F5)?
+    Read from the running process's own command line (--settings FILE) and that file, not from what the manifest
+    asked for, so a lane started before the guard existed says off."""
+    if w.agent != "claude":
+        return {"state": "not-applicable", "evidence": "the guard's hooks are Claude Code settings; %s has none" % w.agent}
+    if proc.get("state") != "running":
+        return {"state": "unknown", "evidence": "no agent process to look at; %s" % (
+            "this run asks for the guard" if m.guarded(w) else "this run does not ask for it")}
+    cmdline = (table.get(proc["pid"]) or (0, ""))[1]
+    path = os.path.join(m.guard_dir(), "settings-%s.json" % w.lane)  # ps joins the argv with spaces: look for the whole path
+    hooked = False
+    if "--settings %s" % path in cmdline:
+        try:
+            with open(path, encoding="utf-8") as f:
+                hooked = "guard.py" in f.read()
+        except OSError:
+            pass
+    if hooked:
+        return {"state": "on", "evidence": "the process runs with --settings %s, whose hooks call swarm/guard.py" % path}
+    why = ("this lane is not in Remote Control mode" if w.mode != "rc" else "this run's manifest does not ask for it (pai run --no-guard, or a run made before the guard)"
+           if not m.guard else "the process was started without it: `pai resume` after closing its window starts it with it")
+    return {"state": "off", "evidence": "no guard settings on the process command line; %s" % why}
+
+
 def lane_status(m, tmux, w, rec, rl, wins, table, own=None, disp=None):
     st = {"lane": w.lane, "task_id": rec["task_id"], "generation": (rec.get("meta") or {}).get("gen", 1),
           "note": rl.get("note"), "remote": rec["repo"]["remote"], "remote_url": rec["repo"]["remote_url"],
@@ -1148,6 +1222,7 @@ def lane_status(m, tmux, w, rec, rl, wins, table, own=None, disp=None):
     else:
         state, evidence = "not-running", "no agent process to be connected"
     st["rc"] = {"state": state, "evidence": evidence}
+    st["guard"] = guard_state(m, w, proc, table)
     st["dispatch"] = dispatch.state(m, w, rl, proc, evidence_fn(m, w, rl, pr), disp)
     return st
 
@@ -1219,9 +1294,21 @@ def cmd_status(m, a, quiet_exit=False, pai=False):
             "no-window": "no window", "no-claude": "window without the agent process (%s)" % p.get("detail"),
             "ambiguous": "ambiguous: %s" % p.get("detail"), "mismatched": "mismatched: %s" % p.get("detail")}[p["state"]]))
         log("  rc        %s: %s" % (r["rc"]["state"], r["rc"]["evidence"]))
+        log("  guard     %s: %s" % (r["guard"]["state"], r["guard"]["evidence"]))
     missing = [w.lane for w in m.workers if w.lane not in cur]
     if missing:
         log("not started: %s" % ", ".join(missing))
+    owner = [r for r in rows if r["phase"] in ("waiting-for-trust", "blocked-on-dialog")]
+    if owner and pai:  # R7-FIX-012 (A5): what only a person can do, with the exact commands
+        log("")
+        for r in owner:
+            tr = r["phase"] == "waiting-for-trust"
+            log("NEEDS YOU  lane %s: %s. Nothing else moves it, and pai never answers it for you." % (
+                r["lane"], "the folder-trust box is open" if tr else "a dialog (%s) is waiting" % r.get("dialog")))
+            log("           pai attach %s --run %s    (answer it in the window, then detach: Ctrl-b d)" % (r["lane"], m.run_id))
+        if any(r["phase"] == "waiting-for-trust" for r in owner):
+            log("           pai trust --run %s    (in a terminal: opens each trust box in turn and comes back)" % m.run_id)
+            log("           Remote Control cannot answer it: the session connects only after the box is answered.")
     if not ok and not quiet_exit:
         log("\nNot every worker is running and ready (Remote Control verified where it was requested%s). "
             "`%s` restarts only missing workers." % (", task delivered" if m.dispatch else "",

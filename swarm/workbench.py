@@ -818,6 +818,13 @@ def cmd_run(a):
                           **({"branch": branches[l]} if l in branches else {})) for l in lanes]}
     if cfg.get("tasks"):
         d["tasks"] = cfg["tasks"]
+    # R7-FIX-010: more folders every Claude lane may use (beside the task notes folder, always added): the project
+    # setting run.add_dirs (when wbconfig has it), PAI_RUN_ADD_DIRS (os.pathsep list), and --add-dir for this run
+    extra = list(cfg.get("add_dirs") or []) + [x for x in os.environ.get("PAI_RUN_ADD_DIRS", "").split(os.pathsep) if x] + \
+        list(getattr(a, "add_dir", None) or [])
+    if extra:
+        d["add_dirs"] = [os.path.abspath(os.path.expanduser(x)) for x in extra]
+    d["guard"] = not getattr(a, "no_guard", False) and cfg.get("guard") is not False  # R7-FIX-011 (F5)
     if cfg.get("review"):
         d["review"] = cfg["review"]
     if cont:
@@ -1001,6 +1008,29 @@ def card(title, body, priority, paths, source=None, source_name=None):
     return slug(title), notes.set_meta(text, updates)
 
 
+def task_done(folder, name):
+    """pai task done NOTE: the owner says this task is finished (merged, or accepted, without a
+    GitHub pull request). A person confirms; pai records who and when (F8)."""
+    name = name[:-3] if name.endswith(".md") else name
+    path = os.path.join(folder, name + ".md")
+    if not name or os.sep in name or name.startswith(".") or not os.path.isfile(path):  # imported notes need not be lower-case
+        raise Stop("pai task done: no note %s in %s. `pai task list` shows the notes." % (name, folder), 2)
+    t = notes.Task(path)
+    if t.status == "done":
+        log("%s is already done; nothing changed." % name)
+        return 0
+    if t.status == "todo":
+        raise Stop("pai task done: %s is still todo (no worker has taken it). Nothing to confirm; edit its status "
+                   "yourself if you really mean it." % name, 1)
+    was = t.status
+    t.update(meta={"status": "done", "done_by": "owner", "done_at": gitprep.now(), "done_from": was})
+    log("%s: %s -> done (confirmed by you, %s)." % (name, was, gitprep.now()))
+    if was == "running":
+        log("It was still marked running: if its worker is still alive, stop it: pai cleanup --apply --stop-running")
+    log("A lane that worked on it can now take the next task after you confirm the merge: pai next LANE --confirm-merged")
+    return 0
+
+
 def cmd_task(a):
     proj = current_project(a)
     folder = task_folder(proj)
@@ -1023,6 +1053,8 @@ def cmd_task(a):
         else:
             log("\n`pai run` gives lanes the todo notes in this order. Next: pai run --dry-run")
         return 0
+    if a.task_cmd == "done":
+        return task_done(folder, a.name)
     source = None
     if a.source:
         try:
@@ -1057,9 +1089,69 @@ def cmd_task(a):
 
 # ---------------------------------------------------------------- lane commands
 
+def dialog_kind(w, row, tmux):
+    """The kind of Claude Code dialog (permission, teach-auto-mode, trust, other) that holds this
+    lane's screen, or None. Two signals, as `pai round status` uses them: the coloured visible
+    screen (round_status.dialog: a dialog replaces the input box, so quoted text above a box is
+    never one) and Claude's own session record saying it waits for something."""
+    import round_status
+    if w.agent != "claude" or (row.get("process") or {}).get("state") != "running":
+        return None
+    pane = (row.get("tmux") or {}).get("pane_id")
+    kind = round_status.dialog(round_status.capture(tmux, pane)) if pane else None
+    if kind:
+        return kind
+    m = re.search(r"\(waiting for (.+)\)\s*$", (row.get("input") or {}).get("evidence") or "")
+    return m.group(1).strip() if m else None
+
+
+def flag_dialogs(m, rows, tmux):
+    """A lane stuck in a dialog is not running, whatever its process says (F2): mark its row, so
+    the status text, the exit code and --json agree with `pai round status` (blocked-on-dialog)."""
+    for r in rows:
+        if r.get("phase") != "running":
+            continue
+        kind = dialog_kind(m.worker(r["lane"]), r, tmux)
+        if kind:
+            r["dialog"] = kind
+            r["phase"] = "blocked-on-dialog"
+            r["input"] = {"ready": False, "evidence": "a Claude Code dialog (%s) is waiting for an answer; "
+                                                       "pai never answers it" % kind}
+    return rows
+
+
+def _dialog_lifecycle(orig):
+    def lifecycle(row, m=None):
+        if not row.get("dialog"):
+            return orig(row, m)
+        r = " --run %s" % m.run_id if m is not None else ""
+        return {"state": "not-accepting-input", "terminal": True, "attention": True,
+                "delivered": (row.get("dispatch") or {}).get("state") == "delivered",
+                "why": "the agent process (pid %s) is alive but waiting for %s: a Claude Code dialog holds its screen; "
+                       "a person answers it (pai never does)" % ((row.get("process") or {}).get("pid"), row["dialog"]),
+                "next": ["pai attach %s%s   # see the dialog and answer it yourself" % (row["lane"], r)]}
+    return lifecycle
+
+
 def cmd_status(a):
+    """rc's status, with one addition (F2): a lane waiting in a permission or other dialog needs a
+    person, so it is reported as blocked-on-dialog and the exit code is 1."""
+    import runstate
     m = select_run(a, current_project(a))
-    return rc.cmd_status(m, ns(json=a.json, brief=a.brief), pai=True)
+    saved = (rc.collect_status, runstate.lifecycle, dict(rc.PHASES))
+
+    def collect(m_, tmux):
+        rows, cur = saved[0](m_, tmux)
+        return flag_dialogs(m_, rows, tmux), cur
+
+    rc.collect_status, runstate.lifecycle = collect, _dialog_lifecycle(saved[1])
+    rc.PHASES["blocked-on-dialog"] = "blocked on a dialog (a person must answer it)"
+    try:
+        return rc.cmd_status(m, ns(json=a.json, brief=a.brief), pai=True)
+    finally:
+        rc.collect_status, runstate.lifecycle = saved[0], saved[1]
+        rc.PHASES.clear()
+        rc.PHASES.update(saved[2])
 
 
 def cmd_inspect(a):
@@ -1112,11 +1204,36 @@ def cmd_attach(a):
     os.execvpe(argv[0], argv, env)
 
 
+def logs_screen(tmux, pane):
+    """The pane's scrollback as plain lines: grey (dim) text, which is Claude's own input
+    suggestion and not something typed (F7), removed; blank lines squeezed out, because a
+    full-screen UI pads the bottom of the screen with them (F6)."""
+    import panes
+    p = tmux.run("capture-pane", "-p", "-J", "-e", "-S", "-", "-t", pane)
+    return panes.squeeze(panes.strip_dim(p.stdout if p.returncode == 0 else ""), 0)
+
+
 def cmd_logs(a):
+    """What a lane said. Claude: the last assistant message from its own transcript (the screen
+    is a full-screen UI whose last lines are the input box, F6); no transcript, or --screen, or
+    --follow: the scrollback, without grey suggestion text and blank lines."""
+    import panes
     m = select_run(a, current_project(a))
     tmux, win, _ = lane_window(m, a.lane)
-    lines = tmux.capture(win["pane_id"], history=True).rstrip("\n").split("\n")
     tail = a.tail or settings(current_project(a)).get("logs_tail") or 60
+    w = m.worker(a.lane)
+    if w.agent == "claude" and not a.screen and not a.follow:
+        pr = rc.probe(m, w, rc.lane_process(m, tmux, w))
+        reply = panes.last_reply(pr.claude_dir, w.worktree, (pr.record or {}).get("sessionId"))
+        if reply:
+            lines = reply["text"].split("\n")
+            print("[lane %s: the last reply in Claude's own transcript%s%s; `pai logs %s --screen` shows the "
+                  "screen instead]" % (a.lane, ", %s" % reply["at"] if reply["at"] else "",
+                                       ", last %d of %d lines" % (tail, len(lines)) if len(lines) > tail else "", a.lane))
+            for line in lines[-tail:]:
+                print(line)
+            return 0
+    lines = logs_screen(tmux, win["pane_id"])
     for line in lines[-tail:]:
         print(line)
     if not a.follow:
@@ -1125,7 +1242,7 @@ def cmd_logs(a):
     try:
         while True:
             time.sleep(1)
-            cur = tmux.capture(win["pane_id"], history=True).rstrip("\n").split("\n")
+            cur = logs_screen(tmux, win["pane_id"])
             if cur != prev:
                 k = min(len(prev), len(cur))  # the longest end of what was shown that starts the new capture
                 while k and cur[:k] != prev[-k:]:
@@ -1261,7 +1378,11 @@ def cmd_trust(a):
     for r in waiting:
         log("  %-4s %-8s repository %s\n       %-8s worktree   %s" % (r["lane"], r["agent"]["name"], m.repo, "", r["worktree"]))
     if not sys.stdin.isatty():
-        log("\nNot a terminal: answer each prompt with `pai attach LANE` (one window at a time), then `pai resume`.")
+        log("\nNot a terminal, so pai opens no window. Answer each prompt yourself, in a terminal:")
+        for r in waiting:
+            log("  pai attach %s --run %s    (answer the box, then detach: Ctrl-b d)" % (r["lane"], m.run_id))
+        log("or run `pai trust --run %s` there to walk them all. Then `pai resume --run %s` delivers the tasks. "
+            "Remote Control cannot answer the box: it connects only after it is answered." % (m.run_id, m.run_id))
         return 1
     for r in waiting:
         ad = agents.get(r["agent"]["name"])
@@ -1311,11 +1432,77 @@ def cmd_pr(a):
     return review.main(argv)
 
 
+def local_merge_check(m):
+    """(prs_for, merged_pr) stand-ins for `pai next --confirm-merged` (F3): the owner states the
+    lane's work is merged into the base branch without a GitHub PR (a local remote, or a merge
+    done by hand). pai asks no one but git: the lane branch's tip must be reachable from the base
+    branch (local or on the remote), or the lane's task note must be one the owner closed with
+    `pai task done` (a squash or rebase merge leaves a different tip)."""
+    cdir = gitprep.common_dir(m.repo)
+    notes_of = {}
+    for w_lane, (rec, rl) in (rc.current_lanes(cdir, m.run_id) if cdir else {}).items():
+        tip = gitprep.branch_sha(m.repo, rl["branch"])
+        if tip:
+            notes_of[tip] = rl.get("note")
+
+    def prs_for(slug, branch):
+        return []
+
+    def merged_pr(prs, tip, base_branch):
+        for ref in ("refs/heads/" + base_branch, "refs/remotes/%s/%s" % (m.remote, base_branch)):
+            if gitprep.rev(m.repo, ref) and gitprep.is_ancestor(m.repo, tip, ref):
+                return {"url": "local merge into %s (confirmed by you)" % base_branch}, None
+        note = notes_of.get(tip)
+        path = os.path.join(m.tasks_dir, note + ".md") if note and m.tasks_dir else None
+        if path and os.path.isfile(path) and notes.Task(path).status == "done":
+            return {"url": "local merge into %s (confirmed by you: `pai task done %s`)" % (base_branch, note)}, None
+        return None, ("its tip %s is not in %s, and its note %s is not closed with `pai task done`. Merge it into %s "
+                      "first; after a squash or rebase merge run `pai task done NOTE` and ask again"
+                      % (tip[:12], base_branch, note or "-", base_branch))
+
+    return prs_for, merged_pr
+
+
 def cmd_next(a):
+    """Roll a lane over to its next task once its work is merged. GitHub says so (a merged PR); or,
+    with --confirm-merged, you do, for a local remote or a merge done by hand (see local_merge_check)."""
     m = select_run(a, current_project(a))
     m.worker(a.lane)
-    return rc.exclusive(m, rc.cmd_next, ns(lane=[a.lane], task=a.task, plan=a.dry_run, no_input=not interactive(a),
-                                           branch=["%s=%s" % (a.lane, a.branch)] if a.branch else None, settle=a.wait))
+    saved = (rc.prs_for, rc.merged_pr, rc.slug_of)
+    if a.confirm_merged:
+        rc.prs_for, rc.merged_pr = local_merge_check(m)
+        rc.slug_of = lambda m_, rec: ""  # no GitHub slug is needed, and none is asked for
+    try:
+        return rc.exclusive(m, rc.cmd_next, ns(lane=[a.lane], task=a.task, plan=a.dry_run, no_input=not interactive(a),
+                                               branch=["%s=%s" % (a.lane, a.branch)] if a.branch else None,
+                                               settle=a.wait))
+    finally:
+        rc.prs_for, rc.merged_pr, rc.slug_of = saved
+
+
+def mark_stopped_notes(m, lanes=None):
+    """After `pai cleanup --apply`: a lane whose window cleanup closed has no worker any more, so
+    its task note must not stay `running` (F8). It becomes `stopped` (todo it is not: `pai run`
+    does not retake it; done it is not either: only you say that, `pai task done`). Returns
+    [(lane, note)]."""
+    if not m.tasks_dir or not os.path.isdir(m.tasks_dir):
+        return []
+    cdir = gitprep.common_dir(m.repo)
+    cur = rc.current_lanes(cdir, m.run_id) if cdir else {}
+    own = (rc.load_own(m, cdir) or {}).get("lanes") or {}
+    marked = []
+    for w in m.workers:
+        lr, cr = own.get(w.lane) or {}, cur.get(w.lane)
+        if (lanes and w.lane not in lanes) or not cr or not lr.get("closed_at") or lr.get("window_id"):
+            continue
+        note = cr[1].get("note")
+        path = os.path.join(m.tasks_dir, note + ".md") if note else None
+        if path and os.path.isfile(path):
+            t = notes.Task(path)
+            if t.status == "running" and t.meta.get("rc_run") == m.run_id and t.meta.get("worker") == w.lane:
+                t.update(meta={"status": "stopped", "stopped_at": lr["closed_at"], "stopped_by": "pai cleanup"})
+                marked.append((w.lane, note))
+    return marked
 
 
 def cmd_cleanup(a):
@@ -1326,9 +1513,14 @@ def cmd_cleanup(a):
     rc_stop = rc.stop_command
     rc.stop_command = lambda m_, a_, w: hint.format(lane=w.lane)
     try:
-        return rc.exclusive(m, rc.cmd_cleanup, args) if a.apply else rc.cmd_cleanup(m, args)
+        code = rc.exclusive(m, rc.cmd_cleanup, args) if a.apply else rc.cmd_cleanup(m, args)
     finally:
         rc.stop_command = rc_stop
+    if a.apply:
+        for lane, note in mark_stopped_notes(m, a.lane):
+            log("  %-10s task note %s: running -> stopped (no worker is on it now). When it is finished and merged: "
+                "pai task done %s" % (lane, note, note))
+    return code
 
 
 # ---------------------------------------------------------------- doctor and setup
@@ -1839,6 +2031,10 @@ def parser():
     r.add_argument("--yes", action="store_true", help="accept pai's plan (never an agent's folder-trust prompt)")
     r.add_argument("--no-input", action="store_true")
     r.add_argument("--no-dispatch", action="store_true", help="start the agents but do not send their tasks")
+    r.add_argument("--add-dir", action="append", metavar="DIR", help="a folder every Claude lane may read and write "
+                   "besides its worktree and the task notes folder (repeatable; also PAI_RUN_ADD_DIRS)")
+    r.add_argument("--no-guard", action="store_true", help="do not run Remote Control Claude lanes under the guard "
+                   "(swarm/guard.py: no git writes, no writes outside the worktree and the note's paths)")
     r.add_argument("--jev-triage", action="store_true", help="optional: ask JEV whether each assigned note is ready "
                    "(one request per note; advisory, never blocks)")
     r.add_argument("--wait", type=float, help="seconds to wait for lanes to start and take their task (config run.wait)")
@@ -1857,6 +2053,8 @@ def parser():
     tn.add_argument("--name", help="file name without .md (default: from the title)")
     tn.add_argument("--write", action="store_true", help="save it (refuses an existing note)")
     tks.add_parser("list", help="the notes in the task folder, in the order `pai run` takes them")
+    td = tks.add_parser("done", help="you confirm a note's task is finished (no GitHub PR needed); records who and when")
+    td.add_argument("name", metavar="NOTE", help="the note's name (see `pai task list`)")
     te = tks.add_parser("export", help="the notes as portable task cards: preview, or --out FILE (never overwrites)")
     te.add_argument("names", nargs="*", metavar="NAME", help="only these notes (default: every note)")
     te.add_argument("--status", help="only notes with this status (for example todo)")
@@ -1902,9 +2100,10 @@ def parser():
     ins.add_argument("--json", action="store_true")
     at = p("attach", "open a lane's tmux window", lane=True)
     at.add_argument("--print", action="store_true", help="only print the tmux command")
-    lg = p("logs", "a lane's screen and scrollback", lane=True)
+    lg = p("logs", "a lane's last reply (Claude: from its own transcript), else its screen and scrollback", lane=True)
     lg.add_argument("--tail", type=int, help="lines (default: config logs.tail, 60)")
-    lg.add_argument("--follow", action="store_true")
+    lg.add_argument("--follow", action="store_true", help="stream the screen (not the transcript)")
+    lg.add_argument("--screen", action="store_true", help="show the screen, not the last reply from the transcript")
     tr = p("trust", "answer folder-trust prompts lane by lane from this terminal")
     tr.add_argument("--wait", type=float, default=10.0)
     rs = p("resume", "restart missing workers, deliver undelivered tasks (no fetch)")
@@ -1938,6 +2137,9 @@ def parser():
     nx.add_argument("--task")
     nx.add_argument("--branch")
     nx.add_argument("--dry-run", action="store_true")
+    nx.add_argument("--confirm-merged", action="store_true", help="you say the lane's work is merged into the base "
+                    "branch with no GitHub PR (a local remote, or a merge by hand); git must agree (the tip is in the "
+                    "base branch, or the note was closed with `pai task done`)")
     nx.add_argument("--wait", type=float, default=10.0)
     jv = p("jev", "optional JEV: status, or check (one real, possibly billed request)", run=False)
     jv.add_argument("jev_cmd", choices=("status", "check"))
