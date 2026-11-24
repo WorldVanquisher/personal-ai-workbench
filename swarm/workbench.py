@@ -2089,6 +2089,8 @@ def parser():
     gd.add_argument("--cleanup", metavar="DIR", help="remove a folder that `pai guide` made (and nothing else)")
     gd.add_argument("--recovery", action="store_true", help="the fake worker crashes on its first start; then "
                     "`pai recover` previews and applies the recovery")
+    gd.add_argument("--round", action="store_true", help="a two-lane round with no agent: `pai round new`, a sealed AGENTS "
+                    "proposal, and the one page where you approve it")
     gd.add_argument("--handoff", nargs="?", const="clean", choices=("clean", "reverse", "interrupted"),
                     help="stop a session and continue its task in a fresh one: clean (Claude to Codex, fresh HOME, via "
                          "a transfer packet), reverse (Codex to Claude, the same way) or interrupted (uncertain "
