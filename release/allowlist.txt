@@ -173,3 +173,13 @@ docs/ROUND.md
 docs/HANDOFF-V2.md
 # docs/ROUND.md links it, and a bundled manual may link only what is bundled (tools/doc_check.py, R7-FIX-008).
 docs/LANES.md
+# R7 init lane (INIT): the one-step `pai init` templates (docs/INIT.md).
+pai/templates/init/example.config
+pai/templates/init/round.example.config
+pai/templates/init/AGENTS.md.template
+pai/templates/init/CLAUDE.md.template
+pai/templates/init/env.example
+pai/templates/init/gitignore.template
+# R7 init lane (INIT): the configuration reference that pai doctor's messages point to.
+docs/CONFIG.md
+docs/CONFIG.zh-CN.md

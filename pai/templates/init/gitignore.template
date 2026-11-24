@@ -1,0 +1,4 @@
+# pai init: secrets stay out of Git (.env.example holds the variable names only)
+.env
+.env.*
+!.env.example

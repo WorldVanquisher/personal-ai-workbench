@@ -13,16 +13,19 @@ commands.use(commands.CONTEXT_WORKTREE)  # pai context --worktree PATH (R6-COR-0
 commands.use(commands.SECRETS_WHERE)  # pai secrets where (R6-COR-069)
 commands.use(promptlib.CLI)  # pai prompt ...; pai init installs the library (R6-PRM-011, R6-PRM-082)
 
-INIT_EPILOG = """examples:
-  preview (writes nothing):
-    pai init flh --repo /abs/path/repo --vault /abs/path/vault \\
-      --memory "Memory/PAI-001-X" --inbox "Agent Inbox" \\
-      --markdown-root "30 Projects" --project-note "30 Projects/Project.md"
+INIT_EPILOG = """one step, in any folder (docs/INIT.md; every field: docs/CONFIG.md): pai init asks a few
+questions (Enter keeps each default), shows every file it would write, then writes them. Options:
+  --yes        every default, no question (scripts, CI)
+  --where      the three configuration files and what chose each
+  --api        where the JEV key is kept, and the key (hidden prompt; never printed)
+  --edit       the core configuration's path and the line that opens it in an editor
+  --update     change single workbench defaults (agent, checks, remote, ...)
+
+only the core configuration, from explicit paths (the older form; preview unless --write):
+  pai init flh --repo /abs/path/repo --vault /abs/path/vault \\
+    --memory "Memory/PAI-001-X" --inbox "Agent Inbox" --write
   (Windows: --repo "C:\\path\\to\\repo" --vault "D:\\path\\to\\vault"; on PowerShell continue lines with `)
-  then write it, exactly as previewed:
-    pai init flh … --write
-paths after --vault are relative to the vault; --instructions/--repo-doc are relative to the repo.
-pai init only looks at the paths you give it; it never overwrites an existing configuration."""
+paths after --vault are relative to the vault; --instructions/--repo-doc are relative to the repo."""
 
 
 def _parser():
@@ -33,22 +36,45 @@ def _parser():
     p.add_argument("--version", action="version", version=f"pai {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)  # the usage line lists every command (R6-COR-080)
 
-    i = sub.add_parser("init", help="create a local configuration from explicit paths (preview unless --write)",
+    i = sub.add_parser("init", help="set up this repository for pai in one step (asks; --yes takes every default)",
                        epilog=INIT_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    i.add_argument("project", help="short project key, e.g. flh")
-    i.add_argument("--repo", required=True, help="absolute path of the project repository")
-    i.add_argument("--vault", required=True, help="absolute path of the Markdown vault")
-    i.add_argument("--memory", required=True, help="memory-package directory, relative to the vault")
-    i.add_argument("--inbox", required=True, help="existing inbox folder for draft handoffs, relative to the vault")
-    i.add_argument("--name", default="", help="display name (default: the key)")
-    i.add_argument("--markdown-root", action="append", default=[], help="permitted vault folder for project notes (repeatable)")
-    i.add_argument("--project-note", action="append", default=[], help="project note, relative to the vault (repeatable)")
-    i.add_argument("--instructions", action="append", default=None, help="instruction file in the repo (repeatable; default AGENTS.md)")
-    i.add_argument("--repo-doc", action="append", default=[], help="repository document to consider (repeatable)")
-    i.add_argument("--instruction-always", action="append", default=[], help="instruction heading always included (repeatable)")
-    i.add_argument("--proposal-file", action="append", default=None, help="memory file holding proposals (default knowledge-proposals.md)")
-    i.add_argument("--budget", type=int, default=24000, help="default context budget in characters (default 24000)")
-    i.add_argument("--write", action="store_true", help="write the previewed configuration (refuses to overwrite)")
+    i.add_argument("project", nargs="?", help="older form only: short project key for the core configuration, e.g. flh")
+    g = i.add_argument_group("one step (no project argument)")
+    g.add_argument("--yes", action="store_true", help="take every default; ask nothing")
+    g.add_argument("--new", action="store_true", help="outside a repository: create one here without asking")
+    g.add_argument("--clone", metavar="URL", help="outside a repository: clone URL here (or into ./NAME)")
+    g.add_argument("--remote-url", metavar="URL", help="no origin yet: add this one (never pushed by pai)")
+    g.add_argument("--base", help="base branch (default: the remote's default, else main)")
+    g.add_argument("--default-agent", choices=("claude", "codex", "none"), help="agent for every lane")
+    g.add_argument("--model", help="default model for that agent")
+    g.add_argument("--effort", help="default reasoning effort for that agent")
+    g.add_argument("--check", action="append", metavar="NAME=COMMAND", help="approved review check (repeatable)")
+    g.add_argument("--jev", choices=("none", "store", "file", "env"), help="where the JEV key is kept (default none)")
+    g.add_argument("--no-manual", action="store_true", help="do not write the mastermind manual into CLAUDE.local.md")
+    g.add_argument("--where", action="store_true", help="show the three configuration files and what chose each")
+    g.add_argument("--api", action="store_true", help="change where the JEV key is kept, and the key (hidden prompt)")
+    g.add_argument("--edit", action="store_true", help="open the core configuration in $EDITOR")
+    w = i.add_argument_group("workbench defaults (with --update, as the workbench's own init)")
+    w.add_argument("--update", action="store_true", help="change an existing workbench configuration (only what you pass)")
+    w.add_argument("--remote")
+    w.add_argument("--tasks", help="task notes folder")
+    w.add_argument("--worktree-root")
+    w.add_argument("--workers", type=int)
+    w.add_argument("--no-input", action="store_true", help="never ask (as --yes)")
+    i.add_argument("--repo", help="the repository (default: the one around this folder); older form: required")
+    i.add_argument("--vault", help="your Obsidian vault (default: pai's own folder); older form: required")
+    i.add_argument("--name", default="", help="project name (default: the folder name); older form: display name")
+    o = i.add_argument_group("older form: core configuration only (pai init PROJECT ...)")
+    o.add_argument("--memory", help="memory-package directory, relative to the vault")
+    o.add_argument("--inbox", help="existing inbox folder for draft handoffs, relative to the vault")
+    o.add_argument("--markdown-root", action="append", default=[], help="permitted vault folder for project notes (repeatable)")
+    o.add_argument("--project-note", action="append", default=[], help="project note, relative to the vault (repeatable)")
+    o.add_argument("--instructions", action="append", default=None, help="instruction file in the repo (repeatable; default AGENTS.md)")
+    o.add_argument("--repo-doc", action="append", default=[], help="repository document to consider (repeatable)")
+    o.add_argument("--instruction-always", action="append", default=[], help="instruction heading always included (repeatable)")
+    o.add_argument("--proposal-file", action="append", default=None, help="memory file holding proposals (default knowledge-proposals.md)")
+    o.add_argument("--budget", type=int, default=24000, help="default context budget in characters (default 24000)")
+    o.add_argument("--write", action="store_true", help="write the previewed configuration (refuses to overwrite)")
 
     d = sub.add_parser("doctor", help="check Python, bundle integrity, configuration and roots (read-only)")
     d.add_argument("project", nargs="?", help="check only this project")
@@ -100,6 +126,37 @@ def _parser():
 
 
 def _init(a):
+    """Which init: the one-step flow (no project argument), its helpers, the workbench's --update, or the older
+    core-only form (a project argument, or --memory/--inbox)."""
+    if a.where:
+        return initcfg.where()
+    if a.api:
+        return initcfg.api(a)
+    if a.edit:
+        return initcfg.edit(a)
+    if a.update:
+        argv = initcfg.workbench_argv(a.name or None, os.path.abspath(a.repo or os.getcwd()), a.base,
+                                      a.default_agent, a.model, a.effort, a.check, update=True)
+        for flag, value in (("--remote", a.remote), ("--tasks", a.tasks), ("--worktree-root", a.worktree_root),
+                            ("--workers", a.workers)):
+            if value is not None:
+                argv += [flag, str(value)]
+        wb_home = config.discover_env().get("PAI_WORKBENCH_HOME", (os.environ.get("PAI_WORKBENCH_HOME"),))[0]
+        code, text = initcfg.run_workbench_init(argv, wb_home or initcfg.paths("x", os.getcwd())["workbench_home"])
+        print(text, end="")
+        return code
+    if a.project or a.memory or a.inbox:
+        missing = [f for f in ("repo", "vault", "memory", "inbox") if not getattr(a, f)]
+        if not a.project or missing:
+            raise config.ConfigError("the older form needs a project key and --%s (or leave them all out for the "
+                                     "one-step init)" % ", --".join(missing or ["project"]))
+        return _init_core(a)
+    a.yes = a.yes or a.no_input
+    env = dict(os.environ, PAI_CONFIG=os.path.abspath(a.config)) if a.config else None  # `pai --config FILE init`
+    return initcfg.run(a, env=env)
+
+
+def _init_core(a):
     values = {
         "name": a.name, "repo": a.repo, "vault": a.vault, "memory": a.memory, "inbox": a.inbox,
         "markdown_roots": a.markdown_root, "project_notes": a.project_note,
@@ -187,6 +244,9 @@ def main(argv=None):
                                   needs_owner=lists[5], **handoff.v2_args(a))
             print(path)
             return 0
+    except initcfg.InitStop as e:
+        print(f"pai init: {e}", file=sys.stderr)
+        return e.code
     except (config.ConfigError, handoff.HandoffError) as e:
         print(f"pai: {e}", file=sys.stderr)
         return 2

@@ -149,9 +149,24 @@ def check_bundle(r, root=config.WORKBENCH):
         r.ok(f"bundle pai {__version__} intact: {len(listed)} files match SHA256SUMS ({root})")
 
 
+def report_problems(r, problems):
+    """Strict-check results (A3) as doctor lines: an error is a PROBLEM with its fix, a warning a WARNING."""
+    errors = 0
+    for p in problems:
+        first, _, fix = str(p).partition("\n  fix: ")
+        if p.level == "error":
+            r.problem(first, fix)
+            errors += 1
+        else:
+            r.warn(first + (" (" + fix + ")" if fix else ""))
+    return errors
+
+
 def check_config(r, path, only=None):
     path = config.config_path(path)
     inside_bundle = os.path.normcase(os.path.dirname(os.path.abspath(path))) == os.path.normcase(config.WORKBENCH)
+    if os.path.isfile(path) and report_problems(r, config.check_file("core", path)):
+        return  # A3: a configuration with a wrong field stops here; each line above names it
     try:
         path, data = config.read(path)
     except config.ConfigError as e:
@@ -201,6 +216,106 @@ def check_config(r, path, only=None):
         r.ok(f"{key}: roots valid; sources " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
 
 
+def _read_toml(path):
+    import tomllib
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _same(a, b):
+    return bool(a and b) and os.path.normcase(os.path.realpath(os.path.expanduser(a))) == \
+        os.path.normcase(os.path.realpath(os.path.expanduser(b)))
+
+
+def check_others(r, core_path=None, only=None):
+    """A3 for the other two files (round.toml, the workbench project files), and F21: the three agree."""
+    rpath, rsrc = config.round_config_path()
+    round_data = None
+    if os.path.isfile(rpath):
+        if not report_problems(r, config.check_file("round", rpath)):
+            r.ok(f"round configuration {rpath} ({rsrc})")
+            round_data = _read_toml(rpath)
+    else:
+        r.info(f"no round configuration at {rpath} ({rsrc}): only `pai round` needs one; `pai init` writes it")
+    wb_home, wsrc = config.workbench_home()
+    wb = {}
+    pdir = os.path.join(wb_home, "projects")
+    for fn in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else ():
+        name = fn[:-5]
+        if not fn.endswith(".toml") or (only and name != only):
+            continue
+        fp = os.path.join(pdir, fn)
+        if not report_problems(r, config.check_file("workbench", fp)):
+            wb[name] = _read_toml(fp) or {}
+    if wb:
+        r.ok(f"workbench project file(s) {', '.join(sorted(wb))} in {pdir} ({wsrc})")
+    core_data = _read_toml(config.config_path(core_path)) or {}
+    for key, p in sorted((core_data.get("projects") or {}).items()):
+        if only and key != only or not isinstance(p, dict):
+            continue
+        rp = ((round_data or {}).get("project") or {}).get(key)
+        if isinstance(rp, dict) and round_data.get("vault") and not _same(round_data.get("vault"), p.get("vault")):
+            r.problem(f"{key}: round.toml vault {round_data.get('vault')} is not the core configuration's vault "
+                      f"{p.get('vault')}", f"make them the same folder ({rpath})")
+        w = (wb.get(key) or {}).get("project") or {}
+        if w.get("repo") and not _same(w.get("repo"), p.get("repo")):
+            r.problem(f"{key}: the workbench project's repo {w.get('repo')} is not the core configuration's repo "
+                      f"{p.get('repo')}", f"`pai init --update --repo {p.get('repo')}`, or correct the core file")
+        check_manual(r, key, p.get("repo"), p.get("vault"))
+
+
+def check_manual(r, key, repo, vault=None):
+    """The mastermind manual in the main clone's CLAUDE.local.md (A10, A11), when this pai has the installer."""
+    try:
+        from pai import mastermind_local
+    except ImportError:
+        return
+    if not repo or not os.path.isdir(repo) or not os.path.exists(os.path.join(repo, "CLAUDE.local.md")):
+        r.info(f"{key}: no mastermind manual in {repo} (`pai init` writes it)")
+        return
+    try:
+        from pai import initcfg
+        st = mastermind_local.status(repo, initcfg.coordinator_text(key, vault))
+    except Exception as e:  # a damaged block, a non-repository: reported, never fatal
+        r.warn(f"{key}: mastermind manual: {e}")
+        return
+    if st.get("damaged"):
+        r.problem(f"{key}: the mastermind manual block in CLAUDE.local.md is damaged", "run `pai init` in the clone")
+        return
+    if not st.get("installed"):
+        r.info(f"{key}: no mastermind manual in {repo} (`pai init` writes it)")
+        return
+    why = [w for w, bad in (("older than this pai's (run `pai init` to update it)", st.get("stale")),
+                            ("tracked by git (untrack it: git rm --cached CLAUDE.local.md)", st.get("tracked")),
+                            ("also in lane worktrees: %s" % ", ".join(map(str, st.get("leaked") or [])), st.get("leaked")))
+           if bad]
+    for w in why:
+        r.warn(f"{key}: the mastermind manual in CLAUDE.local.md is {w}")
+    if not why:
+        r.ok(f"{key}: mastermind manual installed in CLAUDE.local.md")
+
+
+def config_rows(cwd=None):
+    """The strict configuration check as rows of the workbench's `pai doctor` table ({tool, used_by, state, detail,
+    fix}); fix's workbench.cmd_doctor adds them with one line (init proposal). Reads only."""
+    rows = []
+    for kind, (path, src) in (("core", (config.config_path(), "")), ("round", config.round_config_path(cwd))):
+        if not os.path.isfile(path):
+            rows.append({"tool": "config " + kind, "used_by": "-", "state": "info", "need": "info",
+                         "detail": f"{path}: not there yet", "fix": "pai init"})
+            continue
+        probs = [p for p in config.check_file(kind, path) if p.level == "error"]
+        rows.append({"tool": "config " + kind, "used_by": "pai " + ("handoff seal" if kind == "core" else "round"),
+                     "state": "missing" if probs else "ok", "need": "essential" if probs else "info",
+                     "detail": (str(probs[0]).split("\n")[0] + (" (+%d more)" % (len(probs) - 1) if len(probs) > 1
+                                                                  else "")) if probs else path,
+                     "fix": "nano %s" % path if probs else None})
+    return rows
+
+
 def check_agents(r):
     for name in AGENTS:
         p = shutil.which(name)
@@ -215,6 +330,7 @@ def run(config_path=None, project=None, agents=False):
     check_python(r)
     check_bundle(r)
     check_config(r, config_path, project)
+    check_others(r, config_path, project)
     if agents:
         check_agents(r)
     r.lines.append(f"\n{'NO PROBLEMS FOUND' if not r.problems else str(r.problems) + ' PROBLEM(S) FOUND'}")
