@@ -158,3 +158,5 @@ docs/agents-split.schema.json
 # R7 rules lane (RUL) Block C: pai round stop.
 swarm/round_stop.py
 swarm/review_notes.py
+# R7 agents lane, Block B: the mastermind manual in the main clone CLAUDE.local.md (P-D4 = A; pai init calls it).
+pai/mastermind_local.py

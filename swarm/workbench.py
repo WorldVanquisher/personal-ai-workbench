@@ -388,6 +388,7 @@ def cmd_init(a):
     log("saved       %s" % path)
     jev_setup(a, tty)
     log("\n" + "\n".join(next_steps(name, data)))
+    log("A long AGENTS.md or CLAUDE.md? `pai agents plan` plans how to split it (this `pai init` only sets up the workbench).")
     return 0
 
 
