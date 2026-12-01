@@ -1643,9 +1643,9 @@ def cmd_next(m, a, input_fn=input):
         stem = rl.get("stem") or rl["branch"]
         branch = override.get(w.lane) or next_branch(m, stem, taken)
         if w.lane not in override and ask:
-            sys.stderr.write("Branch for worker %s, next task %s [%s]: " % (w.lane, note.name, branch))
-            sys.stderr.flush()
-            try:
+            try:  # the prompt too: a Ctrl-C can land while it is still being flushed
+                sys.stderr.write("Branch for worker %s, next task %s [%s]: " % (w.lane, note.name, branch))
+                sys.stderr.flush()
                 branch = input_fn().strip() or branch
             except (EOFError, KeyboardInterrupt) as e:
                 log("\nrc next: %s at the branch prompt; no worker was rolled over"

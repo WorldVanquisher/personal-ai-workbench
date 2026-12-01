@@ -37,6 +37,7 @@ class Terminal:
         pid, fd = pty.fork()
         if pid == 0:  # child: never return into the test runner
             try:
+                signal.signal(signal.SIGINT, signal.SIG_DFL)  # a terminal's child, even when the test runner is a `&` job
                 if cwd:
                     os.chdir(cwd)
                 os.execve(argv[0], argv, env)
@@ -179,6 +180,7 @@ class UpPrompt(helpers.Fixture):
         tip = self.advance_main()
         t = self.term("rc", "up", self.m, "--settle", "0.3")
         t.expect("Branch for worker one [night/run1/one]: ")
+        t.quiet()  # let it reach the read: a key sent in the same instant as the prompt can be noticed only at the next one
         t.send(CTRL_C)
         self.assertEqual(t.wait(), 130, t.text)
         self.assertIn("rc up: interrupted at the branch prompt; nothing was started", t.text)
@@ -248,6 +250,35 @@ class NextPrompt(helpers.Fixture):
         self.assertEqual((self.heads("one"), self.heads("two")), ("next/one", "night/run1/two-2"))
         self.assertNotIn("Traceback", t.text)
 
+    def test_ctrl_c_while_the_prompt_is_still_being_flushed(self):
+        """The prompt is on the screen before flush() returns, so Ctrl-C can arrive inside it (seen on a loaded machine)."""
+        cli = os.path.join(self.tmp, "interrupt-in-flush.py")
+        with open(cli, "w") as f:
+            f.write("""import runpy, sys
+class Err:
+    armed = False
+    def __init__(self, real): self.real = real
+    def __getattr__(self, name): return getattr(self.real, name)
+    def write(self, text):
+        self.armed = self.armed or text.startswith("Branch for worker two")
+        return self.real.write(text)
+    def flush(self):
+        self.real.flush()
+        if self.armed:
+            self.armed = False
+            raise KeyboardInterrupt
+sys.stderr = Err(sys.stderr)
+sys.path.insert(0, %r)
+sys.argv[0] = %r
+runpy.run_path(%r, run_name="__main__")
+""" % (os.path.dirname(CLI), CLI, CLI))
+        t = Terminal(self, ["rc", "next", self.m], self.env, cli=cli)
+        t.expect("Branch for worker one, next task queued-a [night/run1/one-2]: ")
+        t.send(ENTER)
+        self.assertEqual(t.wait(), 130, t.text)
+        self.assertIn("rc next: interrupted at the branch prompt; no worker was rolled over", t.text)
+        self.assertNotIn("Traceback", t.text)
+
     def test_ctrl_d_or_ctrl_c_at_a_later_prompt_rolls_over_no_worker(self):
         for key, code, why in ((CTRL_D, 1, "no answer"), (CTRL_C, 130, "interrupted")):
             with self.subTest(key=key):
@@ -255,6 +286,7 @@ class NextPrompt(helpers.Fixture):
                 t.expect("Branch for worker one, next task queued-a [night/run1/one-2]: ")
                 t.send(ENTER)
                 t.expect("Branch for worker two, next task queued-b [night/run1/two-2]: ")
+                t.quiet()  # as above: wait until it is reading
                 t.send(key)
                 self.assertEqual(t.wait(), code, t.text)
                 self.assertIn("rc next: %s at the branch prompt; no worker was rolled over" % why, t.text)

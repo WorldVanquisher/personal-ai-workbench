@@ -94,9 +94,13 @@ def demo_env(demo, pai_root, sock, n=""):
 
 
 def socket_path(demo, token, name="tmux.sock"):
-    """The demo's own tmux socket: inside the demo unless that path is too long for a socket."""
+    """The demo's own tmux socket: inside the demo unless that path is too long for a socket, then in the temporary
+    folder, and in /tmp when that one is too long as well (a long TMPDIR)."""
     inside = os.path.join(demo, name)
-    return inside if len(inside) < 100 else os.path.join(tempfile.gettempdir(), "pai-guided-%s.sock" % token)
+    if len(os.fsencode(inside)) < 100:
+        return inside
+    outside = os.path.join(tempfile.gettempdir(), "pai-guided-%s.sock" % token)
+    return outside if len(os.fsencode(outside)) < 100 else "/tmp/pai-guided-%s.sock" % token
 
 
 def process_args(pid):

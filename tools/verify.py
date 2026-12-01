@@ -32,7 +32,8 @@ failed; skipped steps are listed in the summary (with --require-all they also fa
 The summary also gives each step's wall time and every test the suites skipped, with its reason
 (platform-specific skips, such as Windows-only tests); WORK/verify-report.json holds all of it,
 with `"ci": "yes"|"no"` per step: whether a workflow in .github/workflows runs that step's command too.
-Nothing here pushes, publishes or touches your configuration: every step works in WORK.
+Nothing here pushes, publishes or touches your configuration: every step works in WORK. The caller's agent-session and
+pai configuration variables are dropped first, and Ctrl-C is restored if the run was started with it ignored.
 Not covered: native Windows and macOS (CI), real agents (docs/1.0/REAL-AGENT-SMOKE.md), WSL.
 """
 import argparse
@@ -45,6 +46,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from strict_unittest import default_sigint, drop_caller_env  # noqa: E402
 
 SKIP_RE = re.compile(r"""^(test\S+) \((\S+)\)(?: \S+)? \.\.\. skipped (?:'(.*)'|"(.*)")$""")
 
@@ -164,6 +168,8 @@ def tmux_socket_warning(work, uid=None):
 
 
 def main(argv=None):
+    default_sigint()
+    drop_caller_env()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
     ap.add_argument("--work", help="a new folder for logs and archives (default: a new temporary folder, kept)")

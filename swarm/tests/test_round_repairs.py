@@ -442,11 +442,18 @@ class GuardHook(unittest.TestCase):  # F5: the hook itself, as Claude Code runs 
         self.ln = {"name": "a", "worktree": self.wt, "handoff_dir": self.ho, "work_dir": self.wd,
                    "def": {"scope": {"write": ["swarm/mine.py", "docs/"], "append_only": ["release/allowlist.txt"]}}}
         self.settings = rg.build_settings({}, self.ln)
+        # the guard lets a lane write to scratch space (/tmp and the hook's TMPDIR): pin TMPDIR, so what counts as
+        # scratch does not depend on where this test run keeps its temporary files
+        self.scratch = os.path.join(self.tmp, "scratch")
+        os.makedirs(self.scratch)
+
+    # neither in /tmp nor in any TMPDIR; the hook only judges the path, nothing is created
+    OUTSIDE = "/pai-guard-test-outside"
 
     def run_hook(self, kind, tool_input, tool="Bash"):
         hooks = self.settings["hooks"]["PreToolUse"][0 if kind == "bash" else 1]["hooks"][0]["command"]
         p = subprocess.run(hooks, shell=True, input=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": self.wt}),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, env=dict(os.environ, TMPDIR=self.scratch))
         return p.returncode, p.stderr
 
     def test_settings_shape(self):
@@ -471,8 +478,18 @@ class GuardHook(unittest.TestCase):  # F5: the hook itself, as Claude Code runs 
         self.assertEqual(ok(os.path.join(self.wt, ".git", "config")), 2)
         self.assertEqual(ok(os.path.join(self.ho, "cp-A", "HANDOFF.md")), 0)  # the lane's own handoff and work folders
         self.assertEqual(ok(os.path.join(self.wd, "queue.json")), 0)
-        self.assertEqual(ok(os.path.join(self.tmp, "elsewhere", "x")), 2 if not self.tmp.startswith("/tmp") else 0)
+        self.assertEqual(ok(os.path.join(self.OUTSIDE, "x")), 2)
         self.assertEqual(ok("/etc/passwd"), 2)
+        self.assertEqual(ok(os.path.join(self.scratch, "x")), 0)  # the hook's own TMPDIR
+        self.assertEqual(ok("/tmp/pai-guard-test-scratch/x"), 0)
+
+    def test_handoff_and_work_folders_are_allowed_wherever_they_are(self):
+        self.ln.update(handoff_dir=self.OUTSIDE + "/handoff", work_dir=self.OUTSIDE + "/work")
+        self.settings = rg.build_settings({}, self.ln)
+        ok = lambda path: self.run_hook("edit", {"file_path": path}, "Edit")[0]  # noqa: E731
+        self.assertEqual(ok(self.OUTSIDE + "/handoff/cp-A/HANDOFF.md"), 0)
+        self.assertEqual(ok(self.OUTSIDE + "/work/queue.json"), 0)
+        self.assertEqual(ok(self.OUTSIDE + "/other-lane/x"), 2)
 
     def test_shell_writes_follow_the_same_paths(self):
         self.assertEqual(self.run_hook("bash", {"command": "echo x > %s/cp-A/NOTE.md" % self.ho})[0], 0)

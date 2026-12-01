@@ -44,9 +44,21 @@ class GuideRound(unittest.TestCase):
                               capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
 
     def test_round_demo_offline_with_one_sealed_proposal_and_the_page_data(self):
+        checkout = os.path.join(os.path.dirname(os.path.dirname(HERE)), "pai.local.toml")  # the default core file here
+
+        def content():
+            if not os.path.isfile(checkout):
+                return None
+            with open(checkout, "rb") as f:
+                return f.read()
+
+        before = content()
         p = self.guide("dir", self.demo, "round", "1", prefix=no_network_prefix())
         out = p.stdout + p.stderr
         self.assertEqual(p.returncode, 0, out[-3000:])
+        self.assertEqual(content(), before, "the demo wrote the checkout's pai.local.toml")
+        with open(os.path.join(self.demo, "state", "config", "pai.toml"), encoding="utf-8") as f:
+            self.assertIn("[projects.demo]", f.read())  # it wrote the demo's own core file instead
         rdir = os.path.join(self.demo, "vault", "Agent Inbox", "R-DEMO")
         with open(os.path.join(rdir, "ROUND.json"), encoding="utf-8") as f:
             r = json.load(f)
