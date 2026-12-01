@@ -183,5 +183,118 @@ class AnsweredBy(unittest.TestCase):
         self.assertIsNone(decide._via)
 
 
+OWNER_SHEET = """# 决策单
+
+- [ ] **D2 本轮额度**
+  - 问题：是否批准 1 条 lane、1 个 Sonnet medium worker 会话，不做额外付费调用（claude -p 为 0 美元）？
+  - 选项：A 批准；B 改额度；C 不开工
+  - 推荐：A
+  - 默认做法：不做，保持 blocked
+
+- [ ] **D3 浏览器登录表单按代码会被 415 拒绝**
+  - 问题：是否派一条代码任务复现并修复？
+  - 选项：A 派任务复现并修复；B 只改文档里的登录步骤；C 维持现状
+  - 推荐：A
+
+- [ ] **D7 上线方式**
+  - 问题：下一步怎么走？
+  - 类别：owner
+  - 推荐：A
+"""
+COLD_QUOTE = "这台机器今晚开不了交互窗口（信任框没人答），所以我用无头模式（claude -p，同一个 worktree、同一份 lane prompt）跑的"
+
+
+class OwnerOnly(unittest.TestCase):
+    """NIGHT-20261130 PFX-008 (P8): budget, paid and manual §6 decisions are ticked by the owner, never on a quote;
+    a quote that does not fit the question is reported."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "s.md")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(OWNER_SHEET)
+        self.env = mock.patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for k in decide.AGENT_ENV:
+            os.environ.pop(k, None)
+
+    def item(self, did):
+        return [d for d in decide.parse(slurp(self.path)) if d["id"] == did][0]
+
+    def cli(self, did, *extra, tty=None, typed="", choice="A"):
+        out, err = io.StringIO(), io.StringIO()
+        stdin = io.StringIO(typed + "\n")
+        stdin.isatty = lambda: bool(tty)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", stdin):
+            rc = decide.main(["answer", self.path, did, "--sha", self.item(did)["sha"][:12], "--choice", choice,
+                              "--write", *extra])
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_what_is_owner_only(self):
+        self.assertEqual(decide.owner_only(self.item("D2")), "budget or paid use")
+        self.assertIsNone(decide.owner_only(self.item("D3")))  # a login bug is not "log in for me"
+        self.assertTrue(decide.owner_only(self.item("D7")))    # 类别：owner
+        for title, want in (("是否 push 到 main", True), ("要不要现在合并发布", True), ("删除旧分支", True),
+                            ("往 settings 加放行规则", True), ("API budget for the eval", True),
+                            ("目录结构用哪种", False), ("RELEASE.md 的步骤顺序", False)):
+            d = {"title": title, "text": "", "fields": {}}
+            self.assertEqual(bool(decide.owner_only(d)), want, title)
+
+    def test_a_mastermind_cannot_tick_it_even_with_a_quote(self):
+        before = slurp(self.path)
+        for env in ({}, {"CLAUDECODE": "1"}):
+            with mock.patch.dict(os.environ, env):
+                rc, out = self.cli("D2", "--by", "mastermind", "--quote", "额度批准，选 A")
+                self.assertEqual(rc, 1, out)
+                self.assertIn("only the owner", out)
+        with self.assertRaisesRegex(decide.DecideError, "REFUSED"):
+            decide.answer(self.path, "D2", self.item("D2")["sha"][:12], "A", write=True, by="mastermind", quote="批准额度 A")
+        self.assertEqual(slurp(self.path), before)
+
+    def test_no_owner_answer_from_an_agent_session_by_any_route(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            for via in (None, "note", "web"):
+                with self.assertRaisesRegex(decide.DecideError, "REFUSED"):
+                    decide.answer(self.path, "D2", self.item("D2")["sha"][:12], "A", write=True, via=via)
+
+    def test_the_owner_confirms_by_typing_the_id_in_a_terminal(self):
+        rc, out = self.cli("D2")  # no terminal
+        self.assertEqual(rc, 1, out)
+        self.assertIn("terminal", out)
+        rc, out = self.cli("D2", tty=True, typed="yes")
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(self.item("D2")["answered"])
+        rc, out = self.cli("D2", tty=True, typed="D2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("by owner", self.item("D2")["fields"]["answer"])
+
+    def test_the_list_marks_owner_only_decisions(self):
+        text = decide.render_list(decide.parse(slurp(self.path)))
+        self.assertIn("owner only: budget or paid use", text)
+
+    def test_an_unrelated_quote_is_reported_and_marked_in_the_record(self):
+        rc, out = self.cli("D3", "--by", "mastermind", "--quote", COLD_QUOTE)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING", out)
+        self.assertIn("引文可能和这条决策对不上", self.item("D3")["fields"]["answer"])
+
+    def test_words_every_round_uses_do_not_make_a_quote_fit(self):
+        self.assertFalse(decide.quote_fits(COLD_QUOTE, self.item("D2"), "A"))  # the cold run's real quote for its budget
+
+    def test_a_fitting_quote_is_not_marked(self):
+        for quote in ("D3 选 A", "需要我定的按推荐做法先定，记进决策单", "派任务复现登录表单的问题", "选 A"):
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write(OWNER_SHEET)
+            rc, out = self.cli("D3", "--by", "mastermind", "--quote", quote)
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("WARNING", out, quote)
+
+    def test_follow_the_recommendation_does_not_cover_another_choice(self):
+        rc, out = self.cli("D3", "--by", "mastermind", "--quote", "按推荐做", choice="C")
+        self.assertIn("WARNING", out)
+
+
 if __name__ == "__main__":
     unittest.main()

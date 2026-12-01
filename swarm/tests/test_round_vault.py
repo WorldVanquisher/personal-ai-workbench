@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -213,8 +214,19 @@ class DecisionNotes(unittest.TestCase):
 
     def test_cli(self):
         self.choose("B")
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in decide.AGENT_ENV:
+            os.environ.pop(k, None)
+        stdin = io.StringIO("D7\n")  # PFX-008: a budget decision; the owner types its ID at a terminal
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(decide.main(["answer", "--from-note", self.note, "--write"]), 0)
+            with mock.patch.object(sys, "stdin", io.StringIO()):  # no terminal
+                self.assertEqual(decide.main(["answer", "--from-note", self.note, "--write"]), 1)
+            self.assertNotIn("回答", slurp(self.sheet))
+            stdin.isatty = lambda: True
+            with mock.patch.object(sys, "stdin", stdin):
+                self.assertEqual(decide.main(["answer", "--from-note", self.note, "--write"]), 0)
             self.assertEqual(decide.main(["answer", "--from-note", self.note, "--choice", "A"]), 2)
         self.assertIn("回答：B", slurp(self.sheet))
 

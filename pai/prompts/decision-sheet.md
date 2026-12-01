@@ -1,4 +1,4 @@
-<!-- pai-prompts/2 begin name=decision-sheet version=2 kind=decision-sheet vars=RUN_ID -->
+<!-- pai-prompts/2 begin name=decision-sheet version=3 kind=decision-sheet vars=RUN_ID -->
 ## 决策单写法（{{RUN_ID}}）
 
 每个决策一段，编号在本轮内唯一（D1、D2…；lane 内用 <线缩写>-D1）。段落固定如下，字段名照抄：
@@ -10,12 +10,14 @@
       - 推荐：选哪个，理由一句
       - 默认做法：owner 没有回答时你怎么做，只能写"按推荐执行"或"不做，保持 blocked"之一；再写从什么时候起执行（例如：下一个 checkpoint 封存时）
       - 阻塞：哪些条目在等这个决定（ID 列表；没有写 none）
+      - 类别：只在必须由人决定时写 `owner`（预算、付费、手册 §6 列出的事）
 
 ### 规则
 
 - 一个决策只问一件事。几件事互相关联时拆开，并在"阻塞"里写清先后。
 - 推荐要有理由，不能只写"同意"。
 - 涉及花钱、删除、发布、安全的决策，默认做法只能是"不做"。
+- 预算、付费和手册 §6 的决策只有 owner 能勾：owner 在自己的终端里跑 pai decide answer（要输入编号确认），或者直接在决策单里勾；mastermind 按原话代勾会被拒。
 ### 批量回答
 
 决策多的时候，mastermind 把待答的决策汇成一张表，owner 只填"回答"一列（或者回一句"全部按推荐"）：
