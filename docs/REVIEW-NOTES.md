@@ -65,6 +65,11 @@ When a step has consumed a note it appends `{"note": "<file name>", "in": "cp-C"
 A note is "open" until it has a line there. Nothing is ever deleted or edited, so the page can always show
 "written, read in cp-C, answered".
 
+Built (NIGHT-20261201): `pai agents notes add ROUND LANE/CP (--text T | --file F) [--target-ref ID] [--by owner|mastermind --quote WORDS]
+[--expect-sha SHA] [--write]` writes the same note from a terminal (`via: file`). Without `--write` it is a preview and prints the sha of
+the sealed handoff; `--write` needs it. The signature follows `pai decide answer --by`: in an agent session only `--by mastermind`
+with the owner's words, kept in a `quote:` line and repeated in the resume draft (question R7-INB-D2 = A, by recommendation).
+
 Built (R7-INB-031): `pai agents notes list ROUND [--lane L] [--all]` lists the notes nobody used yet; `pai agents notes draft ROUND LANE
 [--write]` prints, and with `--write` saves as `_notes/<lane>/DRAFT-resume.txt` and `DRAFT-items.txt`, the resume message for the mastermind
 and the lines for the next Block (`PREFIX-NNN. first line (Source: note ID)`, numbered after the lane's last item; readable by
@@ -153,8 +158,9 @@ handoff bytes untouched; processing notes (1.2); lanes stopped at a trust or per
 command to run (`pai round answer LANE --choice N --write`, the shape is the rules lane's to confirm; the page runs nothing and
 sends no key).
 
-Not built: notes on items and proposals (the format allows them; the page writes handoff notes only), the mastermind's own note route
-(R7-INB-D2: the page writes `author: owner`; `--by mastermind --quote` for notes is not there), refusing or warning an approval because of
+Not built: notes on items and proposals as targets of their own (a note can name one with `--target-ref`; its target is always the
+handoff), notes on a whole round, notes attached automatically to `pai round next` or `pai queue restart` (the mastermind sends the
+draft), refusing or warning an approval because of
 open notes (R7-INB-D3 = warn: the count is shown, nothing blocks), notification, editing or deleting a note.
 
 ## 5. Questions for the owner (decision sheet form; by recommendation, pending)
@@ -163,7 +169,7 @@ open notes (R7-INB-D3 = warn: the count is shown, nothing blocks), notification,
   - 选项：A owner and mastermind (the `author` field says which); B owner only
   - 取舍：A lets the mastermind record "the owner said X in chat" so it reaches the worker through the resume block, the same idea as `pai decide --by mastermind --quote`; B keeps the notes pure but the mastermind has nowhere to put the owner's chat remarks.
   - 推荐：A, with the same rule as `--by`: a mastermind note needs the owner's words quoted.
-  - 默认：A (the prototype writes `author: owner` from the page; nothing else exists yet)
+  - 默认：A (the page writes `author: owner`; `pai agents notes add` is the other route, section 1.2)
 - [ ] **R7-INB-D3 Does an open note block accepting a handoff**: warn, or refuse.
   - 选项：A warn only: the boss view shows "2 open notes" next to the accept button; B refuse approval until every note has a `USED.jsonl` line
   - 取舍：B guarantees the owner's remarks were read, but one forgotten note stops a round and the owner is the one who cannot clear it (only a later step can).

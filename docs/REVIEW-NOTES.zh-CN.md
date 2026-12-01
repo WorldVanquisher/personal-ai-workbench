@@ -54,6 +54,8 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
 
 某一步用掉一条批注后，会往 `USED.jsonl` 追加 `{"note": "<文件名>", "in": "cp-C", "at": "<UTC>"}`。在那里有一行之前，这条批注就是"未处理"。什么都不删除、不修改，所以页面始终能显示"写了、在 cp-C 里读了、回答了"。
 
+已实现（NIGHT-20261201）：`pai agents notes add ROUND LANE/CP (--text T | --file F) [--target-ref ID] [--by owner|mastermind --quote WORDS] [--expect-sha SHA] [--write]` 在终端里写同样的批注（`via: file`）。不带 `--write` 是预览，会打印已封存交接的 sha；`--write` 必须带上它。署名规则同 `pai decide answer --by`：agent 会话里只能用 `--by mastermind` 加 owner 原话，原话记在 `quote:` 行并出现在续跑草稿里（问题 R7-INB-D2 = A，按推荐）。
+
 已实现（R7-INB-031）：`pai agents notes list ROUND [--lane L] [--all]` 列出没人用过的批注；`pai agents notes draft ROUND LANE [--write]` 打印，加 `--write` 时保存为 `_notes/<lane>/DRAFT-resume.txt` 和 `DRAFT-items.txt`：一份给 mastermind 的续跑消息，和下一个 Block 的条目行（`PREFIX-NNN. 第一行 (Source: note ID)`，编号接在这条 lane 最后一个条目之后；`pai queue add --from` 能直接读）；`pai agents notes done ROUND NOTE_ID --in cp-C` 追加 `USED.jsonl` 一行（每条批注只能标一次，第二次会被拒绝）。这里什么都不会自动发送：mastermind 读草稿，自己发。老板视角显示"N 条批注，M 条还没处理"。
 
 ### 1.3 批注和 `sealed_sha256`
@@ -117,7 +119,7 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
 
 已做：`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
 
-没做：针对条目和提议的批注（格式允许，但页面现在只写交接批注）、mastermind 自己写批注的途径（R7-INB-D2：页面只写 `author: owner`；批注的 `--by mastermind --quote` 还没有）、因为有未处理批注而拒绝或警告批准（R7-INB-D3 = 只警告：显示数量，不拦任何东西）、通知、编辑或删除批注。
+没做：针对条目和提议的批注（格式允许，但页面现在只写交接批注）、批注自动附进 `pai round next` 或 `pai queue restart`（草稿由 mastermind 自己发；终端里写批注和 mastermind 途径见 1.2 的 `pai agents notes add`）、因为有未处理批注而拒绝或警告批准（R7-INB-D3 = 只警告：显示数量，不拦任何东西）、通知、编辑或删除批注。
 
 ## 5. 要 owner 定的问题（决策单格式；按推荐，待确认）
 
@@ -125,7 +127,7 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
   - 选项：A owner 和 mastermind 都可以（`author` 字段写明是谁）；B 只有 owner
   - 取舍：A 让 mastermind 可以记下"owner 在聊天里说了 X"，通过续跑消息传给 worker，和 `pai decide --by mastermind --quote` 同一个思路；B 保持批注纯粹，但 mastermind 没地方放 owner 在聊天里的话。
   - 推荐：A，规矩和 `--by` 一样：mastermind 写的批注要引用 owner 原话。
-  - 默认：A（现在页面写 `author: owner`；别的途径还没有）
+  - 默认：A（页面写 `author: owner`；另一条途径是 `pai agents notes add`，见 1.2）
 - [ ] **R7-INB-D3 有未处理的批注时，能不能验收交接**：只警告，还是拒绝。
   - 选项：A 只警告：老板视角在验收按钮旁边显示"2 条未处理批注"；B 在每条批注都有 `USED.jsonl` 一行之前，拒绝批准
   - 取舍：B 保证 owner 的话被读过了，但一条被忘掉的批注就会卡住一轮，而 owner 自己清不掉它（只有后面的某一步能清）。

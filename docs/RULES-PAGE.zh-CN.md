@@ -32,7 +32,7 @@ pai worktree web --repo PATH --round "<vault>/Agent Inbox/<ROUND>/ROUND.json" --
 | 批准 / 拒绝 / 修改（提议） | `POST /api/rules/decide`：为这份提议的 sealed sha256 记录 DECISION.json；修改会采用你改过的 patch | `pai agents approve|reject|modify FILE --expect-sha …` |
 | 批准 / 拒绝（交接） | `POST /api/round/handoff` | `pai handoff approve|reject PROJECT DIR --expect-sha …` |
 | 回答（决策） | `POST /api/round/answer`：勾上方框，记录是谁回答的（`by owner, via web`） | `pai decide answer SHEET ID --sha … --choice …` |
-| 保存批注 | `POST /api/round/note`：在 `<round>/_notes/` 下写一个新的 Markdown 文件 | `pai agents notes list|draft|done` 把未处理的批注变成下一步的输入 |
+| 保存批注 | `POST /api/round/note`：在 `<round>/_notes/` 下写一个新的 Markdown 文件 | `pai agents notes add|list|draft|done` 把未处理的批注变成下一步的输入 |
 
 每个 POST 都需要已登录的会话**和** CSRF 请求头，并且 Host/Origin 必须是页面自己的。每个决定都带着页面当时显示的 sha256；如果这期间内容变了，服务器会拒绝（`409`），什么都不写，所以你批准的永远是你看到的那份。单独勾决策单的方框从不等于批准提议；提议自己的按钮会一起做这两件事。批准本身不改任何规则文件：之后 `pai agents prplan` 在临时克隆里一个提议一个 commit 做出计划，由你审查和发布；`pai agents log --merged SHA` 把合并记成一个规则版本。
 

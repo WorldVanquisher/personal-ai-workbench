@@ -217,6 +217,58 @@ class Process(Base):
         self.assertEqual((b["notes"], b["notes_open"]), (2, 1))
         self.assertEqual(self.get("/api/round/notes")[1]["notes"][0]["used_in"], "cp-C")
 
+    # -- PWR-S1: a note from the command line (docs/REVIEW-NOTES.md 1.1, question R7-INB-D2 = A) -------------------
+    def pai(self, *args, agent=False):
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX")}
+        if agent:
+            env["CLAUDECODE"] = "1"
+        return subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(HERE), "..", "bin", "pai.py"), "agents",
+                               "notes"] + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+
+    def test_add_previews_without_writing_and_names_the_sha(self):
+        before = len(review_notes.notes(self.rd))
+        p = self.pai("add", self.rd, "rules/cp-A", "--text", "check the Host test")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("--expect-sha %s" % self.sha[:16], p.stdout)
+        self.assertEqual(len(review_notes.notes(self.rd)), before)
+        p = self.pai("add", self.rd, "rules/cp-A", "--text", "check the Host test", "--write")  # no sha: nothing written
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertEqual(len(review_notes.notes(self.rd)), before)
+
+    def test_add_writes_the_owners_note_with_the_sha_that_was_shown(self):
+        p = self.pai("add", self.rd, "rules/cp-A", "--text", "check the Host test", "--expect-sha", self.sha[:16],
+                     "--target-ref", "R7-RUL-002", "--write")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        n = review_notes.open_notes(self.rd, "rules")[-1]
+        self.assertEqual((n["author"], n["via"], n["target_ref"], n["text"], n["current"], n["quote"]),
+                         ("owner", "file", "R7-RUL-002", "check the Host test", True, None))
+        p = self.pai("add", self.rd, "rules/cp-A", "--text", "x", "--expect-sha", "0" * 16, "--write")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("MISMATCH", p.stdout + p.stderr)
+
+    def test_an_agent_session_writes_only_a_mastermind_note_with_the_owners_words(self):
+        base = ["add", self.rd, "rules/cp-A", "--text", "the owner wants the file named", "--expect-sha", self.sha[:16], "--write"]
+        before = len(review_notes.notes(self.rd))
+        for extra in ((), ("--by", "mastermind"), ("--by", "owner")):
+            p = self.pai(*(base + list(extra)), agent=True)
+            self.assertEqual(p.returncode, 2, (extra, p.stdout, p.stderr))
+        self.assertEqual(len(review_notes.notes(self.rd)), before)
+        p = self.pai(*(base + ["--by", "mastermind", "--quote", 'name the "file", please: now']), agent=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        n = review_notes.open_notes(self.rd, "rules")[-1]
+        self.assertEqual((n["author"], n["quote"]), ("mastermind", 'name the "file", please: now'))
+        self.assertIn('owner\'s words: name the "file", please: now', review_notes.drafts(self.r, "rules")["resume"])
+
+    def test_add_reads_a_file(self):
+        f = os.path.join(self.t, "note.txt")
+        wr(f, "first line\nsecond line\n")
+        p = self.pai("add", self.rd, "rules/cp-A", "--file", f, "--expect-sha", self.sha[:16], "--write")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(review_notes.open_notes(self.rd, "rules")[-1]["text"], "first line\nsecond line")
+        p = self.pai("add", self.rd, "rules/cp-A", "--file", f + ".missing", "--expect-sha", self.sha[:16], "--write")
+        self.assertEqual(p.returncode, 2)
+
     def test_refusals(self):
         for nid, label, st in (("rules/cp-A/none", "cp-C", 404), ("rules/cp-A", "cp-C", 400), ("../x/cp-A/y", "cp-C", 400),
                                (self.a["id"], "", 400), (self.a["id"], "a b", 400)):

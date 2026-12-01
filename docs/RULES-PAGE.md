@@ -35,7 +35,7 @@ folder kept by hand, without ROUND.json, works too, without lane data. From anot
 | Approve / Reject / Modify (proposal) | `POST /api/rules/decide`: records DECISION.json for the proposal's sealed sha256; Modify takes your edited patch | `pai agents approve|reject|modify FILE --expect-sha …` |
 | Approve / Reject (handoff) | `POST /api/round/handoff` | `pai handoff approve|reject PROJECT DIR --expect-sha …` |
 | Answer (decision) | `POST /api/round/answer`: ticks the box, records who answered (`by owner, via web`) | `pai decide answer SHEET ID --sha … --choice …` |
-| Save note | `POST /api/round/note`: writes a new Markdown file in `<round>/_notes/` | `pai agents notes list|draft|done` turns the open notes into the next step's input |
+| Save note | `POST /api/round/note`: writes a new Markdown file in `<round>/_notes/` | `pai agents notes add|list|draft|done` turns the open notes into the next step's input |
 
 Every POST needs the signed-in session **and** the CSRF header, and a Host/Origin that is the page's own. Every decision
 carries the sha256 the page showed; if the bytes changed meanwhile the server refuses (`409`) and nothing is written, so

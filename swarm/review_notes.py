@@ -3,6 +3,7 @@
     boss(round_rec, pending)      one row per lane: done? can I accept it? what do I do?  (derived, never stored)
     notes(state_dir, dir=None)    the notes written so far, newest last
     write_note(state_dir, dir, expect_sha, text, ...)    one new Markdown file; the sealed handoff is never touched
+    `pai agents notes add|list|draft|done`               the same from the command line
 
 A note is `<round folder>/_notes/<lane>/<checkpoint>/<UTC stamp>-<n>.md`: front matter (format pai-review-note/1) and
 free text, written once with O_EXCL and fsync, never edited. The `_` folder is invisible to the lane scans (they accept
@@ -113,10 +114,20 @@ def notes(state_dir, d=None):
                 continue
             out.append({"id": "%s/%s/%s" % (lane, cp, fn[:-3]), "lane": lane, "checkpoint": cp, "target": fm.get("target"),
                         "target_ref": fm.get("target_ref") or "", "target_sha256": fm.get("target_sha256"),
-                        "author": fm.get("author"), "at": fm.get("at"), "via": fm.get("via"),
+                        "author": fm.get("author"), "at": fm.get("at"), "via": fm.get("via"), "quote": _unquote(fm.get("quote")),
                         "current": bool(sha and fm.get("target_sha256") == sha), "text": body.strip(),
                         "used_in": (used[lane].get(fn[:-3]) or {}).get("in")})
     return sorted(out, key=lambda n: (n["at"] or "", n["id"]))
+
+
+def _unquote(value):
+    """The `quote` line is a JSON string (also valid YAML); a hand-written plain one is taken as it is."""
+    if value and value.startswith('"'):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value or None
 
 
 def used_map(state_dir, lane):
@@ -138,7 +149,7 @@ def used_map(state_dir, lane):
     return out
 
 
-def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target_ref="", now=None):
+def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target_ref="", now=None, quote=None):
     """Write one note on the sealed handoff `d` (lane/cp). Refused (nothing written) unless EXPECT_SHA is the start of the
     handoff's sealed body sha256. Returns {state: "written", id, path, target_sha256}."""
     lane, cp = split_dir(d)
@@ -170,8 +181,9 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
     t = now or time.gmtime()
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", t)
     head = "---\nformat: %s\nround: %s\nlane: %s\ncheckpoint: %s\ntarget: handoff\ntarget_ref: %s\ntarget_sha256: %s\n" \
-           "author: %s\nat: %s\nvia: %s\n---\n\n" % (FORMAT, os.path.basename(os.path.abspath(state_dir)), lane, cp,
-                                                       target_ref or "", sha, author, at, via)
+           "author: %s\nat: %s\nvia: %s\n%s---\n\n" % (
+               FORMAT, os.path.basename(os.path.abspath(state_dir)), lane, cp, target_ref or "", sha, author, at, via,
+               "quote: %s\n" % json.dumps(quote, ensure_ascii=False) if quote else "")
     data = (head + text + "\n").encode("utf-8")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", t)
     for n in range(1, 100):
@@ -256,7 +268,8 @@ def drafts(r, lane):
     for n in mine:
         body += ["- note %s (%s on %s, %s%s)" % (n["id"], n["author"], n["checkpoint"], n["at"],
                                                   "; the handoff was sealed again since" if not n["current"] else "")]
-        body += ["    " + l for l in n["text"].splitlines()] + [""]
+        body += ["    " + l for l in n["text"].splitlines()]
+        body += (["    (owner's words: %s)" % n["quote"]] if n.get("quote") else []) + [""]
     resume = "\n".join(head + body).rstrip() + "\n" if mine else ""
     items = []
     for i, n in enumerate(mine):
@@ -484,9 +497,43 @@ def load(round_arg):
         return {"round": os.path.basename(folder), "state_dir": folder, "lanes": []}
 
 
+def _add(r, a):
+    """`pai agents notes add`: the same note the page writes. Who may sign it follows `pai decide answer --by`."""
+    import decide
+    try:
+        by, quote = decide.check_by(a.by, a.quote)
+    except decide.DecideError as e:
+        raise NoteError(400, str(e))
+    body = a.text
+    if a.file:
+        try:
+            with open(a.file, encoding="utf-8") as f:
+                body = f.read(4 * MAX_TEXT + 1)
+        except (OSError, UnicodeDecodeError) as e:
+            raise NoteError(400, "cannot read %s: %s" % (a.file, e))
+    if not a.expect_sha:
+        lane, cp = split_dir(a.dir)
+        cd = os.path.join(r["state_dir"], lane, cp)
+        sha = _handoff().sealed_state(cd).get("handoff_sha256") if os.path.isfile(os.path.join(cd, "SEAL.json")) else None
+        if not sha:
+            raise NoteError(404, "%s/%s is not a sealed checkpoint of this round" % (lane, cp))
+        if a.write:
+            raise NoteError(400, "--write needs --expect-sha: read %s/HANDOFF.md, then add --expect-sha %s" % (cd, sha[:16]))
+        print("preview: a note by %s on %s (nothing is written)\nread %s/HANDOFF.md, then run it again with  "
+              "--expect-sha %s --write" % (by, a.dir, cd, sha[:16]))
+        return 0
+    if not a.write:
+        print("preview: a note by %s on %s against sha %s (nothing is written; add --write)" % (by, a.dir, a.expect_sha[:16]))
+        return 0
+    res = write_note(r["state_dir"], a.dir, a.expect_sha, body, author=by, via="file", target_ref=a.target_ref,
+                     quote=quote or None)
+    print("%s: written to %s" % (res["id"], res["path"]))
+    return 0
+
+
 def main(argv):
     import argparse
-    ap = argparse.ArgumentParser(prog="pai agents notes", description="review notes written on the page: list the open ones, "
+    ap = argparse.ArgumentParser(prog="pai agents notes", description="review notes on sealed handoffs: write one, list the open ones, "
                                  "draft the next step's input from them, mark one as used")
     sub = ap.add_subparsers(dest="cmd", required=True)
     ls = sub.add_parser("list", help="the notes of a round (open ones unless --all)")
@@ -499,6 +546,17 @@ def main(argv):
     dr.add_argument("round")
     dr.add_argument("lane")
     dr.add_argument("--write", action="store_true", help="write DRAFT-resume.txt and DRAFT-items.txt under _notes/<lane>/")
+    ad = sub.add_parser("add", help="write one note on a sealed handoff (preview unless --write)")
+    ad.add_argument("round")
+    ad.add_argument("dir", help="the handoff: <lane>/<checkpoint>")
+    text = ad.add_mutually_exclusive_group(required=True)
+    text.add_argument("--text", help="the note")
+    text.add_argument("--file", help="read the note from this UTF-8 file")
+    ad.add_argument("--expect-sha", help="12+ hex digits of the sealed handoff you read (the preview prints it)")
+    ad.add_argument("--target-ref", default="", help="the item or proposal the note is about")
+    ad.add_argument("--by", choices=AUTHORS, help="who says it (default owner; in an agent session it must be mastermind)")
+    ad.add_argument("--quote", help="with --by mastermind: the owner's words")
+    ad.add_argument("--write", action="store_true")
     dn = sub.add_parser("done", help="mark one note as used by a step (append-only)")
     dn.add_argument("round")
     dn.add_argument("note", help="the id `list` prints: <lane>/<checkpoint>/<file>")
@@ -517,6 +575,8 @@ def main(argv):
                                             _first_line(n["text"])))
             print("%d note(s)%s" % (len(got), "" if a.all else " open"))
             return 0
+        if a.cmd == "add":
+            return _add(r, a)
         if a.cmd == "draft":
             d = drafts(r, a.lane)
             if not d["notes"]:
