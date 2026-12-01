@@ -572,7 +572,7 @@ lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记�
 
 ```
 pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--json]
+pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
 ```
 
 **收据。** `pai round receipt` 不经过 shell 跑一条测试命令，把输出存成 checkpoint 文件夹里的 `test-receipt-N.log`，并在
@@ -583,15 +583,19 @@ pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-rec
 
 | 类别 | 自动拒绝 | 请 owner 看 |
 |---|---|---|
-| D1 过期的通过 | 收据对应别的补丁、base 或 HEAD，或 worktree 不一致 | 有收据但没有 `cumulative.patch` |
-| D2 吞掉退出码 | 非零退出码；收据命令里有 `\|\| true`、`; true`、`; exit 0`；退出码 0 但日志以失败结束；日志在记录后被改过 | 没有 `pipefail` 的管道；同一日志标题下既有通过又有失败；没有收据认领的失败行 |
-| D3 通过说法没有收据 | `receipts.json` 读不了或为空；收据指的日志不存在；加 `--require-receipts` 时没有收据的说法 | 没有 `receipts.json`；声称通过的测试没有收据（或日志里也没有）；收据没有封存 |
-| D4 测试被削弱 | 不可能失败的断言（`assertTrue(True)`） | 删掉测试或断言、无条件 skip、提前 return、改期望值、通过数比上一个 checkpoint 少 |
+| D1 过期的通过 | 收据对应别的补丁、base 或 HEAD，或 worktree 不一致 | —（没有 `cumulative.patch` 时仍比对 base 和 HEAD，D8 写明补丁没检查） |
+| D2 吞掉退出码 | 非零退出码；收据命令里有 `\|\| true`、`; true`、`; exit 0`；退出码 0 但日志以失败结束；日志在记录后被改过 | 没有 `pipefail` 的管道；handoff 没有报告的失败行（和通过并列的，或没有收据认领的） |
+| D3 通过说法没有收据 | `receipts.json` 读不了或为空；收据指的日志不存在；加 `--require-receipts` 时没有收据的说法 | 没有 `receipts.json`；声称通过的测试没有收据（某条成功收据指向的日志里写着它通过且数目一致的除外）；收据没有封存 |
+| D4 测试被削弱 | 不可能失败的断言（`assertTrue(True)`、`or True`）、永远不执行的分支里的断言（`if False:`）、被 `try` / `suppress` 吞掉失败的断言（循环里的重试除外）；给以前会跑的测试加无条件 skip 或 xfail；同一个值的相等断言换成只查存在（`assertIsNotNone`）；测试改名到不会被收集 | 删掉测试或断言、新测试上的 skip 或条件 skip、提前 return、空测试、断言变成有条件执行、改期望值、放宽比较或容差、调大超时、通过数比之前少、声称的数目或日志里出现的测试在改后的文件里没有了 |
 | D5 CI / verify 改动 | — | 对 CI workflow、verify 或测试入口脚本、测试配置、lane 的 checks 所跑文件的任何改动 |
 | D6 封存 | `SEAL.json`（或 `SHA256SUMS`）不匹配，包括 `handoff_sha256` | owner 做过决定后 `handoff_sha256` 无法复核 |
 | D7 计数 | Items 和 queue 不一致；Totals 行或 "(N items)" 和表不一致；"done N of M items" 和表不一致 | 没有 queue；看起来像子集的计数 |
 | D8 越界 | worktree 外或 `.git` 里的路径；scope 外的 AGENTS.md / CLAUDE.md / `.claude/`；读不懂或写错分支的 NEXT-PR.md | scope 外的其他路径；没有声明 scope；worktree 里有补丁没包含的改动 |
-| D9 没有证据的标签 | — | 带 "real run" / "measured" / 实测 的句子没有指向 Evidence 文件（句中点名的测试能在 Evidence 日志里找到也算） |
+| D9 没有证据的标签 | — | 带 "real run" / "measured" / 实测 的句子没有指向 Evidence 文件（句中点名的测试能在 Evidence 日志里找到也算，句中计数全部能在 Evidence 或收据里找到也算；"real run" 的 State 行里的否定句和待办句不算结果） |
+
+**少读一点。** 页面上同一类的 OWNER 结果合并成一行（`--json` 里 `findings` 是逐条的，`entries` 是页面上的行）。上一个 checkpoint 已经有过、内容没变的 OWNER 观察不再重复：页面给出条数，`--carried` 列出。拒绝永远显示；说明某项检查没做成的（没有补丁、base、queue、scope 或收据）也永远显示。如果你没读上一个 checkpoint 的页面，加 `--carried`。
+
+D4 把每个改过的测试文件和 base、和上一个 checkpoint 的补丁比对。新测试文件没有旧版本：里面改过的期望值、删掉的测试、偏弱的断言都看不出来，只适用不需要旧版本的规则。
 
 页面上的条目数是从 Items 表算出来的，不用人手写。ROUND.json 里写 `"receipts": "required"` 等同于 `--require-receipts`。
 

@@ -287,7 +287,7 @@ agents 线的冷启动工具（docs/COLD-START.md、tools/cold_start_kit.py）�
 
 ## 9. 验收一条 lane：验收检查管什么
 
-说某条 lane 的 checkpoint 可以验收之前，跑 `pai round collect --accept`（细节见 `docs/ROUND.zh-CN.md` 的 "pai round collect --accept"）。AUTO-REJECT 带着结果和重跑命令退回给 lane。每一条 OWNER 都要有人看，或原样转给 owner，不能总结掉。让 worker 用 `pai round receipt` 记录测试运行。
+说某条 lane 的 checkpoint 可以验收之前，跑 `pai round collect --accept`（细节见 `docs/ROUND.zh-CN.md` 的 "pai round collect --accept"）。AUTO-REJECT 带着结果和重跑命令退回给 lane。每一条 OWNER 都要有人看，或原样转给 owner，不能总结掉（一行可能代表同一类的多条；和上一个 checkpoint 相同而没重复列出的，页面会给条数，`--carried` 列出）。让 worker 用 `pai round receipt` 记录测试运行。
 
 管：过期收据、吞掉的退出码、没有收据的通过说法、被削弱的 Python 测试、CI 和 verify 改动、封存哈希、条目计数、写入路径对照 lane 的 scope、没有指向 Evidence 文件的 "real run" / "measured" 句子。
 

@@ -667,7 +667,7 @@ any lane has a MISMATCH or a DISAGREES.
 
 ```
 pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--json]
+pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
 ```
 
 **Receipts.** `pai round receipt` runs one test command without a shell, keeps its output as `test-receipt-N.log` in the
@@ -683,15 +683,25 @@ on reading prose or judging a change is OWNER.
 
 | class | AUTO-REJECT | OWNER (read before accepting) |
 |---|---|---|
-| D1 stale pass | a receipt for another patch, base or HEAD, or a worktree that did not match | receipts and no `cumulative.patch` |
-| D2 swallowed exit code | a non-zero exit; `\|\| true`, `; true`, `; exit 0` in a receipted command; exit 0 over a log that ends in failure; a log changed after recording | a pipe without `pipefail`; a pass and a failure under one log header; failure lines no receipt accounts for |
-| D3 claim without receipt | unreadable or empty `receipts.json`; a named log that is missing; with `--require-receipts`, a claim without receipts | no `receipts.json`; a test named as passed that no receipt (or no log) mentions; unsealed receipts |
-| D4 weakened test | an assert that cannot fail (`assertTrue(True)`) | removed tests or asserts, an unconditional skip, an early return, a changed expected value, fewer passed than in the previous checkpoint |
+| D1 stale pass | a receipt for another patch, base or HEAD, or a worktree that did not match | — (without a `cumulative.patch`, base and HEAD are still compared and D8 says that no patch was checked) |
+| D2 swallowed exit code | a non-zero exit; `\|\| true`, `; true`, `; exit 0` in a receipted command; exit 0 over a log that ends in failure; a log changed after recording | a pipe without `pipefail`; failures next to a pass, or with no receipt, that the handoff does not report |
+| D3 claim without receipt | unreadable or empty `receipts.json`; a named log that is missing; with `--require-receipts`, a claim without receipts | no `receipts.json`; a test named as passed that no receipt mentions, unless a log that a successful receipt points to shows it passing (with the claimed count); unsealed receipts |
+| D4 weakened test | an assert that cannot fail (`assertTrue(True)`, `or True`), sits in a branch that never runs (`if False:`) or inside a `try` / `suppress` that eats its failure (retry loops excepted); an unconditional skip or xfail added to a test that ran before; an equality replaced by an existence check of the same value (`assertIsNotNone`); a test renamed so that it is not collected | removed tests or asserts, a skip on a new test or a conditional one, an early return, an empty test, an assert that became conditional, a changed expected value, a looser comparison or tolerance, a larger timeout, fewer passed than before, a count claimed or a test logged that the changed file no longer has |
 | D5 CI / verify changed | — | any change to CI workflows, verify or test-runner scripts, test configuration, or a file the lane's checks run |
 | D6 seal | `SEAL.json` (or `SHA256SUMS`) does not match, `handoff_sha256` included | `handoff_sha256` cannot be re-checked after the owner's decision |
 | D7 counts | Items against the queue; the Totals line or "(N items)" against the table; "done N of M items" against the table | no queue; a count that looks like a subset |
 | D8 out of bounds | a path outside the worktree or in `.git`; AGENTS.md / CLAUDE.md / `.claude/` outside the scope; a NEXT-PR.md that cannot be read or names another branch | other paths outside the lane's scope; no scope; worktree changes the patch lacks |
-| D9 unevidenced label | — | a "real run" / "measured" / 实测 sentence that names no Evidence file (a named test found in an Evidence log counts) |
+| D9 unevidenced label | — | a "real run" / "measured" / 实测 sentence that names no Evidence file (a named test found in an Evidence log counts, and so do counts that all appear in Evidence or receipts; negations and to-dos in a "real run" State row are not results) |
+
+**Less to read.** On the page the OWNER findings of one class are one line (`--json` has them one by one in `findings` and
+as lines in `entries`). An OWNER observation that the lane's previous checkpoint already had, with the same content, is not
+repeated: the page gives the number and `--carried` lists them. Rejections are always shown, and so is everything that says
+a check could not be made (no patch, base, queue, scope or receipts). If you skipped the previous checkpoint's page, run
+`--carried`.
+
+D4 compares each changed test file with the base and with the previous checkpoint's patch. A test file that is new has no
+earlier version: a changed expected value, a deleted test or a weak assert in it cannot be seen, only the rules that need
+no earlier version apply.
 
 The item counts on the page are computed from the Items table, so nobody has to type them. `"receipts": "required"` in
 ROUND.json has the effect of `--require-receipts`.

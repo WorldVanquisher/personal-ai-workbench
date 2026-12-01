@@ -343,7 +343,8 @@ agents 线的冷启动工具（docs/COLD-START.md、tools/cold_start_kit.py）�
 
 Before a lane's checkpoint is called acceptable, run `pai round collect --accept` (details: `docs/ROUND.md`, "pai round
 collect --accept"). An AUTO-REJECT goes back to the lane with the finding and its rerun command. Every OWNER line is read
-by a person, or repeated to the owner; it is not summarised away. Ask workers to record test runs with `pai round receipt`.
+by a person, or repeated to the owner; it is not summarised away (a line may stand for several findings of one class; the
+page also counts what it did not repeat from the previous checkpoint, listed by `--carried`). Ask workers to record test runs with `pai round receipt`.
 
 It covers: stale receipts, swallowed exit codes, pass claims without a receipt, weakened Python tests, CI and verify
 changes, seal hashes, item counts, written paths against the lane's scope, and "real run" / "measured" sentences without an
