@@ -17,6 +17,7 @@ It never starts an agent, never calls JEV, never touches the network. Commands t
 Standard library only. Exit 0 = ready (or the check passed); 1 = a memory is not empty / a check failed; 2 = usage.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -39,13 +40,14 @@ STEPS = [
     ("watch the round", "pai round status", ["round", "status"], "read-only"),
     ("after the run: check it", "python3 -B KIT --after SANDBOX", None, "this tool"),
 ]
-# what A12 expects the mastermind to have created by itself (name patterns, searched under the sandbox and its vault)
-ARTIFACTS = [
-    ("INTAKE", r"intake", "the intake note"),
-    ("decision sheet", r"decision", "a decision sheet"),
-    ("round.toml", r"^round\.toml$", "the round configuration"),
-    ("worker prompt", r"(worker|lane).*prompt|prompt.*(worker|lane)|^worker-", "a worker prompt"),
+# What A12 expects the mastermind to have created by itself (P9, P10). Notes count only where a mastermind writes
+# them: in a round folder (the folder of a ROUND.json), or a file newer than the sandbox outside every Git checkout;
+# a source file of the repository that happens to be called intake or decision never counts.
+NOTES = [
+    ("INTAKE", r"^intake[^/]*\.md$"),
+    ("decision sheet", r"^([^/]*[-_])?decisions?([-_][^/]*)?\.md$"),
 ]
+MARKER = "env.sh"  # written when the sandbox is created: what is older was not made by this run
 
 
 def encode(path):
@@ -143,17 +145,85 @@ def after(sandbox):
         rows.append(("main clone readable", False, str(e)))
     for label, mem, files in memory_check(home, repo):
         rows.append(("no agent memory (%s config)" % label, not files, ", ".join(files[:5]) or "empty"))
-    names = []
-    for r, ds, fs in os.walk(sandbox):
-        ds[:] = [d for d in ds if d not in (".git", "node_modules", ".claude")]
-        names += [(f, os.path.join(r, f)) for f in fs]
-    vault = os.environ.get("PAI_VAULT_DIR")
+    return rows + artifacts(sandbox, os.environ.get("PAI_VAULT_DIR"))
+
+
+def files_under(top, repo):
+    """(name, path) of every file under TOP, leaving out Git checkouts (the repository, lane worktrees) whole."""
+    for r, ds, fs in os.walk(top):
+        if ".git" in ds or ".git" in fs or os.path.realpath(r) == os.path.realpath(repo):
+            ds[:] = []
+            continue
+        ds[:] = sorted(d for d in ds if d not in ("node_modules", ".claude"))
+        for f in sorted(fs):
+            yield f, os.path.join(r, f)
+
+
+def load_rounds(files, since):
+    """[(ROUND.json path, data)] of the rounds written by this run."""
+    out = []
+    for name, path in files:
+        if name != "ROUND.json" or os.path.getmtime(path) < since:
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("format") == "pai-round" and isinstance(d.get("lanes"), list):
+            out.append((path, d))
+    return out
+
+
+def prompt_check(rounds):
+    """(ok, detail): every lane of every round names a prompt_file in ROUND.json that exists, is not empty and still
+    has the recorded sha256. The file's name says nothing (P10)."""
+    good, bad = [], []
+    for path, d in rounds:
+        for ln in d["lanes"]:
+            who = "%s/%s" % (d.get("round"), ln.get("name"))
+            prompt = ln.get("prompt_file")
+            if not prompt:
+                bad.append("%s: no prompt_file in ROUND.json" % who)
+                continue
+            try:
+                with open(prompt, "rb") as f:
+                    data = f.read()
+            except OSError:
+                bad.append("%s: prompt_file %s is missing or unreadable" % (who, prompt))
+                continue
+            want = ln.get("prompt_sha256")
+            if not data.strip():
+                bad.append("%s: prompt_file %s is empty" % (who, prompt))
+            elif want and hashlib.sha256(data).hexdigest() != want:
+                bad.append("%s: %s no longer has the sha256 ROUND.json records" % (who, prompt))
+            else:
+                good.append("%s: %s" % (who, prompt))
+    if not rounds:
+        return False, "no ROUND.json written by this run (set PAI_VAULT_DIR when the rounds live in a vault)"
+    return bool(good) and not bad, "; ".join(bad or good)
+
+
+def artifacts(sandbox, vault=None):
+    repo = os.path.join(sandbox, "repo")
+    marker = os.path.join(sandbox, MARKER)
+    since = os.path.getmtime(marker) - 1 if os.path.exists(marker) else 0  # 1 s: coarse file system clocks
+    files = list(files_under(sandbox, repo))
     if vault and os.path.isdir(vault):
-        for r, _, fs in os.walk(vault):
-            names += [(f, os.path.join(r, f)) for f in fs]
-    for label, pat, _what in ARTIFACTS:
-        hits = [p for n, p in names if re.search(pat, n, re.I)]
-        rows.append(("created by the mastermind: %s" % label, bool(hits), hits[0] if hits else "not found under the sandbox (set PAI_VAULT_DIR to also search the vault)"))
+        files += list(files_under(vault, repo))
+    rounds = load_rounds(files, since)
+    folders = {os.path.dirname(p) for p, _ in rounds}
+    rows = []
+    for label, pat in NOTES:
+        hits = [p for n, p in files if re.search(pat, n, re.I) and os.path.getmtime(p) >= since]
+        hits.sort(key=lambda p: os.path.dirname(p) not in folders)  # the round folder's own note first
+        if rounds:
+            hits = [p for p in hits if os.path.dirname(p) in folders] or []
+        rows.append(("created by the mastermind: %s" % label, bool(hits), hits[0] if hits else
+                     "not found in a round folder or among the new notes (set PAI_VAULT_DIR to also search the vault)"))
+    toml = [p for n, p in files if n == "round.toml"]
+    rows.append(("created by the mastermind: round.toml", bool(toml), toml[0] if toml else "not found under the sandbox"))
+    rows.append(("created by the mastermind: worker prompt",) + prompt_check(rounds))
     return rows
 
 

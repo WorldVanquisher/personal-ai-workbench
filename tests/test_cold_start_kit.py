@@ -1,12 +1,15 @@
 """R7-AGT-015: tools/cold_start_kit.py. Temporary folders only; no agent, no network, no JEV; the kit probes `pai ... --help` only."""
 import contextlib
+import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -118,15 +121,91 @@ class Kit(unittest.TestCase):
         self.assertFalse(rows["created by the mastermind: INTAKE"])
         subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
         ml.install(repo, "# manual\n", write=True)
-        os.makedirs(os.path.join(self.base, "vault"))
-        for n in ("INTAKE-todo.md", "decision-1.md", "round.toml", "worker-prompt.md"):
-            with open(os.path.join(self.base, "vault", n), "w"):
-                pass
+        self.round_folder(os.path.join(self.base, "vault"))
         rows = {n: ok for n, ok, _ in kit.after(self.base)}
         self.assertTrue(all(rows.values()), rows)
         rc, out, _ = self.run_main("--after", self.base)
         self.assertEqual(rc, 0)
         self.assertIn("yours to judge", out)
+
+    # ---- PFX-009 / PFX-010 (cold start A12, P9 and P10)
+
+    def round_folder(self, vault, prompt_name="prompts/docs.txt", rid="R1", files=("INTAKE.md", "DECISIONS.md")):
+        state = os.path.join(vault, "Agent Inbox", rid)
+        os.makedirs(state, exist_ok=True)
+        for n in files:
+            with open(os.path.join(state, n), "w") as f:
+                f.write("x\n")
+        prompt = os.path.join(self.base, "round-home", "cache", rid, prompt_name)
+        os.makedirs(os.path.dirname(prompt), exist_ok=True)
+        with open(prompt, "w") as f:
+            f.write("the worker prompt\n")
+        with open(os.path.join(self.base, "round-home", "round.toml"), "w") as f:
+            f.write("")
+        digest = hashlib.sha256(b"the worker prompt\n").hexdigest()
+        with open(os.path.join(state, "ROUND.json"), "w") as f:
+            json.dump({"format": "pai-round", "version": 1, "round": rid,
+                       "lanes": [{"name": "docs", "prompt_file": prompt, "prompt_sha256": digest}]}, f)
+        return state, prompt
+
+    def rows(self):
+        return {n.split(": ", 1)[-1]: (ok, d) for n, ok, d in kit.after(self.base)}
+
+    def test_source_files_of_the_repository_are_never_the_mastermind_s_notes(self):
+        self.run_main("--base", self.base, "--write")
+        repo = os.path.join(self.base, "repo")
+        lane = os.path.join(self.base, "round-home", "workers", "R1", "docs")
+        for d, names in ((os.path.join(repo, "tools"), ("test_intake.py", "decision.py", "INTAKE.md", "worker-prompt.md")),
+                         (lane, ("intake.md", "decisions.md"))):
+            os.makedirs(d, exist_ok=True)
+            for n in names:
+                with open(os.path.join(d, n), "w") as f:
+                    f.write("x")
+        with open(os.path.join(lane, ".git"), "w") as f:  # a linked worktree has a .git file
+            f.write("gitdir: elsewhere\n")
+        rows = self.rows()
+        for label in ("INTAKE", "decision sheet", "worker prompt"):
+            self.assertFalse(rows[label][0], (label, rows[label]))
+
+    def test_notes_older_than_the_sandbox_do_not_count(self):
+        self.run_main("--base", self.base, "--write")
+        vault = os.path.join(self.tmp, "owner-vault")
+        os.makedirs(os.path.join(vault, "Notes"))
+        old = os.path.join(vault, "Notes", "INTAKE-old.md")
+        with open(old, "w") as f:
+            f.write("x")
+        os.utime(old, (1, 1))
+        with unittest.mock.patch.dict(os.environ, {"PAI_VAULT_DIR": vault}):
+            self.assertFalse(self.rows()["INTAKE"][0])
+            state, _ = self.round_folder(vault)
+            rows = self.rows()
+        self.assertTrue(rows["INTAKE"][0])
+        self.assertEqual(rows["INTAKE"][1], os.path.join(state, "INTAKE.md"))
+
+    def test_the_prompt_is_read_from_round_json_whatever_its_name(self):
+        self.run_main("--base", self.base, "--write")
+        _, prompt = self.round_folder(os.path.join(self.base, "vault"))
+        ok, detail = self.rows()["worker prompt"]
+        self.assertTrue(ok, detail)
+        self.assertIn("prompts/docs.txt", detail)
+        with open(prompt, "a") as f:
+            f.write("changed after the owner saw it\n")
+        ok, detail = self.rows()["worker prompt"]
+        self.assertFalse(ok)
+        self.assertIn("sha256", detail)
+        os.remove(prompt)
+        ok, detail = self.rows()["worker prompt"]
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+
+    def test_a_lane_without_a_prompt_file_fails(self):
+        self.run_main("--base", self.base, "--write")
+        state, _ = self.round_folder(os.path.join(self.base, "vault"))
+        with open(os.path.join(state, "ROUND.json"), "w") as f:
+            json.dump({"format": "pai-round", "version": 1, "round": "R1", "lanes": [{"name": "docs", "prompt_file": None}]}, f)
+        ok, detail = self.rows()["worker prompt"]
+        self.assertFalse(ok)
+        self.assertIn("docs", detail)
 
     def test_the_kit_never_starts_an_agent(self):
         src = read(kit.__file__)
