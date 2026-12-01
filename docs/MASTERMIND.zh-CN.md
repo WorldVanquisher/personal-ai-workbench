@@ -279,3 +279,11 @@ agents 线的冷启动工具（docs/COLD-START.md、tools/cold_start_kit.py）�
 - `tests/test_prompt_manual_v5.py`：这一段、切换（只有这一段和 sha 变；CRLF；手改被拒；升级保留档位）、不要 lane 的渲染、lint 规则（synthetic）。
 - 上面的渲染样例等于真实渲染；`render_coordinator` 不要 lane（synthetic）。
 - 没检查过：真 mastermind 读这份手册（A12 冷启动）、第 4 节的 (b)、真窗口里的 Ctrl-U。
+
+## 9. 验收一条 lane：验收检查管什么
+
+说某条 lane 的 checkpoint 可以验收之前，跑 `pai round collect --accept`（细节见 `docs/ROUND.zh-CN.md` 的 "pai round collect --accept"）。AUTO-REJECT 带着结果和重跑命令退回给 lane。每一条 OWNER 都要有人看，或原样转给 owner，不能总结掉。让 worker 用 `pai round receipt` 记录测试运行。
+
+管：过期收据、吞掉的退出码、没有收据的通过说法、被削弱的 Python 测试、CI 和 verify 改动、封存哈希、条目计数、写入路径对照 lane 的 scope、没有指向 Evidence 文件的 "real run" / "measured" 句子。
+
+不管：测试是否真的在测东西、代码对不对、收据或日志是否伪造、证据是否支持那句话。页面上没有结果不等于验收通过。

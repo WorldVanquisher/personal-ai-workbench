@@ -332,3 +332,16 @@ agents 线的冷启动工具（docs/COLD-START.md、tools/cold_start_kit.py）�
 - the rendered sample above equals the real rendering; `render_coordinator` needs no lane (synthetic).
 - Not checked: a real mastermind reading the manual (A12 cold start), (b) of section 4, Ctrl-U in a real
   window.
+
+## 9. Accepting a lane: what the acceptance checks cover
+
+Before a lane's checkpoint is called acceptable, run `pai round collect --accept` (details: `docs/ROUND.md`, "pai round
+collect --accept"). An AUTO-REJECT goes back to the lane with the finding and its rerun command. Every OWNER line is read
+by a person, or repeated to the owner; it is not summarised away. Ask workers to record test runs with `pai round receipt`.
+
+It covers: stale receipts, swallowed exit codes, pass claims without a receipt, weakened Python tests, CI and verify
+changes, seal hashes, item counts, written paths against the lane's scope, and "real run" / "measured" sentences without an
+Evidence file.
+
+It does not cover: whether the tests test anything, whether the code is right, whether a receipt or log was forged, or
+whether the evidence supports the sentence. A page without findings is not an acceptance.

@@ -555,7 +555,7 @@ lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记�
 
 对每条 lane 最新的 `cp-*`：
 - **seal**（列 `sums`）：checkpoint 的 `SEAL.json`（`pai handoff seal` 写的）会对照 HANDOFF.md、
-  NEXT-PR.md 和每个证据文件检查：`ok`、`MISMATCH`（指出文件），或 `missing`。只有更旧的
+  NEXT-PR.md 和每个证据文件检查：`ok`、`MISMATCH`（指出文件），或 `missing`。HANDOFF.md 的正文必须是封存时的正文，而且除 front matter 里的批准字段外，字节要和 `handoff_sha256` 记录的一致。只有更旧的
   `SHA256SUMS` 的 checkpoint 文件夹仍然逐行检查。
 - **Items** 是 HANDOFF.md 里 `| ID | state |` 的行和 Totals 行，与这条 lane 在这份 handoff 做 checkpoint 时的
   queue（queue 日志里的它的 sha256）比较。这用的是 `pai queue check` 的规则。
@@ -567,6 +567,35 @@ lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记�
   - key 只来自 `TYPESAFE_API_KEY` 或凭据存储。它从不打印或写出。
 
 `--write` 保存 COLLECT.json 并刷新 board 的 collect 表。只要有任何一条 lane 出现 MISMATCH 或 DISAGREES，退出码就是 1。
+
+## pai round collect --accept：验收检查
+
+```
+pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
+pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--json]
+```
+
+**收据。** `pai round receipt` 不经过 shell 跑一条测试命令，把输出存成 checkpoint 文件夹里的 `test-receipt-N.log`，并在
+`receipts.json`（`pai-receipts/1`）里记下：命令、真实退出码、HEAD、base、被测补丁的 sha256（默认是该文件夹里的
+`cumulative.patch`，必须先写好）、运行前后 worktree 是否和补丁一致、通过和失败数。同一条命令重跑会替换它的收据。它以那条命令的退出码退出。把 `receipts.json` 和日志列进 `## Evidence`，封存才会覆盖它们。
+
+**验收页。** `collect --accept` 读每条 lane 最新的 checkpoint，打印一页，不写任何东西。只要有一条 lane 有 AUTO-REJECT 就退出 1。每条结果带类别、理由和可重跑该类检查的命令。AUTO-REJECT（自动拒绝）只用于和 handoff 矛盾的记录事实（哈希、退出码、算出来的计数、路径）以及硬规则；凡是靠读文字或需要判断一处改动的，都是 OWNER（请 owner 看）。
+
+| 类别 | 自动拒绝 | 请 owner 看 |
+|---|---|---|
+| D1 过期的通过 | 收据对应别的补丁、base 或 HEAD，或 worktree 不一致 | 有收据但没有 `cumulative.patch` |
+| D2 吞掉退出码 | 非零退出码；收据命令里有 `\|\| true`、`; true`、`; exit 0`；退出码 0 但日志以失败结束；日志在记录后被改过 | 没有 `pipefail` 的管道；同一日志标题下既有通过又有失败；没有收据认领的失败行 |
+| D3 通过说法没有收据 | `receipts.json` 读不了或为空；收据指的日志不存在；加 `--require-receipts` 时没有收据的说法 | 没有 `receipts.json`；声称通过的测试没有收据（或日志里也没有）；收据没有封存 |
+| D4 测试被削弱 | 不可能失败的断言（`assertTrue(True)`） | 删掉测试或断言、无条件 skip、提前 return、改期望值、通过数比上一个 checkpoint 少 |
+| D5 CI / verify 改动 | — | 对 CI workflow、verify 或测试入口脚本、测试配置、lane 的 checks 所跑文件的任何改动 |
+| D6 封存 | `SEAL.json`（或 `SHA256SUMS`）不匹配，包括 `handoff_sha256` | owner 做过决定后 `handoff_sha256` 无法复核 |
+| D7 计数 | Items 和 queue 不一致；Totals 行或 "(N items)" 和表不一致；"done N of M items" 和表不一致 | 没有 queue；看起来像子集的计数 |
+| D8 越界 | worktree 外或 `.git` 里的路径；scope 外的 AGENTS.md / CLAUDE.md / `.claude/`；读不懂或写错分支的 NEXT-PR.md | scope 外的其他路径；没有声明 scope；worktree 里有补丁没包含的改动 |
+| D9 没有证据的标签 | — | 带 "real run" / "measured" / 实测 的句子没有指向 Evidence 文件（句中点名的测试能在 Evidence 日志里找到也算） |
+
+页面上的条目数是从 Items 表算出来的，不用人手写。ROUND.json 里写 `"receipts": "required"` 等同于 `--require-receipts`。
+
+**这些检查管不了什么。** 它们不会重新跑测试。判断不了测试是否检查了有用的东西、收据或日志是不是手写的（能写这个文件夹的 agent 两样都能写）、Evidence 文件是否真的支持那句话。D3、D9 和读日志都靠文本匹配：换一种说法就可能漏掉，正常的句子也可能被标出。测试比对只支持 Python 文件。页面上没有任何结果不等于批准。
 
 ## pai round prplan
 
@@ -583,6 +612,8 @@ pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json
 这个计划带着这一轮的字段（fusion design §5.4）：`task`（`ROUND/LANE#N`）、`round`、
 `lane`、`commit`、`commits`、`next_pr`（路径和 sha256）、`handoff_sha256`，以及 `queue_sha256`
 （这条 lane 的 queue 日志的）。
+
+读不懂的 NEXT-PR.md 会被拒绝（`REFUSED`，退出 1），不会靠猜来生成计划：`## Branch` 段里读不出分支名（``- Worker branch: `worker/x` `` 这样的列表能读）、add 清单里某行不是单个字面路径、或某个 commit 没有清单。commit 可以引用别处的清单（`Same add list as commit 2`、`The add list of commit 2 plus two new files:`、`As in cp-A/NEXT-PR.md`）；引用解析不了同样拒绝。
 
 它只读。`--out` 以 mode 0600 写一个新文件，绝不覆盖。发布仍然是
 owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`。

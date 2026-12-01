@@ -643,7 +643,8 @@ the queue's folder.
 
 For each lane's newest `cp-*`:
 - **The seal** (column `sums`): the checkpoint's `SEAL.json` (what `pai handoff seal` writes) is checked against HANDOFF.md,
-  NEXT-PR.md and every evidence file: `ok`, `MISMATCH` (names the file), or `missing`. A checkpoint folder with only an older
+  NEXT-PR.md and every evidence file: `ok`, `MISMATCH` (names the file), or `missing`. HANDOFF.md must have its sealed body
+  and, apart from the approval keys of its front matter, the bytes `handoff_sha256` records. A checkpoint folder with only an older
   `SHA256SUMS` is still checked line by line.
 - **Items** are HANDOFF.md's `| ID | state |` rows and Totals line, compared with the lane's
   queue as it was when that handoff was checkpointed (its sha256 in the queue log). This uses
@@ -661,6 +662,44 @@ For each lane's newest `cp-*`:
 `--write` saves COLLECT.json and refreshes the board's collect table. The exit code is 1 when
 any lane has a MISMATCH or a DISAGREES.
 
+## pai round collect --accept: the acceptance checks
+
+```
+pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
+pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--json]
+```
+
+**Receipts.** `pai round receipt` runs one test command without a shell, keeps its output as `test-receipt-N.log` in the
+checkpoint folder and records in `receipts.json` (`pai-receipts/1`): the command, the real exit code, HEAD, the base, the
+sha256 of the patch under test (default: the folder's `cumulative.patch`, which must exist first), whether the worktree
+matched that patch before and after the run, and the passed and failed counts. A new run of the same command replaces its
+receipt. It exits with the command's exit code. List `receipts.json` and the logs under `## Evidence` so the seal covers them.
+
+**The page.** `collect --accept` reads each lane's newest checkpoint and prints one page; it writes nothing. Exit 1 when any
+lane has an AUTO-REJECT. Each finding has a class, the reason and a command that repeats that class. AUTO-REJECT is kept for
+recorded facts that contradict the handoff (hashes, exit codes, computed counts, paths) and for hard rules; whatever rests
+on reading prose or judging a change is OWNER.
+
+| class | AUTO-REJECT | OWNER (read before accepting) |
+|---|---|---|
+| D1 stale pass | a receipt for another patch, base or HEAD, or a worktree that did not match | receipts and no `cumulative.patch` |
+| D2 swallowed exit code | a non-zero exit; `\|\| true`, `; true`, `; exit 0` in a receipted command; exit 0 over a log that ends in failure; a log changed after recording | a pipe without `pipefail`; a pass and a failure under one log header; failure lines no receipt accounts for |
+| D3 claim without receipt | unreadable or empty `receipts.json`; a named log that is missing; with `--require-receipts`, a claim without receipts | no `receipts.json`; a test named as passed that no receipt (or no log) mentions; unsealed receipts |
+| D4 weakened test | an assert that cannot fail (`assertTrue(True)`) | removed tests or asserts, an unconditional skip, an early return, a changed expected value, fewer passed than in the previous checkpoint |
+| D5 CI / verify changed | — | any change to CI workflows, verify or test-runner scripts, test configuration, or a file the lane's checks run |
+| D6 seal | `SEAL.json` (or `SHA256SUMS`) does not match, `handoff_sha256` included | `handoff_sha256` cannot be re-checked after the owner's decision |
+| D7 counts | Items against the queue; the Totals line or "(N items)" against the table; "done N of M items" against the table | no queue; a count that looks like a subset |
+| D8 out of bounds | a path outside the worktree or in `.git`; AGENTS.md / CLAUDE.md / `.claude/` outside the scope; a NEXT-PR.md that cannot be read or names another branch | other paths outside the lane's scope; no scope; worktree changes the patch lacks |
+| D9 unevidenced label | — | a "real run" / "measured" / 实测 sentence that names no Evidence file (a named test found in an Evidence log counts) |
+
+The item counts on the page are computed from the Items table, so nobody has to type them. `"receipts": "required"` in
+ROUND.json has the effect of `--require-receipts`.
+
+**What the checks do not do.** They do not run the tests again. They cannot tell whether a test checks anything useful,
+whether a receipt or a log was written by hand (an agent that can write the folder can write both), or whether an Evidence
+file shows what a sentence says. D3, D9 and the log reading match text, so they miss claims worded in other ways and flag
+sentences that are fine. Test comparison covers Python files only. A page without findings is not an approval.
+
 ## pai round prplan
 
 ```
@@ -676,6 +715,11 @@ Turns the lane's NEXT-PR.md, in the shape `pai/prompts/next-pr.md` prescribes (`
 The plan carries the round's fields (fusion design §5.4): `task` (`ROUND/LANE#N`), `round`,
 `lane`, `commit`, `commits`, `next_pr` (path and sha256), `handoff_sha256`, and `queue_sha256`
 (of the lane's queue log).
+
+A NEXT-PR.md that cannot be read is refused (`REFUSED`, exit 1) instead of planned from guesses: a `## Branch` section
+without a branch name (a list such as ``- Worker branch: `worker/x` `` is read), an add-list line that is not one literal
+path, or a commit without a list. A commit may point at another list (`Same add list as commit 2`,
+`The add list of commit 2 plus two new files:`, `As in cp-A/NEXT-PR.md`); a reference that cannot be followed is refused.
 
 It reads only. `--out` writes a new file with mode 0600 and never overwrites. Publishing stays
 the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`.
