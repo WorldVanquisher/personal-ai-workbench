@@ -186,3 +186,5 @@ pai/templates/init/gitignore.template
 # R7 init lane (INIT): the configuration reference that pai doctor's messages point to.
 docs/CONFIG.md
 docs/CONFIG.zh-CN.md
+# NIGHT-20261201 gates: acceptance checks and test receipts.
+swarm/round_accept.py

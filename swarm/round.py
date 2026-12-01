@@ -17,6 +17,8 @@
     pai round budget [--remaining USD]           usage per lane and how many items to hand out next
     pai round collect [--jev]                    verify each lane's handoff (SHA256SUMS), update the board
     pai round prplan LANE [--out PLAN.json]      a lane's NEXT-PR.md as a pai worktree publish preview
+    pai round collect --accept                   acceptance checks: what to send back, what to read yourself
+    pai round receipt --dir CP --base SHA -- CMD run tests and record what really happened
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
     pai round report [--short]                   the owner's report in at most 10 lines
     pai round web                                the read-only board in the browser (loopback only)
@@ -975,6 +977,14 @@ def parser():
     co.add_argument("--strict", action="store_true", help="exit 1 and write nothing while a lane's work folder holds an "
                     "unsealed HANDOFF.md / NEXT-PR.md draft (default: a warning)")
     co.add_argument("--write-vault", action="store_true", help="also write the vault notes (as status --write-vault)")
+    co.add_argument("--accept", action="store_true", help="instead: the one-page acceptance checks (reads only)")
+    co.add_argument("--lane", help="with --accept: one lane")
+    co.add_argument("--only", help="with --accept: one class, D1..D9")
+    co.add_argument("--require-receipts", action="store_true", help="with --accept: a pass claim without receipts.json "
+                    "is an automatic rejection")
+    rcp = sub.add_parser("receipt", help="run a test command and record its real exit code and the patch it tested")
+    import round_accept
+    round_accept.receipt_arguments(rcp)
     rp = sub.add_parser("report", help="the report for the owner in at most 10 lines: done, acceptable, what to do")
     rp.add_argument("round_file", nargs="?")
     rp.add_argument("--short", action="store_true", help="the short form (the only one; accepted so the manual's command reads as meant)")
@@ -1086,6 +1096,9 @@ def main(argv=None):
         if a.cmd == "collect":
             import round_collect
             return round_collect.collect_main(a, _round(a), out)
+        if a.cmd == "receipt":
+            import round_accept
+            return round_accept.receipt_main(a, out)
         if a.cmd == "report":
             import round_report
             return round_report.main(a, _round(a), out)

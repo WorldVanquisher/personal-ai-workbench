@@ -1,5 +1,8 @@
 """pai round collect / budget / route.
 
+collect --accept [--lane L] [--only Dn] [--require-receipts]
+  The one-page acceptance checks of each lane's newest checkpoint (swarm/round_accept.py); reads only.
+
 collect [--jev] [--write]
   For each lane's newest checkpoint folder (<handoff_dir>/cp-*):
     sums       the checkpoint's SEAL.json (what pai handoff seal writes: HANDOFF.md, NEXT-PR.md, evidence sha256),
@@ -116,9 +119,46 @@ def noul(ans, k):
 
 
 # -- collect ---------------------------------------------------------------------------------
+def _core_handoff():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from pai import handoff
+    return handoff
+
+
+def handoff_sha_state(folder, seal):
+    """SEAL.json's handoff_sha256 (the sealed file's sha256) against HANDOFF.md: ok | MISMATCH | unverifiable.
+    Approval rewrites the front matter only (status, approved, approval), so those keys are put back before
+    the comparison. When the owner's decision is on file (DECISION.json for this body) and the file still
+    differs (for example Obsidian rewrote the properties), the value cannot be re-checked: unverifiable."""
+    want = seal.get("handoff_sha256")
+    path = os.path.join(folder, "HANDOFF.md")
+    if not want or not os.path.isfile(path):
+        return "MISMATCH"
+    if rnd.sha256_file(path) == want:
+        return "ok"
+    core = _core_handoff()
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
+        text = f.read()
+    try:
+        back = core.with_front_matter(text, {"status": "sealed", "approved": "false", "approval": "pending"})
+    except core.HandoffError:
+        return "MISMATCH"
+    if rnd.sha256_bytes(back.encode("utf-8")) == want:
+        return "ok"
+    try:
+        with open(os.path.join(folder, "DECISION.json"), encoding="utf-8") as f:
+            decided = json.load(f).get("body_sha256")
+    except (OSError, ValueError, AttributeError):
+        decided = None
+    return "unverifiable" if decided and decided == seal.get("body_sha256") == core.body_sha(text) else "MISMATCH"
+
+
 def check_seal(folder):
     """The checkpoint folder against the SEAL.json `pai handoff seal` wrote (F25): HANDOFF.md, NEXT-PR.md and
-    every evidence file must still have the recorded sha256. -> (ok | MISMATCH | empty | missing, [bad names])."""
+    every evidence file must still have the recorded sha256 (HANDOFF.md: its sealed body, and the recorded
+    handoff_sha256, see handoff_sha_state). -> (ok | MISMATCH | empty | missing, [bad names])."""
     path = os.path.join(folder, "SEAL.json")
     if not os.path.isfile(path):
         return "missing", []
@@ -146,14 +186,11 @@ def check_seal(folder):
         if not os.path.isfile(hp):
             bad.append("HANDOFF.md (missing)")
         else:
-            import sys
-            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            if root not in sys.path:
-                sys.path.insert(0, root)
-            from pai import handoff as core_handoff
             with open(hp, encoding="utf-8", errors="replace") as f:
-                if core_handoff.body_sha(f.read()) != hand_body:
+                if _core_handoff().body_sha(f.read()) != hand_body:
                     bad.append("HANDOFF.md")
+            if not bad and seal.get("handoff_sha256") and handoff_sha_state(folder, seal) == "MISMATCH":
+                bad.append("HANDOFF.md (not the file SEAL.json's handoff_sha256 records)")
     for rel, want in expect.items():
         p = os.path.join(folder, rel)
         if os.path.isabs(rel) or ".." in rel.split("/"):
@@ -279,6 +316,13 @@ def _collect_lane(r, ln, use_jev):
 
 
 def collect_main(a, r, out):
+    if getattr(a, "accept", False):
+        if a.write or a.jev or getattr(a, "write_vault", False):
+            raise rnd.RoundError("--accept only reads: leave out --write, --write-vault and --jev")
+        import round_accept
+        return round_accept.accept_main(a, r, out)
+    if getattr(a, "lane", None) or getattr(a, "only", None) or getattr(a, "require_receipts", False):
+        raise rnd.RoundError("--lane, --only and --require-receipts go with --accept")
     results = [collect_lane(r, ln, a.jev) for ln in r["lanes"]]
     if a.json:
         print(json.dumps({"format": "pai-round-collect", "version": 1, "round": r["round"], "at": rnd.now(),
