@@ -1,10 +1,11 @@
-<!-- pai-prompts/2 begin name=checkpoint version=6 kind=checkpoint vars=RUN_ID,LANE,VAULT,BASE_SHA -->
+<!-- pai-prompts/2 begin name=checkpoint version=7 kind=checkpoint vars=RUN_ID,LANE,VAULT,BASE_SHA -->
 ## checkpoint：每个 Block 结束时交什么
 
 目录：{{VAULT}}/Agent Inbox/{{RUN_ID}}/{{LANE}}/cp-<Block>/，Block 名是 1–16 个字母或数字；final 用 cp-final/。里面必须有：
 - HANDOFF.md：用 pai-handoff/2 格式，包含下面列出的全部 front matter 键和全部段落；
 - NEXT-PR.md：下一步的 PR 计划，格式见 next-pr.md（下面的 ### NEXT-PR.md 一节）；
 - cumulative.patch：相对 {{BASE_SHA}} 的全部改动（含新文件），pai round integrate 打的就是它，这样集成的代码就是封存的代码。在你的 worktree 里生成到草稿夹（D 是草稿夹）：`git diff --binary {{BASE_SHA}} -- . > D/cumulative.patch`，每个还没跟踪的新文件再追加一次 `git diff --no-index --binary /dev/null <文件> >> D/cumulative.patch`（它退出码 1 是正常的）。在 Evidence 里列它。这条 lane 不许用 git 时不生成，在 Summary 写明。
+- 测试回执：写好 cumulative.patch 之后，用 `pai round receipt --dir <草稿夹> --base {{BASE_SHA}} -- <测试命令>` 跑测试，把它写出的 receipts.json 和 test-receipt-N.log 列进 `## Evidence`（pai handoff seal 只复制 Evidence 里的文件）。
 - SEAL.json：由 pai handoff seal 写出，记下 HANDOFF.md、NEXT-PR.md 和 Evidence 文件的 sha256。不要手写；老轮次的 SHA256SUMS 只有 collect 还认。
 草稿（HANDOFF.md、NEXT-PR.md、Evidence 文件）只写在你的工作目录的一个草稿夹里，不放进交接目录。封存：pai handoff seal <项目> <草稿夹/HANDOFF.md> --queue <queue>（第二个 Block 起加 --item <本 Block 最后一个 ID>）。
 先加 --dry-run 看有没有问题；它在交接目录建这个 cp 目录、复制草稿夹里的文件、写 SEAL.json，并把 sha 记进 queue log，所以不必再单独跑 pai queue checkpoint。封存后不再修改。要更正，写进下一个 checkpoint 的 Summary。

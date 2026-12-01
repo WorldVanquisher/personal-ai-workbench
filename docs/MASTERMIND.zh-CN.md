@@ -47,6 +47,8 @@ Version 7（NIGHT-20261130，来自第一次冷启动 A12；worker-base 5，deci
 | P12 | 汇报用 `pai round report --short`；开局 prompt 用 `render --print` 整段贴 | 收尾远超 10 行，prompt 只给了路径 |
 | F22 | seal 和 collect 报告没封存的草稿（`--strict` 拒绝） | |
 
+Version 9（checkpoint 7；配合 gates 线）：checkpoint 带测试回执（`pai round receipt`），mastermind 汇报"可以验收"前跑 `pai round collect --accept`。
+
 Version 8（NIGHT-20261201，来自基准 B3、B4；intake 4，checkpoint 6）新增：
 
 | 条目 | 改动 | 原因 |
@@ -184,6 +186,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 - pai prompt eval 的结果写进 ~/Vault/Agent Inbox/R0-20260101/_eval/。
 - 你的决定：COORDINATOR-LOG.md，每条一行：UTC 时间、决定、理由、撤回办法。
 - 验收时逐份核对：HANDOFF.md 的 Totals 和 queue 一致（pai queue check）；Evidence 的 sha256 能复算；每个数字有来源标签。
+- 汇报"可以验收"之前跑 pai round collect --accept：AUTO-REJECT 的退回给 worker；OWNER 条目要由 owner 看，量可能不小，汇报里按类给数量和验收页路径，仍不超过 10 行。
 - pai round collect 读每个 checkpoint 的 SEAL.json（pai handoff seal 写的；老轮次是 SHA256SUMS）核对封存。collect 和 seal 发现工作目录里有没封存的 HANDOFF.md / NEXT-PR.md 草稿会报 WARNING（--strict 时拒绝）：看到就让 worker 封存，或确认它是废稿。
 - pai round integrate --plan --test 在合并副本上跑项目自己批准的测试检查（项目配置 [review.checks] 的 test：pai init 会从 Makefile、package.json 等探测并写入，改它用 pai init --update --check），不是 PAI 自己的 verify.py。它默认不打任何提议补丁；只有要预览某个提议的效果时才加 --proposals all，输出和 INTEGRATION.md 会写明打了哪些，打进副本不等于批准。
 

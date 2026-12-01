@@ -2,7 +2,7 @@
 
 English | [简体中文](MASTERMIND.zh-CN.md)
 
-`pai/prompts/COORDINATOR.md` (version 8) is the handbook of the session that splits work, hands it
+`pai/prompts/COORDINATOR.md` (version 9) is the handbook of the session that splits work, hands it
 to workers and reports to the owner. v5 comes from the first real-agent rehearsal (R7 repair plan,
 work package W2): a mastermind with no memory followed v4 to the end and showed where the manual and
 real use part ways. This page says what changed and why, what other lanes rely on, and the two
@@ -57,6 +57,9 @@ Version 7 (NIGHT-20261130, from the first cold-start run A12; worker-base 5, dec
 | P11 | `pai round launch --headless --max-budget-usd N`; the launch bullet no longer calls the guard and `pai round answer` "coming soon" | headless runs had no guard and unknown cost |
 | P12 | reports come from `pai round report --short`; the opening prompt is pasted whole from `render --print` | the closing report was far over 10 lines, the prompt was given as a path |
 | F22 | seal and collect report unsealed drafts (`--strict` refuses) | |
+
+Version 9 (checkpoint 7; with the gates lane): checkpoints carry test receipts (`pai round receipt`) and the mastermind runs
+`pai round collect --accept` before reporting "ready".
 
 Version 8 (NIGHT-20261201, from benchmarks B3 and B4; intake 4, checkpoint 6) adds:
 
@@ -235,6 +238,7 @@ produces it, default level. A test compares this block with the real rendering, 
 - pai prompt eval 的结果写进 ~/Vault/Agent Inbox/R0-20260101/_eval/。
 - 你的决定：COORDINATOR-LOG.md，每条一行：UTC 时间、决定、理由、撤回办法。
 - 验收时逐份核对：HANDOFF.md 的 Totals 和 queue 一致（pai queue check）；Evidence 的 sha256 能复算；每个数字有来源标签。
+- 汇报"可以验收"之前跑 pai round collect --accept：AUTO-REJECT 的退回给 worker；OWNER 条目要由 owner 看，量可能不小，汇报里按类给数量和验收页路径，仍不超过 10 行。
 - pai round collect 读每个 checkpoint 的 SEAL.json（pai handoff seal 写的；老轮次是 SHA256SUMS）核对封存。collect 和 seal 发现工作目录里有没封存的 HANDOFF.md / NEXT-PR.md 草稿会报 WARNING（--strict 时拒绝）：看到就让 worker 封存，或确认它是废稿。
 - pai round integrate --plan --test 在合并副本上跑项目自己批准的测试检查（项目配置 [review.checks] 的 test：pai init 会从 Makefile、package.json 等探测并写入，改它用 pai init --update --check），不是 PAI 自己的 verify.py。它默认不打任何提议补丁；只有要预览某个提议的效果时才加 --proposals all，输出和 INTEGRATION.md 会写明打了哪些，打进副本不等于批准。
 
