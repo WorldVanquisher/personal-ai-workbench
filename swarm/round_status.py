@@ -290,8 +290,8 @@ def latest_checkpoint(handoff_dir):
             "restart": restart, "sums": has("SEAL.json") or has("SHA256SUMS")}
 
 
-def queue_totals(work_dir):
-    path = os.path.join(work_dir, "queue")
+def queue_totals(work_dir, queue=None):
+    path = queue or os.path.join(work_dir, "queue")  # ROUND.json's lane `queue` (pai round new), else the usual place
     if not os.path.isfile(path):
         return None
     try:
@@ -394,7 +394,12 @@ def lane_status(ln, tmux, procs):
         row["worktree"], row["changed"] = "missing", None
     cp = latest_checkpoint(ln.get("handoff_dir") or "")
     row["checkpoint"] = cp
-    row["queue"] = queue_totals(ln.get("work_dir") or "")
+    row["queue"] = queue_totals(ln.get("work_dir") or "", ln.get("queue"))
+    if ln.get("headless") or os.path.isfile(os.path.join(ln.get("work_dir") or "", "headless.lock")):
+        import round_headless  # NIGHT-20261130 PFX-011: a run without a window
+        h = ln.get("headless") or {}
+        row["headless"] = {"running": round_headless.running(ln), "runs": h.get("runs", 0), "usd": h.get("usd", 0.0),
+                           "unknown_cost_runs": h.get("unknown_cost_runs", 0), "last_exit": h.get("last_exit")}
     return row
 
 
@@ -425,6 +430,12 @@ def render(r, rows):
                                  ("RC on", (x.get("record") or {}).get("rc"))) if on]
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):
             flags.append("Claude's record: %s" % x["record"]["status"])
+        h = x.get("headless")
+        if h:
+            flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (
+                "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
+                " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
+                h["last_exit"] if h["last_exit"] is not None else "-"))
         q = x.get("queue") or {}
         if q.get("since_checkpoint", 0) >= CHECKPOINT_EVERY:
             flags.append("checkpoint overdue: %d item(s) finished since the %s" % (

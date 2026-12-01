@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""pai round launch LANE --headless: one unattended `claude -p` run of a lane, with the guard, a budget cap and its
+cost on record (NIGHT-20261130, cold start P11).
+
+    pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--write]
+
+For a machine without a person at a terminal: no tmux window, no trust dialog to answer. The command runs in the
+lane's worktree and stays in the foreground until claude ends (run it in the background yourself).
+
+  prompt   ROUND.json's prompt_file, sent on standard input, only while it still has the recorded sha256;
+           --resume continues the lane's last headless session with the resume message of its newest RESTART.md
+  guard    always on: the same hooks as an interactive launch (swarm/round_guard.py); --no-guard is refused
+  budget   required: --max-budget-usd, or `max_budget_usd` under [headless] in round.toml; passed to claude, which
+           stops the run when it is reached. A budget is the owner's decision (manual §6)
+  cost     `total_cost_usd` of claude's JSON result is added to <work_dir>/usage.jsonl (pai round budget reads it) and
+           to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
+  files    <work_dir>/headless/<UTC time>.json (claude's result) and .err
+  ending   Ctrl-C, SIGTERM, SIGHUP or --timeout kill claude's process group; a SIGKILL of this command cannot be
+           caught and leaves claude running
+
+Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
+claude obeys the hooks and the cap, and what it may do in the chosen permission mode, is for the owner to try.
+"""
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+
+import round as rnd
+import round_guard
+import round_launch as rl
+
+DEFAULT_TIMEOUT = 7200.0
+PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
+AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")  # the caller's session, not the lane's
+CONTINUE = "继续：先读你工作目录里的 STATUS.md 和最新 checkpoint 的 RESTART.md（有的话），从停下的地方接着做，直到每个条目都是 done、prototype、blocked 或 owner-only，然后封存 final。无人值守，不要提问，问题写进交接。"
+
+
+def budget_of(a, cfg):
+    value, source = a.max_budget_usd, "--max-budget-usd"
+    if value is None:
+        value, source = ((cfg or {}).get("headless") or {}).get("max_budget_usd"), "round.toml [headless]"
+    if value is None:
+        raise rnd.RoundError("a headless run needs a budget: --max-budget-usd N (or max_budget_usd under [headless] in "
+                             "round.toml). The owner decides the number; nothing was started")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        raise rnd.RoundError("budget %r (%s): a number of US dollars above 0" % (value, source))
+    return float(value), source
+
+
+def lock(ln):
+    """An exclusive lock on the lane's headless run, or None when one is running. Kept open by the caller."""
+    import fcntl
+    os.makedirs(ln["work_dir"], exist_ok=True)
+    f = open(os.path.join(ln["work_dir"], "headless.lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def running(ln):
+    """True while a headless run of this lane holds its lock (for pai round status)."""
+    if not os.path.isfile(os.path.join(ln.get("work_dir") or "", "headless.lock")):
+        return False
+    f = lock(ln)
+    if f is None:
+        return True
+    f.close()
+    return False
+
+
+def prompt_text(r, ln, resume):
+    if resume:
+        sid = (ln.get("headless") or {}).get("session_id")
+        if not sid:
+            raise rnd.RoundError("--resume: lane %s has no headless session on record; start it without --resume" % ln["name"])
+        try:
+            text = rl.next_message(r, ln)[0]
+        except rnd.RoundError:
+            text = CONTINUE
+        return sid, text
+    path = ln.get("prompt_file")
+    if not path or not os.path.isfile(path):
+        raise rnd.RoundError("lane %s has no prompt file: pai round prompt render %s --write" % (ln["name"], ln["name"]))
+    with open(path, "rb") as f:
+        data = f.read()
+    if ln.get("prompt_sha256") and rnd.sha256_bytes(data) != ln["prompt_sha256"]:
+        raise rnd.RoundError("REFUSED: %s changed since it was recorded in ROUND.json (the owner confirmed other text); "
+                             "pai round prompt render %s shows the difference" % (path, ln["name"]))
+    return None, data.decode("utf-8")
+
+
+def command(ln, add_dirs, st, budget, settings, session=None):
+    argv = [rl.claude_program(), "-p", "--output-format", "json", "--max-budget-usd", "%g" % budget, "--settings", settings]
+    for d in add_dirs:
+        argv += ["--add-dir", d]
+    if st["model"]:
+        argv += ["--model", st["model"]]
+    if st["effort"]:
+        argv += ["--effort", st["effort"]]
+    mode = (ln.get("def") or {}).get("permission_mode") or "acceptEdits"
+    if mode not in PERMISSION_MODES:
+        raise rnd.RoundError("permission_mode %r: a headless run takes %s" % (mode, ", ".join(PERMISSION_MODES)))
+    argv += ["--permission-mode", mode]
+    if session:
+        argv += ["--resume", session]
+    return argv
+
+
+def result_of(path):
+    """claude's JSON result (the last JSON object of the output), or None."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    for chunk in [text] + text.splitlines()[::-1]:
+        try:
+            d = json.loads(chunk)
+        except ValueError:
+            continue
+        if isinstance(d, list):
+            d = next((x for x in reversed(d) if isinstance(x, dict) and x.get("type") == "result"), None)
+        if isinstance(d, dict) and ("total_cost_usd" in d or "cost_usd" in d or d.get("type") == "result"):
+            return d
+    return None
+
+
+def run_cost(previous, session, reported):
+    """The cost of this run. claude reports a resumed session's total so far (seen in the A12 records), so the
+    earlier runs of the same session are subtracted; a smaller number is taken as this run's own."""
+    if reported is None:
+        return None
+    before = (previous.get("sessions") or {}).get(session) if session else None
+    return round(reported - before, 6) if isinstance(before, (int, float)) and reported >= before else reported
+
+
+def record(r, name, entry, session, reported):
+    """usage.jsonl for pai round budget, and the lane's `headless` summary in ROUND.json (locked)."""
+    import fcntl
+    path = r["_path"]
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        cur = rnd.load_round(path)
+        ln = rnd.lane(cur, name)
+        h = dict(ln.get("headless") or {})
+        cost = run_cost(h, session, reported)
+        line = dict(entry, at=rnd.now(), source="claude -p headless", session_id=session,
+                    session_total_usd=reported)
+        if cost is not None:
+            line["total_cost_usd"] = cost
+        with open(os.path.join(ln["work_dir"], "usage.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        sessions = dict(h.get("sessions") or {})
+        if session and reported is not None:
+            sessions[session] = reported
+        h.update(runs=int(h.get("runs") or 0) + 1, sessions=sessions, last_exit=entry["exit"],
+                 session_id=session or h.get("session_id"),
+                 usd=round(float(h.get("usd") or 0) + (cost or 0), 6),
+                 unknown_cost_runs=int(h.get("unknown_cost_runs") or 0) + (cost is None))
+        ln["headless"] = h
+        ln["events"] = (ln.get("events") or [])[-199:] + [dict(entry, kind="headless", at=rnd.now(), cost_usd=cost)]
+        rnd.write_atomic(path, rnd.dump_round(cur))
+    return cost, h
+
+
+def launch(r, ln, a, cfg, log):
+    if a.no_guard:
+        raise rnd.RoundError("REFUSED: a headless run always has the guard; --no-guard is for a session you watch")
+    if a.paste_prompt:
+        log("  note     --paste-prompt is not needed: a headless run gets the prompt on standard input")
+    if (ln.get("def") or {}).get("agent", "claude") != "claude":
+        raise rnd.RoundError("lane %s uses %s; --headless runs claude only" % (ln["name"], ln["def"]["agent"]))
+    if not os.path.isdir(ln["worktree"]):
+        raise rnd.RoundError("the worktree %s is missing; pai round new %s %s --write creates it" % (
+            ln["worktree"], r["project"], r["round"]))
+    budget, budget_from = budget_of(a, cfg)
+    log("pai round launch %s --headless%s" % (ln["name"], "" if a.write else "  (preview: add --write)"))
+    add_dirs, l2_refused = rl.l2_gate(r, ln, log, a.allow_stale_l2)
+    st = rl.launch_settings(r, ln, cfg)
+    session, text = prompt_text(r, ln, a.resume)
+    gpath = round_guard.settings_path(ln)
+    argv = command(ln, add_dirs, st, budget, gpath, session)
+    log("  guard    %s (swarm/guard.py hooks, as an interactive launch)" % gpath)
+    log("  budget   %g USD for this run (%s)" % (budget, budget_from))
+    log("  model    %s, effort %s" % (st["model"] or "(claude's default)", st["effort"] or "(claude's default)"))
+    log("  in       %s" % ln["worktree"])
+    log("  command  %s" % " ".join(argv))
+    log("  stdin    %s, sha256 %s" % ("the resume message" if session else ln["prompt_file"],
+                                      rnd.sha256_bytes(text.encode("utf-8"))[:16]))
+    tmux = rl.tmux_for()
+    if tmux.bin:
+        row, w = rl.lane_state(tmux, ln)
+        if w and row.get("agent_pid"):
+            log("  REFUSED: Claude already runs for this lane in %s (pid %s)" % (ln["tmux_target"], row["agent_pid"]))
+            return 1
+    if l2_refused:
+        log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
+        return 1
+    if not a.write:
+        return 0
+    held = lock(ln)
+    if held is None:
+        log("  REFUSED: a headless run of this lane is already going")
+        return 1
+    with held:
+        round_guard.write_settings(r, ln)
+        folder = os.path.join(ln["work_dir"], "headless")
+        os.makedirs(folder, exist_ok=True)
+        import tempfile
+        fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=".json", dir=folder)
+        err_path = out_path[:-5] + ".err"
+        env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+        rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
+                                        "effort": st["effort"], "guard": gpath, "output": out_path})
+        log("  running  (output %s)" % out_path)
+        started, why = time.time(), None
+        with os.fdopen(fd, "wb") as out, open(err_path, "wb") as err:
+            try:
+                p = subprocess.Popen(argv, cwd=ln["worktree"], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                     start_new_session=True)
+            except OSError as e:
+                raise rnd.RoundError("cannot start %s: %s" % (argv[0], e.strerror or e))
+            def stop(signum, frame):  # a caller that ends us (a tool's own time limit) must not leave claude running
+                raise KeyboardInterrupt
+            old = {}
+            if threading.current_thread() is threading.main_thread():
+                old = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGHUP)}
+            try:
+                p.communicate(text.encode("utf-8"), timeout=a.timeout)
+                code = p.returncode
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:
+                why = "interrupted" if isinstance(e, KeyboardInterrupt) else "timeout after %gs" % a.timeout
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                p.wait()
+                code = p.returncode
+            finally:
+                for s, h_ in old.items():
+                    signal.signal(s, h_)
+        res = result_of(out_path) or {}
+        reported = res.get("total_cost_usd", res.get("cost_usd"))
+        reported = float(reported) if isinstance(reported, (int, float)) and not isinstance(reported, bool) else None
+        failed = bool(why) or code != 0 or not res or bool(res.get("is_error"))
+        entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
+                 "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed}
+        cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
+    log("  ended    exit %s%s%s" % (code, ", %s" % why if why else "", ", %s" % res["subtype"] if res.get("subtype") else ""))
+    log("  cost     this run %s; lane total %.4f USD%s" % (
+        "%.4f USD" % cost if cost is not None else "UNKNOWN (no result from claude)", h["usd"],
+        " + %d run(s) of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else ""))
+    if failed:
+        log("  NOT OK   read %s and %s" % (out_path, err_path))
+        return 1
+    log("  next     pai round status; then pai round collect (--resume continues this session)")
+    return 0

@@ -200,7 +200,7 @@ class Upgrade(Base):
     def test_diff_does_not_report_the_chosen_level_as_a_change(self):
         pai("prompt", "ask", "--dest", str(self.dest), "--level", "every", "--write")
         r = pai("prompt", "diff", "COORDINATOR", "--dest", str(self.dest))
-        self.assertIn("COORDINATOR: project v6, library v6, same", r.stdout)
+        self.assertIn("COORDINATOR: project v7, library v7, same", r.stdout)
 
 
 class Edges(Base):
@@ -321,7 +321,9 @@ class BlockB(unittest.TestCase):
     def test_cold_start_and_command_updates_are_in_the_manual(self):
         t = self.packaged("COORDINATOR")
         for needle in ("冷启动", "INTAKE.md", "LANES.toml", "pai round new", "pai round stop", "SEAL.json",
-                       "--by mastermind --quote", "[review.checks]", "--add-dir", "pai round answer", "即将有"):
+                       "--by mastermind --quote", "[review.checks]", "--add-dir", "pai round answer",
+                       "pai round prompt render", "pai round report --short", "--headless --max-budget-usd", "--proposals all",
+                       "类别：owner"):
             self.assertIn(needle, t, needle)
         self.assertLess(t.index("INTAKE.md"), t.index("pai round new --write") if "pai round new --write" in t else len(t))
 

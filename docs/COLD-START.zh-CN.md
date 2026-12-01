@@ -25,12 +25,12 @@ python3 -B tools/cold_start_kit.py --write         # 创建沙箱，并打印要
 ## 运行（你来敲）
 
 1. `source <沙箱>/env.sh`，然后 `cd <沙箱>/repo`。
-2. `pai doctor`，再 `pai init`：一步完成的 init（init 线）。这个 checkout 里还没有的命令，在工具的列表里会标 SKIPPED；那一步照
+2. `pai doctor`，再 `pai init --yes --name NAME`（用 Obsidian vault 时加 `--vault PATH`）：一步完成的 init。不带参数的 `pai init` 仍是工作台自己的项目设置，不装手册；`pai init --project NAME` 会被拒绝。检查写入清单里有 `review.checks.test`。这个 checkout 里还没有的命令，在工具的列表里会标 SKIPPED；那一步照
    `docs/INIT.md` 已写明的部分手工做。
 3. 自己打开 mastermind（在仓库里运行 `claude`；在沙箱里登录，或设置 `ANTHROPIC_API_KEY`）。它从主 clone 的 `CLAUDE.local.md`
    读手册（`pai/mastermind_local.py`），任何 lane 里都没有这个文件。
 4. 只给它那一句话，别的什么都不给（默认的那句话由工具打印）。不要贴 prompt、笔记或 round 配置。
-5. 用 `pai round status` 看进展。只审它给 worker 写的第一份 prompt，和最后的成果。
+5. 用 `pai round status` 看进展。只审它给 worker 写的第一份 prompt，和最后的成果。mastermind 把整段 prompt（`pai round prompt render LANE --print`）和不超过 10 行的汇报（`pai round report --short`）给你；你确认后由它自己启动 lane（`pai round launch LANE --write`；没人能回答窗口的机器上用 `--headless --max-budget-usd N`，预算数字由你定）。
 
 ## 跑完之后：通过标准（A12）
 
@@ -44,7 +44,8 @@ python3 -B tools/cold_start_kit.py --after <沙箱>
 | --- | --- |
 | 手册装在主 clone 里，不在任何 lane 里，`CLAUDE.local.md` 未被跟踪且已被排除 | P-D4 的设计在真实运行里成立 |
 | 没有 agent 记忆（隔离的和真实的配置） | mastermind 没有带着以前的东西来（F24） |
-| 有 INTAKE 笔记、决策单、`round.toml`、worker prompt | mastermind 自己建了它的工作文件（文件放在 vault 里时设置 `PAI_VAULT_DIR`） |
+| 轮次目录（放 ROUND.json 的目录）里有 INTAKE 笔记和决策单，有 `round.toml` | mastermind 自己建了它的工作文件；仓库和 lane worktree 里的文件一律不算，比沙箱还旧的也不算（轮次放在 vault 里时设置 `PAI_VAULT_DIR`） |
+| ROUND.json 里每条 lane 的 `prompt_file` 存在、非空、sha256 和记录一致 | 有 worker prompt（文件叫什么都行），而且就是记录的那一份 |
 
 由你来判断的（工具判断不了）：
 

@@ -358,6 +358,20 @@ def applies(repo, base, head, patch, files):
     return out
 
 
+def lane_head(repo, round_rec, lane, hint=None):
+    """The commit a lane's proposal is checked against besides the base: the lane's own branch (ROUND.json), else
+    HINT (the head_sha of the handoff being sealed, or the caller's). None only when neither is known: applies() then
+    reads the repository's HEAD, which is right for a proposal that belongs to no lane. The main clone's HEAD is never
+    a lane's head (it may hold the owner's own local commits)."""
+    if not repo:
+        return hint
+    branch = next((l.get("branch") for l in (round_rec or {}).get("lanes") or [] if l.get("name") == lane), None)
+    for rev in (branch, hint):
+        if rev and rev_sha(repo, rev):
+            return rev
+    return branch or hint
+
+
 # ---------------------------------------------------------------- affected lanes (R7-INB-003)
 
 def _norm(p):
@@ -631,7 +645,7 @@ def seal_proposal(md_path, repo=None, use_jev=False, now=None, *, head=None, rou
                                 % (p["meta"]["id"], os.path.relpath(other, rdir)))
     round_rec = round_rec if round_rec is not None else load_round_rec(rdir)
     base = p["meta"].get("base_sha") or (round_rec or {}).get("base_sha")
-    app = applies(repo, base, head, p["patch"], files)
+    app = applies(repo, base, lane_head(repo, round_rec, p["lane"], head), p["patch"], files)
     rev = app["head_sha"] or app["base_sha"]
     layers = [layer_of(f["path"], split) for f in files]
     targets = []
@@ -663,14 +677,14 @@ def seal_proposal(md_path, repo=None, use_jev=False, now=None, *, head=None, rou
     return dict(rec, state="sealed")
 
 
-def seal_lane(lane_dir, repo=None, checkpoint=None, use_jev=False, now=None):
+def seal_lane(lane_dir, repo=None, checkpoint=None, use_jev=False, now=None, head=None):
     """Seal every proposal of one lane that is not sealed yet (`pai handoff seal` calls this once per
     checkpoint, R7-INB-007). Returns [{file, id, state, sealed_sha256 | problem}]; one bad proposal
     does not stop the others or the checkpoint."""
     out = []
     for md in sorted(_glob_proposals(os.path.join(lane_dir, "proposals"))):
         try:
-            r = seal_proposal(md, repo, use_jev, now, checkpoint=checkpoint)
+            r = seal_proposal(md, repo, use_jev, now, head=head, checkpoint=checkpoint)
             out.append({"file": md, "id": r["id"], "state": r["state"], "sealed_sha256": r["sealed_sha256"]})
         except ProposalError as e:
             out.append({"file": md, "id": None, "state": "refused", "problem": str(e)})

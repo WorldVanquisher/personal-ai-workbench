@@ -80,6 +80,8 @@ def demo_env(demo, pai_root, sock, n=""):
     st = os.path.join(demo, "state" + n)
     env = {"HOME": os.path.join(demo, "home" + n), "PATH": path, "LANG": "C.UTF-8", "TERM": os.environ.get("TERM") or "xterm",
            "PYTHONPATH": pai_root, "PAI_WORKBENCH_HOME": os.path.join(st, "config"),
+           # the core configuration stays in the demo: `pai round new` writes it, else into this checkout's pai.local.toml
+           "PAI_CONFIG": os.path.join(st, "config", "pai.toml"),
            "PAI_WORKBENCH_DATA": os.path.join(st, "data"), "PAI_SWARM_HOME": os.path.join(st, "swarm"),
            "CLAUDE_CONFIG_DIR": os.path.join(st, "claude"), "CODEX_HOME": os.path.join(st, "codex"),
            "PAI_JEV_CREDENTIAL_STORE": "none", "PAI_GUIDED_DEMO": demo, "GIT_CONFIG_NOSYSTEM": "1",

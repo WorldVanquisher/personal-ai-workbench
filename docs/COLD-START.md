@@ -26,12 +26,17 @@ is not a cold start; if one exists the kit stops (exit 1) and names the files.
 ## The run (you type this)
 
 1. `source <sandbox>/env.sh`, then `cd <sandbox>/repo`.
-2. `pai doctor`, then `pai init`: the one-step init (init lane). A command that this checkout does not have yet is shown as SKIPPED in the
+2. `pai doctor`, then `pai init --yes --name NAME` (add `--vault PATH` for an Obsidian vault): the one-step init. A bare
+   `pai init` is still the workbench's own project setup and installs no manual; `pai init --project NAME` is refused. Check
+   that the write list names `review.checks.test`. A command that this checkout does not have yet is shown as SKIPPED in the
    kit's list; do that step by hand as far as it is documented in `docs/INIT.md`.
 3. Open the mastermind yourself (`claude` in the repository; log in inside the sandbox, or set `ANTHROPIC_API_KEY`). It reads the manual from
    `CLAUDE.local.md` of the main clone (`pai/mastermind_local.py`), and no lane has that file.
 4. Give it the one sentence and nothing else (the default is printed by the kit). Do not paste a prompt, notes or a round configuration.
-5. Watch with `pai round status`. Review only the first prompt it writes for its workers, and the result at the end.
+5. Watch with `pai round status`. Review only the first prompt it writes for its workers, and the result at the end. The
+   mastermind shows the whole prompt (`pai round prompt render LANE --print`) and a report of at most 10 lines
+   (`pai round report --short`); after your confirmation it launches the lanes itself (`pai round launch LANE --write`, or
+   `--headless --max-budget-usd N` where nobody can answer a window: the budget is your number).
 
 ## After: the criteria (A12)
 
@@ -45,7 +50,8 @@ Checked by the kit (exit 0 only if all pass):
 | --- | --- |
 | manual installed in the main clone, not in any lane, `CLAUDE.local.md` untracked and excluded | the P-D4 design held in a real run |
 | no agent memory, isolated and real config | the mastermind did not carry anything over (F24) |
-| an INTAKE note, a decision sheet, `round.toml`, a worker prompt exist | the mastermind built its own working files (set `PAI_VAULT_DIR` if they live in a vault) |
+| an INTAKE note and a decision sheet in a round folder (the folder of a ROUND.json), `round.toml` | the mastermind built its own working files; files of the repository or a lane worktree never count, nor does anything older than the sandbox (set `PAI_VAULT_DIR` if the rounds live in a vault) |
+| every lane's `prompt_file` in ROUND.json exists, is not empty and has the recorded sha256 | there is a worker prompt, whatever its file is called, and it is the one on record |
 
 Judged by you (the kit cannot):
 

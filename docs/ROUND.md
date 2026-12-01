@@ -119,7 +119,7 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
 ```
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
@@ -168,6 +168,37 @@ the round's project name (`[project.NAME] core_project = "KEY"` in round.toml na
    whose L2 is refused (for example your own CLAUDE.local.md is already there) is reported as `REFUSED`, the others
    go on, and the exit code is 1. `--no-l2` skips the L2 files.
 
+8. **Worker prompt and queue** (for every lane with a definition):
+   - **Queue**: `<work_dir>/queue` (`pai queue`), one item per LANES.toml item, a checkpoint after every 10th item and after the
+     last; titles come from INTAKE.md or the lane text where they name the ID. ROUND.json records it as the lane's `queue`;
+     `status`, `collect`, `budget` and the L2 use that file. An existing queue is never rewritten (a re-run reports it).
+   - **Prompt**, when there is no `--prompt` note (and none in round.toml): the library's `worker-base` (the project's copy in
+     `<vault>/PAI/prompts` when it is there) plus the lane part generated from the definition; see *pai round prompt render*.
+     Written to `<work_root>/prompts/<lane>.txt` (mode 0600), with its sha256 in ROUND.json. A lane without a definition
+     gets none, and the preview says so.
+   - The prompt is checked for unfilled placeholders and for one rule stated two ways; either refuses the whole write
+     (`--allow-conflicts` when the check is wrong).
+
+## pai round prompt render
+
+```
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+```
+
+One step from the round's record to the text a worker gets; nothing is assembled by hand.
+
+- **Sources**: the `--prompt` note of the round, split and filled as above; else `worker-base` plus the lane part (name, goal,
+  items and titles, queue, files, reading list, checks, the lane's `overrides`, how to seal and finish). Text you want to add
+  for one lane goes into `<vault>/Agent Inbox/<ROUND>/_prompt/<lane>.md`.
+- **Braces**: known `{{NAME}}` placeholders are filled in the library text and in your text; an unknown one is refused.
+  `${{ matrix.os }}`, `{{ spaced }}`, `{{lower}}` and `\{{NAME}}` stay literal.
+- **One rule, two values** (prompt and L2 together): base commit, worktree, branch, work folder, handoff folder, lane name;
+  whether git may be run, whether the worker commits, whether it asks the owner; and lines `- rule KEY: VALUE`. The check
+  reads wording patterns, so it can miss a contradiction said another way. A lane that may run no git at all says
+  `git = "none"` in LANES.toml (the base text then says so itself) instead of adding an override against it.
+- `--print` puts the whole prompt on standard output (the report goes to standard error): this is the text the owner confirms.
+- `--write` rewrites the prompt file and records the new sha256; `CHANGED` means the owner has to confirm again.
+
 ## pai round status
 
 ```
@@ -185,7 +216,7 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 | l2 | the lane's L2 ([LANES.md](LANES.md)): `ok`, `stale` (AGENTS.md or the lane's LANES.toml entry changed since it was written), `edited` (by hand), `missing`, `dirty` (git sees it), `error`, or `-` for a lane without a LANES.toml definition; error lines follow under the lane |
 | guard | `on` when the running Claude was started with the lane's guard file (see launch), `off` when it was not, `-` without a Claude |
 | checkpoint | the newest `cp-*` in the lane's handoff folder; `+R` when it has RESTART.md |
-| queue | Totals and the next item of `<work_dir>/queue` |
+| queue | Totals and the next item of the lane's `queue` (ROUND.json; else `<work_dir>/queue`) |
 
 The round is found from, in order: the argument, `$PAI_ROUND`, or the newest open ROUND.json
 under `$VAULT/Agent Inbox`. `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
@@ -309,6 +340,7 @@ prompt.
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -352,6 +384,26 @@ Each step is recorded in `<work_dir>/round-dispatch.json`, using dispatch.py's w
 - Nothing is pasted while the trust dialog is on screen: the keys would answer it.
 - If the trust dialog appears, or the Claude process changes, between the paste and Enter, Enter
   is not pressed and the record becomes `unknown`.
+
+### Headless: no terminal, no trust dialog
+
+`--headless` runs the lane once as `claude -p --output-format json` in its worktree and waits for it (put it in the background
+yourself). It is for a machine where nobody can answer an interactive window.
+
+| | |
+|---|---|
+| prompt | ROUND.json's `prompt_file` on standard input; refused when its sha256 no longer matches |
+| guard | always (`--settings`, the same hooks); `--no-guard` is refused |
+| budget | required: `--max-budget-usd N`, or `[headless] max_budget_usd` in round.toml; passed to claude. The owner decides the number |
+| permission mode | the lane's `permission_mode`, else `acceptEdits`; never a bypass flag |
+| refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
+| record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
+| `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |
+| `--timeout` | default 7200 s; the process group is killed, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+
+`pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
+real Claude Code honours the hooks and the cap, how it reports a resumed session's cost, and which commands it may run in that
+permission mode are for the owner to try.
 
 ### tmux version and bracketed paste
 
@@ -535,7 +587,7 @@ table stays the rule, matching how JEV is used elsewhere in PAI (a second opinio
 
 ```
 pai decide list FILE.md [--open] [--json]
-pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--note TEXT] [--write]
+pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--by owner|mastermind --quote WORDS] [--note TEXT] [--write]
 ```
 
 A decision is a checkbox item with a bold ID, `- [ ] **D4 标题**：问题`. Its indented lines can
@@ -553,11 +605,37 @@ indented lines.
   else in the file changes;
 - the write is atomic and is refused if the file changed while answering.
 
+**Who may tick what.** `--by mastermind --quote "<the owner's words>"` records an answer the owner gave in words; an agent
+session cannot answer as the owner. When the words do not seem to be about the decision (they name neither it nor the
+chosen letter, do not delegate to the recommendation that was chosen, and share no two words with the question), pai
+warns and writes that into the record.
+
+**Owner only**: budget and paid use, and everything in manual §6 (commit, push, merge, release, deploy; approving a
+handoff or PR plan; deleting branches or worktrees; trust, login, keys, permission rules, `/clear`), plus any item with a
+line `- 类别：owner`. These are refused for `--by mastermind` and from an agent session by every route (command, web page,
+note). On the command line the owner confirms by typing the decision's ID at a terminal; or they tick the box in the sheet.
+`pai decide list` marks them `owner only`. The category is read from the title, the question and `类别`: an item that hides
+its subject is not caught, and nothing stops a program from editing the file directly.
+
+## pai round report
+
+```
+pai round report [ROUND.json] [--short]
+```
+
+At most 10 lines for the owner, from files only: prepared / not finished / all lanes sealed final; one line per lane (items,
+checkpoint, seal); the prompts and their sha256 before a launch, the integration result after; open decisions (and which only
+the owner can tick); what the owner does next. It never says the result is accepted.
+
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write]
+pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
+
+A `HANDOFF.md` or `NEXT-PR.md` under a lane's work folder that no seal of the lane records (F22) is reported as
+`WARNING n unsealed draft(s)`; with `--strict` the command exits 1 and writes nothing. `pai handoff seal` does the same for
+the queue's folder.
 
 For each lane's newest `cp-*`:
 - **The seal** (column `sums`): the checkpoint's `SEAL.json` (what `pai handoff seal` writes) is checked against HANDOFF.md,
@@ -790,7 +868,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|none] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 This is a rehearsal of the merge, on a scratch copy and never on a branch. It reads only from the
@@ -802,7 +880,9 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
    - the `cumulative.patch` of its newest checkpoint (`cp-*` or `final`);
    - for a lane that seals without one, its worktree's `git diff BASE` plus untracked files.
      This is read-only, and the report labels it `worktree (… has no cumulative.patch)`;
-2. then every lane's `proposals/*.patch`, lane by lane (skip them with `--proposals none`).
+2. proposals are **not** applied by default: nobody has approved them. `--proposals all` then applies every lane's
+   `proposals/*.patch`, lane by lane. Either way the output and INTEGRATION.md name each one, applied or not
+   (`proposals_not_applied` in INTEGRATION.json).
 
 **How it is applied**:
 - `git archive BASE` goes into `<work_root>/integrate/<time>-<random>/tree`, plus a pristine

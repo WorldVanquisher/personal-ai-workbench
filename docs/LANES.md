@@ -46,6 +46,7 @@ contracts = []                                       # empty: taken from AGENTS-
 | `checks` | lane | no | `[["name", "command"], ...]`, run before every checkpoint |
 | `contracts` | lane | no | L1 contract files for this lane; empty = derived from the repository's `AGENTS-SPLIT.json` |
 | `agent` | lane | no | `claude` (default) or `codex` |
+| `git` | lane | no | `read-only` (default: the worker prompt allows read-only git) or `none` (the prompt says no git or gh at all) |
 | `permission_mode`, `model`, `effort` | lane | no | for `pai round launch` |
 | `decisions_worker` | lane | no | which of implementation, testing, design the worker decides; the rest is the owner's |
 | `add_dirs` | lane | no | folders outside the worktree the agent may use; `{handoff_dir}`, `{work_dir}`, `{worktree}`, `{state_dir}`, `{vault}` are filled in |
@@ -56,6 +57,9 @@ backslashes, points into `.git` or has a `{placeholder}`; `items` are not full I
 prefix; a key is unknown (a typo such as `scope.wirte` is an error, not ignored); `agent` is not claude or codex.
 
 ## What it becomes
+
+`pai round new` also creates the lane's queue (`<work_dir>/queue`, ROUND.json `queue`) from `items` and, without a round
+prompt note, renders the lane's worker prompt from this definition ([ROUND.md](ROUND.md), *pai round prompt render*).
 
 ROUND.json, per lane (format `pai-round/1`, see [ROUND.md](ROUND.md)):
 

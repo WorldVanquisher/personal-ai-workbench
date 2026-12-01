@@ -114,7 +114,7 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
 ```
 
 不带 `--write` 时它只预览，有东西挡路时退出码是 1。
@@ -147,6 +147,29 @@ pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--pro
    带 `--write` 时，每条已定义的 lane 的 L2 在它的 worktree 之后写出（`l2  LANE  wrote | unchanged ...`）；L2 被拒绝的 lane
    （例如你自己的 CLAUDE.local.md 已经在那里）会报告为 `REFUSED`，其余的继续，退出码是 1。`--no-l2` 跳过 L2 文件。
 
+8. **Worker prompt 和 queue**（每条有定义的 lane）：
+   - **queue**：`<work_dir>/queue`（`pai queue`），LANES.toml 的每个条目一项，每 10 项和最后一项设 checkpoint；INTAKE.md 或 lane 文字里写了该 ID 标题的就用它。
+     ROUND.json 记为这条 lane 的 `queue`，`status`、`collect`、`budget` 和 L2 都用这个文件。已有的 queue 绝不重写（重跑时只报告）。
+   - **prompt**：没有 `--prompt` 笔记（round.toml 里也没有）时，用库里的 `worker-base`（vault 的 `<vault>/PAI/prompts` 里有就用那份）加按定义生成的 lane 部分，见下面的 *pai round prompt render*。
+     写到 `<work_root>/prompts/<lane>.txt`（mode 0600），sha256 记进 ROUND.json。没有定义的 lane 没有 prompt，预览会说明。
+   - 渲染结果检查没填的占位符和"同一条规则两种写法"，任一项都拒绝整次写入（检查错了时用 `--allow-conflicts`）。
+
+## pai round prompt render
+
+```
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+```
+
+一步从轮次记录得到发给 worker 的全文，不手工拼接。
+
+- **来源**：轮次的 `--prompt` 笔记（按上面的规则拆分、填充）；否则 `worker-base` 加 lane 部分（线名、目标、条目和标题、queue、文件范围、开工要读的文件、检查、本 lane 的 `overrides`、怎么封存和收尾）。
+  要给某条 lane 补充的话写进 `<vault>/Agent Inbox/<ROUND>/_prompt/<lane>.md`。
+- **花括号**：库文本和你写的文本里认识的 `{{NAME}}` 会填上；不认识的拒绝。`${{ matrix.os }}`、`{{ spaced }}`、`{{lower}}` 和 `\{{NAME}}` 原样保留。
+- **同一规则两个值**（prompt 和 L2 一起查）：基线、worktree、分支、工作目录、交接目录、线名；能不能运行 git、worker 是否 commit、是否向 owner 提问；以及 `- rule 键: 值` 这样的行。
+  它按措辞匹配，换一种说法的矛盾可能查不出。一条 lane 完全不许用 git 时，在 LANES.toml 写 `git = "none"`（base 文本随之改写），不要另写一条相反的 override。
+- `--print` 把整段 prompt 输出到标准输出（报告走标准错误）：owner 确认的就是这段。
+- `--write` 重写 prompt 文件并记录新的 sha256；出现 `CHANGED` 表示要让 owner 重新确认。
+
 ## pai round status
 
 ```
@@ -164,7 +187,7 @@ pai round status [ROUND.json | STATE_DIR] [--json] [--board]
 | l2 | 这条 lane 的 L2（[LANES.md](LANES.zh-CN.md)）：`ok`、`stale`（写出之后 AGENTS.md 或这条 lane 的 LANES.toml 条目变了）、`edited`（被手改过）、`missing`、`dirty`（git 看得到它）、`error`，没有 LANES.toml 定义的 lane 是 `-`；错误行跟在这条 lane 下面 |
 | guard | 正在运行的 Claude 是带着这条 lane 的 guard 文件启动的就是 `on`（见 launch），不是就是 `off`，没有 Claude 时是 `-` |
 | checkpoint | lane 的 handoff 文件夹里最新的 `cp-*`；有 RESTART.md 时加 `+R` |
-| queue | `<work_dir>/queue` 的合计和下一项 |
+| queue | 这条 lane 的 `queue`（ROUND.json；否则 `<work_dir>/queue`）的合计和下一项 |
 
 这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
 `name_ok` 和 `why`，以及 `l2` 和 `l2_problems`（`[{level, code, message}]`，来自 `pai round l2 LANE --check`）。
@@ -271,6 +294,7 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
 ```
 
 - `claude --model M --effort E` 来自这条 lane 的 `model` / `effort`（LANES.toml），否则是 `[routing.lanes.<lane>]`，再否则是
@@ -328,6 +352,23 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 测试覆盖了两条路径。`test_round_launch` 和 `test_round_inject` 对真实的
 tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`InjectTmux36`），这个包装器的 `tmux -V` 说是 3.6，
 并把 `#{bracket_paste_flag}` 清空，就像 3.6 那样。
+
+### 无头运行：没有终端，也没有信任框
+
+`--headless` 在 lane 的 worktree 里用 `claude -p --output-format json` 跑一次并等它结束（要放后台就自己放）。用在没人能回答交互窗口的机器上。
+
+| | |
+|---|---|
+| prompt | ROUND.json 的 `prompt_file` 走标准输入；sha256 对不上就拒绝 |
+| 守卫 | 总是挂上（`--settings`，同一套 hook）；`--no-guard` 被拒绝 |
+| 预算 | 必须给：`--max-budget-usd N`，或 round.toml 的 `[headless] max_budget_usd`；传给 claude。数字由 owner 定 |
+| 权限模式 | lane 的 `permission_mode`，否则 `acceptEdits`；绝不加绕过权限的参数 |
+| 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
+| 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
+| `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
+| `--timeout` | 默认 7200 秒，超时杀掉整个进程组；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
+
+`pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
 
 ## pai round next
 
@@ -476,7 +517,7 @@ docs    = { who = "worker", model = "haiku", effort = "low" }
 
 ```
 pai decide list FILE.md [--open] [--json]
-pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--note TEXT] [--write]
+pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--by owner|mastermind --quote WORDS] [--note TEXT] [--write]
 ```
 
 一个决策是一个带粗体 ID 的复选框条目，`- [ ] **D4 标题**：问题`。它缩进的行可以带这些字段：`选项`、`取舍`、`推荐`、`默认`、`阻塞`。
@@ -490,11 +531,25 @@ pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--note TEXT] [--write]
 - 带 `--write` 时，勾上复选框并添加 `- 回答：CHOICE（by pai decide, <UTC>）`；文件里其他任何东西都不变；
 - 写入是原子的，如果文件在回答期间变了就拒绝。
 
+**谁能勾什么。** `--by mastermind --quote "<owner 原话>"` 记录 owner 口头给的回答；agent 会话不能以 owner 身份回答。引文看起来和这条决策无关时（没提编号和所选字母，不是"按推荐"且选的正是推荐项，和问题也没有两个相同的词），pai 会警告并写进记录。
+
+**只有 owner 能勾**：预算和付费，以及手册 §6 的事（commit、push、合并、发布、部署；批准交接或 PR 计划；删除分支或 worktree；信任提示、登录、key、放行规则、`/clear`），再加任何带 `- 类别：owner` 的条目。`--by mastermind` 和 agent 会话（命令、网页、笔记三条路）都会被拒。命令行上 owner 要在终端里输入决策编号确认；或者直接在决策单里勾。`pai decide list` 会标 `owner only`。类别从标题、问题和 `类别` 读出：故意不写主题的条目识别不到，也挡不住程序直接改文件。
+
+## pai round report
+
+```
+pai round report [ROUND.json] [--short]
+```
+
+给 owner 的不超过 10 行汇报，只读文件：已备好 / 没做完 / 全部 lane 已封存 final；每条 lane 一行（条目、checkpoint、封存）；启动前给出 prompt 和 sha256，启动后给集成结果；未回答的决策（以及哪些只有 owner 能勾）；owner 下一步。它从不说结果已验收。
+
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write]
+pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
+
+lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记录过（F22）时报 `WARNING n unsealed draft(s)`；加 `--strict` 时退出码 1 且什么都不写。`pai handoff seal` 对 queue 所在目录做同样检查。
 
 对每条 lane 最新的 `cp-*`：
 - **seal**（列 `sums`）：checkpoint 的 `SEAL.json`（`pai handoff seal` 写的）会对照 HANDOFF.md、
@@ -710,7 +765,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|none] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 这是对 merge 的一次演练，在一份临时副本上进行，绝不在分支上。它只从
@@ -722,7 +777,7 @@ pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|non
    - 它最新 checkpoint（`cp-*` 或 `final`）的 `cumulative.patch`；
    - 对于 seal 时没有它的 lane，用它 worktree 的 `git diff BASE` 加上未跟踪的文件。
      这是只读的，报告会把它标为 `worktree (… has no cumulative.patch)`；
-2. 然后是每条 lane 的 `proposals/*.patch`，一条 lane 接一条 lane（用 `--proposals none` 跳过它们）。
+2. 提议默认**不打**：它们没有被批准。加 `--proposals all` 才按 lane 打所有 `proposals/*.patch`。两种情况输出和 INTEGRATION.md 都逐个写明打了或没打（INTEGRATION.json 里是 `proposals_not_applied`）。
 
 **怎么应用**：
 - `git archive BASE` 进入 `<work_root>/integrate/<time>-<random>/tree`，旁边还有一份原样的

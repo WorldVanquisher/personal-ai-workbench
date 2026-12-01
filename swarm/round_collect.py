@@ -36,6 +36,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -189,8 +190,8 @@ def check_sums(folder):
     return ("ok" if not bad and lines else "MISMATCH" if bad else "empty"), bad
 
 
-def check_items(handoff_text, work_dir):
-    qpath = os.path.join(work_dir or "", "queue")
+def check_items(handoff_text, work_dir, queue=None):
+    qpath = queue or os.path.join(work_dir or "", "queue")
     if not os.path.isfile(qpath):
         return "no queue", []
     try:
@@ -216,7 +217,25 @@ def check_items(handoff_text, work_dir):
     return label, problems[:5]
 
 
+def drafts(ln):
+    """F22: the lane's drafts that no seal records ([] without a work folder or without pai.handoff)."""
+    if not os.path.isdir(ln.get("work_dir") or ""):
+        return []
+    from pai import handoff
+    return handoff.unsealed_drafts(ln["work_dir"], ln.get("handoff_dir") or "")
+
+
 def collect_lane(r, ln, use_jev):
+    res = _collect_lane(r, ln, use_jev)
+    left = drafts(ln)
+    if left:
+        res["unsealed_drafts"] = left
+        warn = "WARNING %d unsealed draft(s) in the work folder: %s" % (len(left), ", ".join(left[:3]))
+        res["note"] = warn if res["note"] in ("ok", "no checkpoint yet") else res["note"] + "; " + warn
+    return res
+
+
+def _collect_lane(r, ln, use_jev):
     cp = rs.latest_checkpoint(ln.get("handoff_dir") or "")
     res = {"lane": ln["name"], "checkpoint": cp["name"] if cp else None}
     if not cp:
@@ -228,7 +247,7 @@ def collect_lane(r, ln, use_jev):
     with open(hpath, encoding="utf-8", errors="replace") as f:
         text = f.read()
     res["handoff_sha256"] = rnd.sha256_bytes(text.encode("utf-8"))
-    res["items"], res["items_problems"] = check_items(text, ln.get("work_dir"))
+    res["items"], res["items_problems"] = check_items(text, ln.get("work_dir"), ln.get("queue"))
     res["totals_line"] = bool(re.search(r"^\s*(\*\*)?totals?(\*\*)?\s*:", text, re.I | re.M))
     res["evidence_sha_rows"] = len(SHA64.findall(text))
     notes = []
@@ -270,6 +289,12 @@ def collect_main(a, r, out):
             print("  %-10s %-8s sums %-9s items %-9s jev %-12s %s" % (x["lane"], x["checkpoint"] or "-", x["sums"],
                                                                        x.get("items", "-"), str(x["jev_verdict"]).split(" (")[0],
                                                                        x.get("note", "")), file=out)
+    refused = getattr(a, "strict", False) and any(x.get("unsealed_drafts") for x in results)
+    if refused:
+        print("REFUSED: --strict: unsealed drafts (above)%s" % (
+            "; nothing was written" if a.write or getattr(a, "write_vault", False) else ""),
+            file=sys.stderr)
+        return 1
     if a.write:
         rnd.write_atomic(os.path.join(r["state_dir"], "COLLECT.json"),
                          json.dumps({"format": "pai-round-collect", "version": 1, "round": r["round"], "at": rnd.now(),
@@ -308,7 +333,7 @@ def lane_usage(r, ln, jev_usd_per_mtok):
         u["jev_tokens"] += int(d.get("input_tokens") or 0) + int(d.get("output_tokens") or 0)
     u["jev_usd"] = u["jev_tokens"] * jev_usd_per_mtok / 1e6
     u["usd"] = round(u["claude_p_usd"] + u["rc_usd"] + u["jev_usd"], 4)
-    q = rs.queue_totals(ln["work_dir"]) or {}
+    q = rs.queue_totals(ln["work_dir"], ln.get("queue")) or {}
     u["done"] = int(q.get("done") or 0) + int(q.get("prototype") or 0)
     u["todo"] = int(q.get("todo") or 0) + int(q.get("doing") or 0)
     return u

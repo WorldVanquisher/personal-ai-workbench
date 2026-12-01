@@ -97,5 +97,16 @@ class GuideRound(unittest.TestCase):
         self.assertEqual(self.guide("cleanup", os.path.join(self.tmp, "mine")).returncode, 2)
 
 
+class DemoIsolation(unittest.TestCase):
+    def test_the_demo_keeps_the_core_configuration_inside_the_demo(self):
+        import shutil
+        import tempfile
+        import guide
+        demo = tempfile.mkdtemp(prefix="pai-demo-env-")
+        self.addCleanup(shutil.rmtree, demo, True)
+        env = guide.demo_env(demo, "/nowhere", "")
+        self.assertTrue(env["PAI_CONFIG"].startswith(demo + os.sep), env["PAI_CONFIG"])
+
+
 if __name__ == "__main__":
     unittest.main()

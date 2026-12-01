@@ -63,7 +63,8 @@ class LoopTwoLanes(unittest.TestCase):
         os.chmod(self.claude, 0o755)
         tools = [os.path.dirname(shutil.which(t)) for t in ("git", "tmux", "ps", "bash") if shutil.which(t)]
         self.sock = os.path.join(self.tmp, "t.sock")
-        self.env = {"HOME": self.home, "PATH": os.pathsep.join(dict.fromkeys(tools + ["/usr/bin", "/bin"])), "LANG": "C.UTF-8",
+        # PAI_CONFIG: `pai round new` writes the core configuration; without this it would write the checkout's pai.local.toml
+        self.env = {"PAI_CONFIG": os.path.join(self.tmp, "core.toml"), "HOME": self.home, "PATH": os.pathsep.join(dict.fromkeys(tools + ["/usr/bin", "/bin"])), "LANG": "C.UTF-8",
                     "TERM": "xterm", "PAI_ROUND_CLAUDE": self.claude, "PAI_ROUND_SHELL": shutil.which("bash"),
                     "FAKE_ROUND_DIR": self.fake, "PAI_SWARM_TMUX": shutil.which("tmux"), "PYTHONPATH": ROOT,
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
@@ -149,11 +150,8 @@ class LoopTwoLanes(unittest.TestCase):
             self.git(wt, "commit", "-q", "-m", "%s: add %s" % (name, rel))
             self.assertEqual(self.git(wt, "status", "--porcelain"), "", "%s is clean after its commit" % name)
             ids = ["%s-%03d" % (pre, n) for n in (1, 2, 3)]
-            lst = os.path.join(work, "items.md")
-            with open(lst, "w", encoding="utf-8") as f:
-                f.write("".join("%s. item %d of %s\n" % (i, n, name) for n, i in enumerate(ids, 1)))
-            q = os.path.join(work, "queue.json")
-            self.pai("queue", "init", q, "--from", lst, "--name", "%s-%s" % ("R-DEMO", name), "--checkpoint", ids[-1], "--write")
+            q = ln["queue"]  # PFX-003: pai round new already made the lane's queue; the worker only marks it
+            self.assertEqual(q, os.path.join(work, "queue"))
             os.makedirs(os.path.join(work, "cp-A"), exist_ok=True)
             ev = os.path.join(work, "cp-A", "tests-A.txt")
             with open(ev, "w", encoding="utf-8") as f:
@@ -270,7 +268,8 @@ class LoopTwoLanes(unittest.TestCase):
         out = c.stdout + c.stderr
         for ln in self.r["lanes"]:
             self.assertFalse(os.path.exists(ln["worktree"]) and self.git(ln["worktree"], "status", "--porcelain"), out)
-        self.assertNotIn("todo", out.lower().split("queue")[-1] if "queue" in out.lower() else "")
+        self.assertIn("done 3, prototype 0, blocked 0, owner-only 0, doing 0, todo 0", out)  # the lanes' own queues
+        self.assertNotIn("没有 queue", out)
         self.assertEqual(c.returncode, 0, out)
         self.assertEqual(self.rnd.load_round(os.path.join(self.rdir, "ROUND.json")).get("status"), "closed", out)
         for ln in self.r["lanes"]:  # branches stay: every commit stays reachable

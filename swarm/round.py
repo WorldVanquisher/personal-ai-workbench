@@ -3,7 +3,9 @@
     pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--prompt FILE] [--write]   preview, or create
     pai round l2 LANE [--write | --check]       one lane's L2 (CLAUDE.local.md / AGENTS.override.md), docs/LANES.md
     pai round status [ROUND.json] [--json]       one line per lane: session, window, state, worktree, checkpoint, queue
+    pai round prompt render LANE [--print] [--write]  a lane's worker prompt in one step, checked
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
+    pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
@@ -16,6 +18,7 @@
     pai round collect [--jev]                    verify each lane's handoff (SHA256SUMS), update the board
     pai round prplan LANE [--out PLAN.json]      a lane's NEXT-PR.md as a pai worktree publish preview
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
+    pai round report [--short]                   the owner's report in at most 10 lines
     pai round web                                the read-only board in the browser (loopback only)
 
 A round is described by one file, ROUND.json (format pai-round/1, see docs/ROUND.md), kept with
@@ -477,12 +480,51 @@ def plan_new(a, cfg):
             lane_l2.attach_defs(r, ldoc, lanes_how)
         except lane_l2.L2Error as e:
             raise RoundError(str(e))
+    # PFX-001..003 (cold start P1-P3): a lane with a definition gets its queue and, without a round prompt note,
+    # its worker prompt (worker-base + the lane part), checked for one rule stated two ways.
+    import round_prompt
+    queues, clashes = {}, []
+    for ln in r["lanes"]:
+        if ln.get("def") is None:
+            continue
+        ln["queue"] = os.path.join(ln["work_dir"], "queue")
+        queues[ln["name"]] = round_prompt.queue_plan(r, ln)
+    if a.set:
+        bad = [kv for kv in a.set if not re.fullmatch(r"[A-Z_]+=.*", kv, re.S)]
+        if bad:
+            raise RoundError("--set %r: NAME=VALUE with NAME in upper case" % bad[0])
+        r["set"] = dict(kv.partition("=")[::2] for kv in a.set)
+    for ln in r["lanes"]:
+        if ln.get("def") is None:
+            continue
+        if prompt_abs:
+            text = prompts.get(ln["name"])
+            if text is None:
+                continue
+            try:
+                l2_text = lane_l2.render_body(r, ln, ln["def"], lane_l2._contracts(ln["def"], None))[0]
+            except lane_l2.L2Error as e:
+                raise RoundError(str(e))
+            clashes += ["%s: %s" % (ln["name"], c) for c in round_prompt.conflicts([("prompt", text), ("L2", l2_text)])]
+            continue
+        res = round_prompt.render_lane(r, ln)
+        text = prompts[ln["name"]] = res["text"]
+        missing = sorted(set(missing) | set(res["missing"]))
+        clashes += ["%s: %s" % (ln["name"], c) for c in res["conflicts"]]
+        ln.update(prompt_file=os.path.join(work, "prompts", ln["name"] + ".txt"),
+                  prompt_sha256=sha256_bytes(text.encode("utf-8")), prompt_source=res["source"])
     actions = worktree_actions(r)
     core = core_plan(r, pc.get("core_project"), bool(getattr(a, "no_core_config", False)))
     core["round"] = r["round"]
     if core["state"] != "skipped":
         r["core_config"] = {"path": core["path"], "project": core["project"]}
-    return {"round": r, "prompts": prompts, "missing": missing, "actions": actions, "core": core}
+    return {"round": r, "prompts": prompts, "missing": missing, "actions": actions, "core": core, "queues": queues,
+            "conflicts": clashes, "allow_conflicts": bool(getattr(a, "allow_conflicts", False))}
+
+
+def plan_refused(p):
+    return bool(p["missing"] or any(x["action"] == "CONFLICT" for x in p["actions"])
+                or (p.get("conflicts") and not p.get("allow_conflicts")))
 
 
 def status_watch(a, out, sleep=None, count=None):
@@ -597,6 +639,9 @@ def apply_new(p, log):
     bad = [x for x in p["actions"] if x["action"] == "CONFLICT"]
     if bad:
         raise RoundError("CONFLICT: %s; nothing was written" % "; ".join("%s: %s" % (x["lane"], x["why"]) for x in bad))
+    if p.get("conflicts") and not p.get("allow_conflicts"):
+        raise RoundError("CONFLICT: the worker prompt states a rule two ways: %s; nothing was written (fix LANES.toml or "
+                         "the lane text; --allow-conflicts when the check is wrong)" % "; ".join(p["conflicts"]))
     if p.get("core"):  # before any worktree: a project the core config cannot take refuses the whole write
         core_apply(p["core"], log)
     path = round_path(r["vault"], r["round"])
@@ -606,6 +651,11 @@ def apply_new(p, log):
             raise RoundError("MISMATCH: %s already describes round %s at base %s in %s; a round keeps its base. Use a "
                              "new round id, or pai round close the old one first" % (path, old["round"], old.get("base_sha", "?")[:12], old.get("repo")))
         r["created"] = old.get("created", r["created"])
+        was = {l["name"]: l.get("prompt_sha256") for l in old["lanes"]}
+        for l in r["lanes"]:
+            if was.get(l["name"]) and l.get("prompt_sha256") != was[l["name"]]:
+                log("  CHANGED     the prompt of %s differs from the one recorded before: the owner confirms it again"
+                    % l["name"])
         names = {l["name"] for l in r["lanes"]}
         r["lanes"] = r["lanes"] + [l for l in old["lanes"] if l["name"] not in names]
     if any(x["action"] in ("create-branch", "add-existing-branch") for x in p["actions"]) and \
@@ -636,6 +686,13 @@ def apply_new(p, log):
         os.makedirs(ln["work_dir"], exist_ok=True)
         if not os.path.isdir(ln["handoff_dir"]):
             os.makedirs(ln["handoff_dir"])  # an existing handoff folder is never touched
+    import round_prompt
+    for name, q in (p.get("queues") or {}).items():
+        if q["state"] == "create":
+            round_prompt.queue_write(q, "%s %s" % (r["round"], name))
+            log("  queue       %s  %d item(s), checkpoints %s" % (q["path"], len(q["items"]), ", ".join(q["checkpoints"])))
+        else:
+            log("  queue       %s  %s: %s" % (q["path"], q["state"], q["why"]))
     p["l2_refused"] = [] if getattr(p.get("args"), "no_l2", False) else l2_write_all(r, log)  # R7-RUL-010
     write_atomic(path, dump_round(r))
     r["_path"] = path
@@ -719,6 +776,18 @@ def render_new(p, write):
              "  tmux        session %s" % r["tmux_session"]]
     if r["prompt"]:
         lines.append("  prompt      %s  sha256 %s" % (r["prompt"]["file"], r["prompt"]["sha256"][:16]))
+    else:
+        for ln in r["lanes"]:
+            if ln.get("prompt_source"):
+                lines.append("  prompt      %s: %s from %s + LANES.toml  sha256 %s" % (
+                    ln["name"], ln["prompt_file"], ln["prompt_source"]["file"], ln["prompt_sha256"][:16]))
+            else:
+                lines.append("  prompt      %s: none (no definition in LANES.toml and no --prompt note)" % ln["name"])
+    for name, q in (p.get("queues") or {}).items():
+        lines.append("  queue       %s: %s  %s, %d item(s), %d with a title%s" % (
+            name, q["path"], q["state"], len(q["items"]), q["titled"], "  (%s)" % q["why"] if q["why"] else ""))
+    for c in p.get("conflicts") or []:
+        lines.append("  %s %s" % ("ALLOWED conflict:" if p.get("allow_conflicts") else "REFUSED: conflict:", c))
     c = p.get("core")
     if c:
         lines.append("  core config %s  [projects.%s]: %s" % (c["path"], c["project"], {
@@ -771,6 +840,8 @@ def parser():
     n.add_argument("--tmux-session", help="tmux session (default {project}-{round})")
     n.add_argument("--window-prefix", help="tmux window name prefix (default none)")
     n.add_argument("--set", action="append", metavar="NAME=VALUE", help="an extra prompt placeholder value")
+    n.add_argument("--allow-conflicts", action="store_true", help="write even though the prompt check found one rule "
+                   "stated two ways (when the check is wrong)")
     n.add_argument("--lanes", metavar="LANES.toml", help="the lane definitions (pai-lanes/1, docs/LANES.md; default: "
                    "LANES.toml in the round folder when it is there)")
     n.add_argument("--no-core-config", action="store_true", help="do not check or create the project in PAI's core configuration "
@@ -786,6 +857,14 @@ def parser():
     l2g = l2.add_mutually_exclusive_group()
     l2g.add_argument("--write", action="store_true", help="write it (re-reads the lane from LANES.toml first)")
     l2g.add_argument("--check", action="store_true", help="exit 1 when it is missing, stale, edited or dirty")
+    pr = sub.add_parser("prompt", help="a lane's worker prompt: render it in one step (placeholders, rule conflicts)")
+    prs = pr.add_subparsers(dest="pcmd", required=True)
+    rn = prs.add_parser("render", help="render LANE's worker prompt, check it, record it (preview unless --write)")
+    rn.add_argument("lane")
+    rn.add_argument("--round-file")
+    rn.add_argument("--print", action="store_true", help="print the whole prompt (to stdout; the report goes to stderr)")
+    rn.add_argument("--allow-conflicts", action="store_true", help="write despite a reported conflict (the check is wrong)")
+    rn.add_argument("--write", action="store_true", help="write prompt_file and record its sha256 in ROUND.json")
     s = sub.add_parser("status", help="one line per lane (reads tmux, /proc and files; no model)")
     s.add_argument("round_file", nargs="?")
     s.add_argument("--json", action="store_true")
@@ -804,6 +883,12 @@ def parser():
                     "dirty (pai round l2 LANE --check says why)")
     la.add_argument("--allow-unbracketed", action="store_true", help="paste even when this tmux cannot tell whether the program asked for bracketed paste and it is not "
                     "claude, node or codex (each line may then be entered on its own)")
+    la.add_argument("--headless", action="store_true", help="no window: one unattended `claude -p` run with the guard and a "
+                    "budget cap; stays in the foreground and records the cost (swarm/round_headless.py)")
+    la.add_argument("--max-budget-usd", type=float, help="with --headless: the run's cap in US dollars (required, or "
+                    "max_budget_usd under [headless] in round.toml)")
+    la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
+    la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
     nx.add_argument("--round-file")
@@ -870,7 +955,12 @@ def parser():
     co.add_argument("--jev", action="store_true", help="ask JEV whether each handoff's claims match its evidence")
     co.add_argument("--json", action="store_true")
     co.add_argument("--write", action="store_true", help="write COLLECT.json and the board")
+    co.add_argument("--strict", action="store_true", help="exit 1 and write nothing while a lane's work folder holds an "
+                    "unsealed HANDOFF.md / NEXT-PR.md draft (default: a warning)")
     co.add_argument("--write-vault", action="store_true", help="also write the vault notes (as status --write-vault)")
+    rp = sub.add_parser("report", help="the report for the owner in at most 10 lines: done, acceptable, what to do")
+    rp.add_argument("round_file", nargs="?")
+    rp.add_argument("--short", action="store_true", help="the short form (the only one; accepted so the manual's command reads as meant)")
     rt = sub.add_parser("route", help="the model and effort for a kind of work ([routing] in round.toml)")
     rt.add_argument("kind")
     rt.add_argument("--text", help="the item text, for a JEV tier suggestion (--jev)")
@@ -887,7 +977,8 @@ def parser():
     ig.add_argument("--plan", action="store_true", help="apply the lanes' patches (and proposals) in order and report")
     ig.add_argument("--test", action="store_true", help="also run tools/verify.py on the merged copy")
     ig.add_argument("--order", help="lane order, comma-separated (default: ROUND.json's)")
-    ig.add_argument("--proposals", choices=("all", "none"), default="all")
+    ig.add_argument("--proposals", choices=("all", "none"), default="none", help="also apply the lanes' proposals/*.patch "
+                    "to the scratch copy (default none: nobody has approved them)")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
@@ -909,17 +1000,21 @@ def main(argv=None):
         if a.cmd == "new":
             p = plan_new(a, cfg)
             if a.json and not a.write:
-                print(json.dumps({"round": p["round"], "actions": p["actions"], "missing": p["missing"]}, indent=1,
+                print(json.dumps({"round": p["round"], "actions": p["actions"], "missing": p["missing"],
+                                  "conflicts": p["conflicts"]}, indent=1,
                                  ensure_ascii=False))
-                return 1 if p["missing"] or any(x["action"] == "CONFLICT" for x in p["actions"]) else 0
+                return 1 if plan_refused(p) else 0
             print(render_new(p, a.write))
             if not a.write:
-                return 1 if p["missing"] or any(x["action"] == "CONFLICT" for x in p["actions"]) else 0
+                return 1 if plan_refused(p) else 0
             p["args"] = a
             apply_new(p, print)
             return 1 if p.get("l2_refused") else 0
         if a.cmd == "l2":
             return l2_main(a, out)
+        if a.cmd == "prompt":
+            import round_prompt
+            return round_prompt.main(a, load_round(find_round(a.round_file)), out)
         if a.cmd == "status" and getattr(a, "watch", None):
             return status_watch(a, out)
         if a.cmd == "status":
@@ -974,6 +1069,9 @@ def main(argv=None):
         if a.cmd == "collect":
             import round_collect
             return round_collect.collect_main(a, _round(a), out)
+        if a.cmd == "report":
+            import round_report
+            return round_report.main(a, _round(a), out)
         if a.cmd == "route":
             import round_collect
             return round_collect.route_main(a, cfg, out)

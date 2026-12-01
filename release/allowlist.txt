@@ -164,6 +164,9 @@ swarm/round_guard.py
 swarm/round_answer.py
 swarm/round_metrics.py
 swarm/round_budget.py
+swarm/round_headless.py
+swarm/round_prompt.py
+swarm/round_report.py
 docs/ROUND.zh-CN.md
 docs/LANES.zh-CN.md
 swarm/rules_vault.py

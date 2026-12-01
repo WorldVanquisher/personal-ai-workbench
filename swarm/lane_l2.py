@@ -53,7 +53,8 @@ CODEX_UNVERIFIED = "Codex reading of AGENTS.override.md: docs only, not verified
 
 # pai-lanes/1: the keys a lane (or [defaults]) may have; anything else is a typo and refused
 LANE_KEYS = {"prefix", "goal", "items", "scope", "checks", "contracts", "overrides", "agent", "permission_mode",
-             "decisions_worker", "add_dirs", "model", "effort"}
+             "decisions_worker", "add_dirs", "model", "effort", "git"}
+GIT_RULES = ("read-only", "none")  # what the worker prompt says about git (swarm/round_prompt.py)
 SCOPE_KEYS = {"write", "append_only", "read"}
 AGENTS = ("claude", "codex")
 LANE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -119,6 +120,8 @@ def validate_lane(name, d):
     prefix = d.get("prefix")
     if not isinstance(prefix, str) or not PREFIX_RE.match(prefix):
         out.append("prefix %r: capital letters and digits in dash-separated parts, such as R7-RUL" % (prefix,))
+    if d.get("git", "read-only") not in GIT_RULES:
+        out.append('git %r: "read-only" (read-only git commands are allowed, the default) or "none"' % (d.get("git"),))
     if d.get("agent", "claude") not in AGENTS:
         out.append("agent %r: claude or codex" % d.get("agent"))
     if not isinstance(d.get("goal"), str) or not d["goal"].strip():
@@ -477,10 +480,11 @@ def render_body(round_rec, ln, d, contracts, template=None):
     items = ("%s..%s" % (ids[0], ids[-1]) if len(ids) > 1 else (ids[0] if ids else "(none listed in LANES.toml)"))
     if ln.get("work_dir"):
         items += " (queue: `%s`; next: `pai queue next %s`)" % (
-            os.path.join(ln["work_dir"], "queue.json"), os.path.join(ln["work_dir"], "queue.json"))
+            ln.get("queue") or os.path.join(ln["work_dir"], "queue"), ln.get("queue") or os.path.join(ln["work_dir"], "queue"))
     sc = []
     if scope.get("write"):  # the wording splitplan.ownership reads (SCOPE_RE): `pai plan` sees the lane's scope
-        sc.append("Change only files under: %s. Anything outside that scope: stop and ask the owner." % _paths(scope["write"]))
+        sc.append("Change only files under: %s. Anything outside that scope: stop that part "
+                  "and report it in the handoff for the mastermind." % _paths(scope["write"]))
     if scope.get("append_only"):
         sc.append("Append your own lines only (registration lines, never edit others' lines): %s"
                   % _paths(scope["append_only"]))

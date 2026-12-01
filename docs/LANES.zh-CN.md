@@ -48,6 +48,7 @@ contracts = []                                       # empty: taken from AGENTS-
 | `checks` | lane | 否 | `[["name", "command"], ...]`，每个 checkpoint 之前都要运行 |
 | `contracts` | lane | 否 | 这条 lane 的 L1 契约文件；为空 = 从仓库的 `AGENTS-SPLIT.json` 推出 |
 | `agent` | lane | 否 | `claude`（默认）或 `codex` |
+| `git` | lane | 否 | `read-only`（默认：worker prompt 允许只读 git）或 `none`（prompt 写明任何 git、gh 都不运行） |
 | `permission_mode`, `model`, `effort` | lane | 否 | 给 `pai round launch` 用 |
 | `decisions_worker` | lane | 否 | implementation、testing、design 三类里，worker 可以自己决定哪几类；其余归 owner |
 | `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径 |
@@ -58,6 +59,8 @@ contracts = []                                       # empty: taken from AGENTS-
 `agent` 不是 claude 或 codex。
 
 ## 它会变成什么
+
+`pai round new` 还按 `items` 建这条 lane 的 queue（`<work_dir>/queue`，ROUND.json 的 `queue`）；没有轮次 prompt 笔记时，按这个定义渲染 worker prompt（见 [ROUND.md](ROUND.zh-CN.md) 的 *pai round prompt render*）。
 
 ROUND.json 里每条 lane 的内容（格式 `pai-round/1`，见 [ROUND.md](ROUND.md)）：
 

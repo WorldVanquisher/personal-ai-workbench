@@ -101,6 +101,24 @@ class Seal(unittest.TestCase):
             ai.seal_proposal(md, self.repo)
         self.assertEqual(json.loads(rd(md[:-3] + ".SEAL.json"))["sealed_sha256"], first["sealed_sha256"])
 
+    def test_head_is_the_lanes_own_head_not_the_main_clones(self):  # PFX-007 (P7)
+        md = write_proposal(self.rd, base=self.base)
+        git(self.repo, "branch", "worker/R7-T/rules", self.base)
+        git(self.repo, "commit", "-qm", "pai init", "--allow-empty")  # the owner's local commit in the main clone
+        wr(os.path.join(self.rd, "ROUND.json"), json.dumps({"format": "pai-round", "version": 1, "round": "R7-T",
+                                                             "base_sha": self.base,
+                                                             "lanes": [{"name": "rules", "branch": "worker/R7-T/rules"}]}))
+        rec = ai.seal_proposal(md, self.repo)
+        self.assertEqual(rec["applies"]["head_sha"], self.base)
+        self.assertNotEqual(rec["applies"]["head_sha"], git(self.repo, "rev-parse", "HEAD"))
+
+    def test_the_handoffs_head_is_used_when_no_round_names_the_branch(self):
+        md = write_proposal(self.rd, base=self.base)
+        git(self.repo, "commit", "-qm", "pai init", "--allow-empty")
+        rec = ai.seal_lane(os.path.join(self.rd, "rules"), self.repo, "cp-A", head=self.base)
+        self.assertEqual(rec[0]["state"], "sealed")
+        self.assertEqual(json.loads(rd(md[:-3] + ".SEAL.json"))["applies"]["head_sha"], self.base)
+
     def test_applies_false_at_head_when_main_moved(self):
         md = write_proposal(self.rd, base=self.base)
         with open(os.path.join(self.repo, "AGENTS.md"), "w") as f:

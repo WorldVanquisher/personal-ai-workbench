@@ -832,7 +832,46 @@ def _queue_item_for(doc, checkpoint):
     return None
 
 
-def seal(project, handoff_path, queue=None, item=None, next_pr=None, now=None, jev_verify=None, dry_run=False):
+DRAFT_NAMES = ("handoff.md", "next-pr.md")  # F22: what a worker drafts in its work folder before sealing
+
+
+def unsealed_drafts(work_dir, lane_inbox, skip=()):
+    """[path] of the drafts under WORK_DIR (HANDOFF.md, NEXT-PR.md, at most three folders deep) whose bytes no seal
+    of the lane records (SEAL.json source_sha256 / next_pr_sha256 under LANE_INBOX/*/). A draft changed after it was
+    sealed counts again. SKIP: paths being sealed right now. Reads only; links are not followed."""
+    sealed = set()
+    try:
+        folders = [e.path for e in os.scandir(lane_inbox) if e.is_dir()]
+    except OSError:
+        folders = []
+    for d in folders:
+        try:
+            with open(os.path.join(d, "SEAL.json"), encoding="utf-8") as f:
+                rec = json.load(f)
+            sealed |= {rec.get("source_sha256"), rec.get("next_pr_sha256")}
+        except (OSError, ValueError, AttributeError):
+            continue
+    skip = {os.path.realpath(p) for p in skip if p}
+    out, top = [], os.path.abspath(work_dir)
+    for root, dirs, files in os.walk(top):
+        depth = 0 if root == top else os.path.relpath(root, top).count(os.sep) + 1
+        dirs[:] = [] if depth >= 3 else sorted(d for d in dirs if d not in (".git", "node_modules", "__pycache__"))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if name.lower() not in DRAFT_NAMES or os.path.islink(path) or os.path.realpath(path) in skip:
+                continue
+            try:
+                with open(path, "rb") as f:
+                    data = f.read(MAX_FILE_BYTES + 1)
+            except OSError:
+                continue
+            if _sha(data) not in sealed:
+                out.append(path)
+    return out
+
+
+def seal(project, handoff_path, queue=None, item=None, next_pr=None, now=None, jev_verify=None, dry_run=False,
+         strict=False):
     """Check a version 2 handoff and freeze it in the inbox. Returns {state, dir, sha256, problems,
     notes, ...}; state is `sealed`, `unchanged` (the same bytes were sealed before), `refused` or
     `preview`. Nothing is written unless every check passed."""
@@ -910,10 +949,18 @@ def seal(project, handoff_path, queue=None, item=None, next_pr=None, now=None, j
                                 "the item states above were compared with the log as it is now")
     else:
         res["notes"].append("no queue: the Items table was checked for form only")
+    inbox = os.path.realpath(project.inbox)
+    if queue and meta.get("round") and meta.get("lane") and not probs:  # F22: the queue lives in the work folder
+        left = unsealed_drafts(os.path.dirname(os.path.abspath(queue)), os.path.join(inbox, meta["round"], meta["lane"]),
+                               skip=(handoff_path, next_pr))
+        for p in left:
+            if strict:
+                probs.append(f"unsealed draft: {p} (--strict): seal it, or remove it from the work folder")
+            else:
+                res["notes"].append(f"WARNING unsealed draft: {p} was never sealed (--strict refuses this)")
     res["problems"] = probs
     if probs:
         return res
-    inbox = os.path.realpath(project.inbox)
     dest = os.path.join(inbox, meta["round"], meta["lane"], meta["checkpoint"])
     res["dir"] = dest
     for part in (os.path.join(inbox, meta["round"]), os.path.join(inbox, meta["round"], meta["lane"]), dest):
@@ -992,7 +1039,9 @@ def seal(project, handoff_path, queue=None, item=None, next_pr=None, now=None, j
     if wb:  # R7-INB-007: the lane's AGENTS proposals (<lane>/proposals/AGENTS-*.md) are sealed with the checkpoint
         sys_path = __import__("sys").path
         sys_path.insert(0, wb) if wb not in sys_path else None
-        res["agents_proposals"] = __import__("agents_inbox").seal_lane(os.path.dirname(dest), project.repo, meta["checkpoint"])
+        res["agents_proposals"] = __import__("agents_inbox").seal_lane(
+            os.path.dirname(dest), project.repo, meta["checkpoint"],  # the lane's head, not the main clone's (PFX-007)
+            head=meta.get("head_sha") if re.fullmatch(r"[0-9a-f]{40}", str(meta.get("head_sha") or "")) else None)
         res["notes"] += ["AGENTS proposal %s: %s %s" % (os.path.basename(p["file"]), p["state"], p.get("sealed_sha256")
                                                         or p.get("problem")) for p in res["agents_proposals"]]
     return res
@@ -1218,6 +1267,8 @@ def _cli_add(sub, parsers):
     se.add_argument("--jev-verify", action="store_true", help="also ask JEV whether the handoff agrees with the "
                     "recorded checks (a reference, never a gate)")
     se.add_argument("--dry-run", action="store_true", help="check only; write nothing")
+    se.add_argument("--strict", action="store_true", help="refuse while the work folder (the queue's folder) holds a "
+                    "HANDOFF.md or NEXT-PR.md draft that was never sealed (default: a warning)")
     for verb in ("approve", "reject"):
         d = hs.add_parser(verb, help=f"{verb} a sealed handoff, only if it still has the sha256 you reviewed")
         d.add_argument("project")
@@ -1247,7 +1298,7 @@ def _cli_run(a, load_project):
         if a.jev_verify:  # R6-COR-035: a reference written into SEAL.json, never a gate
             bases = [os.path.dirname(os.path.abspath(a.file)), os.getcwd(), project.repo]
             jev = lambda text, st, doc: jev_verify(text, st, doc, bases)  # noqa: E731
-        r = seal(project, a.file, a.queue, a.item, a.next_pr, jev_verify=jev, dry_run=a.dry_run)
+        r = seal(project, a.file, a.queue, a.item, a.next_pr, jev_verify=jev, dry_run=a.dry_run, strict=a.strict)
         for p in r["problems"]:
             print(f"PROBLEM  {p}", file=sys.stderr)
         for n in r["notes"]:

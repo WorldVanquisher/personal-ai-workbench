@@ -71,8 +71,25 @@ class Integrate(RoundFixture):
     def run_it(self, **kw):
         return ri.integrate(self.r, log=self.lines.append, **kw)
 
-    def test_plan(self):
+    def test_proposals_are_not_applied_unless_asked(self):  # PFX-006 (P6)
         rep = self.run_it(order=["alpha", "beta", "gamma"])
+        self.assertEqual(rep["proposals"], "none")
+        self.assertEqual([p["name"] for p in rep["patches"]], ["alpha-lane", "beta-lane"])
+        self.assertEqual(rep["proposals_not_applied"], ["gamma/proposals/allowlist.patch"])
+        text = "\n".join(self.lines)
+        self.assertIn("proposals: none applied; 1 not applied: gamma/proposals/allowlist.patch", text)
+        self.assertIn("--proposals all", text)
+        self.assertIn("gamma/proposals/allowlist.patch", ri.render(self.r, rep))
+
+    def test_cli_default_applies_no_proposal_and_all_names_them(self):
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", "alpha,beta,gamma")
+        self.assertNotIn("gamma-allowlist", out)
+        self.assertIn("proposals: none applied", out)
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", "alpha,beta,gamma", "--proposals", "all")
+        self.assertIn("proposals: applied 1 (this command does not approve them): gamma/proposals/allowlist.patch", out)
+
+    def test_plan(self):
+        rep = self.run_it(order=["alpha", "beta", "gamma"], proposals="all")
         by = {p["name"]: p for p in rep["patches"]}
         self.assertEqual([p["name"] for p in rep["patches"]], ["alpha-lane", "beta-lane", "gamma-allowlist"])
         self.assertEqual(by["alpha-lane"]["result"], "ok")
@@ -142,7 +159,7 @@ class Integrate(RoundFixture):
         lanes = {l["name"]: l for l in self.r["lanes"]}
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "allowlist.patch"), "w") as f:
             f.write(diff_new("release/allowlist.txt", "swarm/alpha.py\nREADME.md\ntools/verify.py"))
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(proposals="all", order=["alpha", "gamma"])
         u = rep["patches"][-1]["union"]["release/allowlist.txt"]
         self.assertEqual((u["present"], u["added"]), (["swarm/alpha.py"], ["README.md", "tools/verify.py"]))
         with open(os.path.join(rep["tree"], "release", "allowlist.txt")) as f:
@@ -153,12 +170,12 @@ class Integrate(RoundFixture):
         os.remove(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "allowlist.patch"))
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "readme-both.patch"), "w") as f:
             f.write("--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+alpha\n")  # what alpha already did
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(order=["alpha", "gamma"], proposals="all")
         self.assertEqual(rep["patches"][-1]["result"], "ok (already in the merged copy)")
         self.assertEqual(rep["conflicts"], [])
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "readme-both.patch"), "w") as f:
             f.write("--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+other\n")
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(order=["alpha", "gamma"], proposals="all")
         self.assertEqual(rep["patches"][-1]["result"], "CONFLICT")
 
     def test_cli(self):

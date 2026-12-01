@@ -397,7 +397,7 @@ def next_message(r, ln):
     text = data.decode("utf-8", "replace")
     m = re.search(r"(?:下一个|next)[^\n]{0,40}?" + ID_RE.pattern, text, re.I) or ID_RE.search(text)
     nid = m.group(1) if m else None
-    queue = os.path.join(ln.get("work_dir") or "", "queue")
+    queue = ln.get("queue") or os.path.join(ln.get("work_dir") or "", "queue")
     msg = "继续 %s %s 线%s：先完整读 %s（sha256 %s）%s，按里面的续跑开场白接着做%s。规则仍以本线最初的 prompt 为准。" % (
         r["round"], ln["name"], "（%s 之后）" % cp if cp else "", path, hashlib.sha256(data).hexdigest()[:12],
         "，再跑 pai queue status %s" % queue if os.path.isfile(queue) else "",
@@ -454,7 +454,14 @@ def clear_draft(r, ln, write=False, log=print, tmux=None, wait=3.0):
 def main(a, r, cfg, out):
     log = lambda s: print(s, file=out, flush=True)  # noqa: E731
     ln = rnd.lane(r, a.lane)
+    if a.cmd == "launch" and getattr(a, "headless", False):  # NIGHT-20261130 PFX-011
+        import round_headless
+        if a.timeout is None:
+            a.timeout = round_headless.DEFAULT_TIMEOUT
+        return round_headless.launch(r, ln, a, cfg, log)
     if a.cmd == "launch":
+        if getattr(a, "max_budget_usd", None) is not None or getattr(a, "resume", False) or getattr(a, "timeout", None) is not None:
+            raise rnd.RoundError("--max-budget-usd, --resume and --timeout go with --headless; nothing was started")
         return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
                       allow_stale_l2=getattr(a, "allow_stale_l2", False), cfg=cfg, guard=not getattr(a, "no_guard", False))
     if a.cmd == "inject" and getattr(a, "clear_draft", False):

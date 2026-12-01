@@ -1,14 +1,16 @@
 """pai round integrate: put every lane's work together on a scratch copy of the base, and say what
 breaks, before anything is merged.
 
-    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|none] [--test] [--write]
+    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--test] [--write]
 
 --plan
   For each lane, in --order (default: ROUND.json's lane order):
     patch       the newest checkpoint folder's cumulative.patch. A checkpoint without one (some
                 lanes seal only HANDOFF.md) falls back to the lane's worktree: `git diff BASE` plus
                 its untracked files, read-only, labelled `worktree` (not sealed)
-    proposals   then every proposals/*.patch of every lane, lane by lane (--proposals none skips them)
+    proposals   not applied unless you ask: a proposal is a change nobody has approved. --proposals all
+                applies every proposals/*.patch of every lane, lane by lane, after the lanes' patches; the
+                output and INTEGRATION.md name each proposal that was applied, or that was left out
   The base is exported (`git archive BASE`, no repository, nothing to commit) into
   <work_root>/integrate/<UTC time>/tree, and each patch is applied there with `git apply`. A patch
   that does not apply cleanly is applied with --reject: what applies stays, each rejected hunk is
@@ -561,7 +563,18 @@ def stale_reasons(r, order, items):
     return out
 
 
-def integrate(r, order=None, proposals="all", test=False, log=print, resolutions=None):
+def proposal_patches(r, order):
+    """Every lane's proposals/*.patch, lane by lane, as integration items."""
+    out = []
+    for n in order:
+        pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
+        for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
+            out.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
+                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+    return out
+
+
+def integrate(r, order=None, proposals="none", test=False, log=print, resolutions=None):
     names = [l["name"] for l in r["lanes"]]
     order = order or names
     for n in order:
@@ -587,12 +600,18 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
             items.append(dict(it, kind="lane", name="%s-lane" % n))
         else:
             log("  %-10s nothing to apply (no checkpoint patch, no worktree changes)" % n)
-    if proposals != "none":
-        for n in order:
-            pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
-            for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
-                items.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
-                              "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+    found = proposal_patches(r, order)
+    names_of = ["%s/%s" % (it["lane"], it["source"]) for it in found]
+    not_applied = [] if proposals == "all" else names_of
+    if proposals == "all":
+        items += found
+        if found:
+            log("  proposals: applied %d (this command does not approve them): %s" % (len(found), ", ".join(names_of)))
+        else:
+            log("  proposals: none found")
+    elif found:
+        log("  proposals: none applied; %d not applied: %s  (--proposals all applies them to the copy)"
+            % (len(found), ", ".join(names_of)))
     seen = {}
     for it in items:
         it["paths"] = sorted(touched(it["path"]))
@@ -605,7 +624,7 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
     hot = sorted(((p, ns) for p, ns in seen.items() if len(ns) > 1 or p in HOT), key=lambda x: (x[0] not in HOT, x[0]))
     deps = [d for n in order for d in dependencies(rnd.lane(r, n))]
     report = {"format": "pai-integration", "version": 1, "round": r["round"], "base_sha": r["base_sha"], "at": rnd.now(),
-              "order": order, "proposals": proposals, "tree": tree,
+              "order": order, "proposals": proposals, "proposals_not_applied": not_applied, "tree": tree,
               "patches": [{k: it.get(k) for k in ("name", "lane", "kind", "source", "checkpoint", "sha256", "result", "files", "union",
                                                   "resolved", "detail", "paths")} for it in items],
               "stale": stale_reasons(r, order, items),
@@ -683,6 +702,13 @@ def render(r, rep):
         L.append("没跑（加 `--test`）。")
     L += ["", "## 还没解决的依赖", ""]
     L += ["- %s（%s）：%s" % (d["lane"], d["from"], c(d["text"])) for d in rep["dependencies"]] or ["（没有）"]
+    applied = [x for x in rep["patches"] if x.get("kind") == "proposal"]
+    L += ["", "## 提议补丁", ""]
+    L += ["- 打进了合并副本（打进副本不等于批准）：`%s/proposals/%s`" % (x["lane"], x["name"][len(x["lane"]) + 1:] + ".patch")
+          for x in applied]
+    L += ["- 没有打：`%s`" % x for x in rep.get("proposals_not_applied") or []]
+    if not applied and not rep.get("proposals_not_applied"):
+        L.append("（没有）")
     L += ["", "## 合并计划（草稿，等 owner 批准；PAI 不会 push）", ""]
     for i, p in enumerate(rep["pr_plan"], 1):
         L.append("%d. **%s**：分支 `%s`，%s" % (i, p["lane"], p["branch"], "NEXT-PR sha `%s`" % p["next_pr_sha256"][:12]
