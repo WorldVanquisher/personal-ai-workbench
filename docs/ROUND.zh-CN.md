@@ -119,6 +119,8 @@ pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--pro
 
 不带 `--write` 时它只预览，有东西挡路时退出码是 1。
 
+只有一条 lane、而且它的定义里最多 5 个条目的轮次会打印一行 `note`（`--json` 里是 `note`）：这么小的活可以不开轮次，在一个会话里做完（[mastermind 手册](MASTERMIND.zh-CN.md) §1）。只是提示，不拒绝任何东西，退出码不变。
+
 `new` 还会看 PAI 的**核心配置**（`PAI_CONFIG`，否则 `pai.local.toml`；R7-RUL-033）：`pai handoff seal` 需要这一轮的项目写在那里，而以前这一轮从来没写过，所以 lane 无法 seal。预览会打印 `core config PATH [projects.X]: present | MISSING | NO FILE` 以及它将写入的表；`--write` 会在建任何 worktree 之前追加这张表（或创建这个文件，mode 0600）。如果某个项目它建不出来（文件不可读、vault 里没有 `Agent Inbox` 文件夹），就拒绝写入，并指出要手动运行的 `pai init ...` 命令。key 是这一轮的项目名（round.toml 里的 `[project.NAME] core_project = "KEY"` 可以指定另一个名字）。`--no-core-config` 跳过这一步。ROUND.json 会记录 `core_config` {path, project}。
 
 1. **Main clone**：`--search`（默认 `~` 和 `/srv`，向下五层）下面每个带有 `.git` *目录*、且 `origin` 是 `github.com/OWNER/NAME` 的目录。linked worktree 不算 main clone。如果找到好几个，它会拒绝并列出它们；用 `--repo` 选一个。
@@ -785,11 +787,12 @@ pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|al
 - 每个 patch 用 `git apply` 放进去。如果它不能干净地应用，就用
   `--reject` 应用，这样其余的仍然能进去。每个被拒绝的文件都是一个 **CONFLICT**，它的 hunk
   保存在 `rejects/` 下。
-- 有两种情况不算冲突：
+- 有三种情况不算冲突：
   - `ok (line union)`：`release/allowlist.txt` 是一组行（build_bundle 拒绝
     重复和缺失的文件）。对它被拒绝的修改，会加上每条缺失的、其文件在副本里存在的行。
     对应文件不存在的行会列为 skipped；*删除*
     行的修改仍然是冲突；
+  - `ok (append-only union)`：lane 在 LANES.toml 的 `scope.append_only` 里声明过的文件（文件名，或以 `/` 结尾的目录），base 里有它，而且合并副本和这条 lane 的 patch 对它都只**增加**了行：按 `--order` 把两边的行都保留。INTEGRATION.md 写明是哪个文件。打开看一眼：两段新增合在一起仍可能是错的代码。提议补丁不享受这条；
   - `ok (already in the merged copy)`：把 patch 应用到每个被拒绝文件的 **base** 版本，
     得到的恰好是合并后的文件。这发生在一个 proposal 被写成
     "base → 两条 lane 的修改" 的时候。

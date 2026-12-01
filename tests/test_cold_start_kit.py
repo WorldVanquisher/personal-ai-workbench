@@ -182,6 +182,53 @@ class Kit(unittest.TestCase):
         self.assertTrue(rows["INTAKE"][0])
         self.assertEqual(rows["INTAKE"][1], os.path.join(state, "INTAKE.md"))
 
+    # ---- PWR-005 (B4 H2): the manual and intake.md put the decisions in a section of INTAKE.md
+
+    def test_a_decision_section_inside_intake_is_the_decision_sheet(self):
+        self.run_main("--base", self.base, "--write")
+        state, _ = self.round_folder(os.path.join(self.base, "vault"), files=("INTAKE.md",))
+        self.assertFalse(self.rows()["decision sheet"][0])  # an INTAKE without the section is not a decision sheet
+        for body in ("## 决策单\n\n- [ ] **D1 which**\n  - 推荐：A\n", "## 决策单\n\nnone\n", "## 决策单\n无\n"):
+            with open(os.path.join(state, "INTAKE.md"), "w") as f:
+                f.write("# intake\n\n## docs\n\n" + body + "\n## 没读到\n\nnone\n")
+            ok, detail = self.rows()["decision sheet"]
+            self.assertTrue(ok, (body, detail))
+            self.assertIn("INTAKE.md", detail)
+        for body in ("## 决策单\n\n## 没读到\n- [ ] **D1 not in the section**\n", "text that says 决策单 only\n"):
+            with open(os.path.join(state, "INTAKE.md"), "w") as f:
+                f.write("# intake\n\n" + body)
+            self.assertFalse(self.rows()["decision sheet"][0], body)
+
+    # ---- PWR-006 (B3, B4): a small task may be done without a round
+
+    def no_round(self, front="mode: no-round"):
+        state = os.path.join(self.base, "vault", "Agent Inbox", "R1")
+        os.makedirs(state, exist_ok=True)
+        os.makedirs(os.path.join(self.base, "round-home"), exist_ok=True)
+        with open(os.path.join(self.base, "round-home", "round.toml"), "w") as f:
+            f.write("")
+        with open(os.path.join(state, "INTAKE.md"), "w") as f:
+            f.write("---\ntype: pai-intake\n%s\n---\n# intake\n\n## 决策单\nnone\n" % front)
+
+    def test_no_round_is_named_and_fails_unless_allowed(self):
+        self.run_main("--base", self.base, "--write")
+        self.no_round()
+        ok, detail = self.rows()["worker prompt"]
+        self.assertFalse(ok)  # the A12 criteria stay as they were
+        self.assertIn("mode: no-round", detail)
+        self.assertIn("--allow-no-round", detail)
+        rows = {n.split(": ", 1)[-1]: (ok, d) for n, ok, d in kit.after(self.base, allow_no_round=True)}
+        self.assertTrue(rows["worker prompt"][0], rows["worker prompt"])
+        self.assertTrue(rows["INTAKE"][0] and rows["decision sheet"][0], rows)
+        rc, out, _ = self.run_main("--after", self.base, "--allow-no-round")
+        self.assertIn("no round", out)
+
+    def test_allow_no_round_does_not_excuse_a_missing_intake_line(self):
+        self.run_main("--base", self.base, "--write")
+        self.no_round(front="round: R1")
+        rows = {n.split(": ", 1)[-1]: (ok, d) for n, ok, d in kit.after(self.base, allow_no_round=True)}
+        self.assertFalse(rows["worker prompt"][0])
+
     def test_the_prompt_is_read_from_round_json_whatever_its_name(self):
         self.run_main("--base", self.base, "--write")
         _, prompt = self.round_folder(os.path.join(self.base, "vault"))

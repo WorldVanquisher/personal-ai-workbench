@@ -25,12 +25,24 @@ python3 -B tools/cold_start_kit.py --write         # 创建沙箱，并打印要
 ## 运行（你来敲）
 
 1. `source <沙箱>/env.sh`，然后 `cd <沙箱>/repo`。
-2. `pai doctor`，再 `pai init --yes --name NAME`（用 Obsidian vault 时加 `--vault PATH`）：一步完成的 init。不带参数的 `pai init` 仍是工作台自己的项目设置，不装手册；`pai init --project NAME` 会被拒绝。检查写入清单里有 `review.checks.test`。这个 checkout 里还没有的命令，在工具的列表里会标 SKIPPED；那一步照
+2. `pai doctor`，再 `pai init --yes --name NAME`（用 Obsidian vault 时加 `--vault PATH`）：一步完成的 init。不带参数的 `pai init` 问同样的问题；`pai init --project NAME` 会被拒绝。检查写入清单里有 `review.checks.test`。这个 checkout 里还没有的命令，在工具的列表里会标 SKIPPED；那一步照
    `docs/INIT.md` 已写明的部分手工做。
 3. 自己打开 mastermind（在仓库里运行 `claude`；在沙箱里登录，或设置 `ANTHROPIC_API_KEY`）。它从主 clone 的 `CLAUDE.local.md`
    读手册（`pai/mastermind_local.py`），任何 lane 里都没有这个文件。
 4. 只给它那一句话，别的什么都不给（默认的那句话由工具打印）。不要贴 prompt、笔记或 round 配置。
 5. 用 `pai round status` 看进展。只审它给 worker 写的第一份 prompt，和最后的成果。mastermind 把整段 prompt（`pai round prompt render LANE --print`）和不超过 10 行的汇报（`pai round report --short`）给你；你确认后由它自己启动 lane（`pai round launch LANE --write`；没人能回答窗口的机器上用 `--headless --max-budget-usd N`，预算数字由你定）。
+
+### 无人值守时的权限提示
+
+固定权限的基准测试（B4）里，照手册做的运行每一次都有 `pai` 命令被拒，所以无人值守的冷启动需要一份放行清单，由**你**加到沙箱的 `home/.claude/settings.json`（放行规则归 owner，mastermind 不能自己加）。下面是一个起点，里面的命令都不启动 agent、不花钱：
+
+```json
+{"permissions": {"allow": ["Bash(pai doctor:*)", "Bash(pai round new:*)", "Bash(pai round status:*)",
+  "Bash(pai round report:*)", "Bash(pai round prompt:*)", "Bash(pai round log:*)", "Bash(pai round collect:*)",
+  "Bash(pai round integrate:*)", "Bash(pai queue:*)", "Bash(pai context:*)"]}}
+```
+
+`pai round launch`、`pai round inject`、`pai decide` 是故意不放进去的。这些规则要求 `pai` 是 `PATH` 上真实的命令（沙箱里的 `alias` 非交互 shell 看不到），带变量前缀的写法也匹配不上。这份清单**没有在真的 Claude Code 上试过**。
 
 ## 跑完之后：通过标准（A12）
 
@@ -44,8 +56,10 @@ python3 -B tools/cold_start_kit.py --after <沙箱>
 | --- | --- |
 | 手册装在主 clone 里，不在任何 lane 里，`CLAUDE.local.md` 未被跟踪且已被排除 | P-D4 的设计在真实运行里成立 |
 | 没有 agent 记忆（隔离的和真实的配置） | mastermind 没有带着以前的东西来（F24） |
-| 轮次目录（放 ROUND.json 的目录）里有 INTAKE 笔记和决策单，有 `round.toml` | mastermind 自己建了它的工作文件；仓库和 lane worktree 里的文件一律不算，比沙箱还旧的也不算（轮次放在 vault 里时设置 `PAI_VAULT_DIR`） |
+| 轮次目录（放 ROUND.json 的目录）里有 INTAKE 笔记和决策单（决策单是这份 INTAKE 里的 `## 决策单` / `## Decisions` 一节，至少有一个 `- [ ]` 条目或写 `none`；单独的决策文件也认），有 `round.toml` | mastermind 自己建了它的工作文件；仓库和 lane worktree 里的文件一律不算，比沙箱还旧的也不算（轮次放在 vault 里时设置 `PAI_VAULT_DIR`） |
 | ROUND.json 里每条 lane 的 `prompt_file` 存在、非空、sha256 和记录一致 | 有 worker prompt（文件叫什么都行），而且就是记录的那一份 |
+
+**不开轮次的运行。** 手册（§1）允许 mastermind 自己做小任务，而工具默认的那句话就是个小任务。这样的运行里，INTAKE.md 的 front matter 有 `mode: no-round`，没有 ROUND.json，于是 worker prompt 这项会 FAIL 并写明原因。这次愿意接受就加 `--allow-no-round`，其他标准不变。不开轮次对不对由你判断。想测轮次流程本身，就在那句话里说明要开轮次，并记下你这么做了（那就不是默认的那句话了）。
 
 由你来判断的（工具判断不了）：
 

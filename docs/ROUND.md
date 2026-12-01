@@ -124,6 +124,10 @@ pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--pro
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
 
+A round with one lane whose definition lists at most 5 items prints a `note` (`note` in `--json`): for work that small you can skip
+the round and do it in one session ([the mastermind manual](MASTERMIND.md), section 1). It is a hint only; nothing is refused
+and the exit code does not change.
+
 `new` also looks at PAI's **core configuration** (`PAI_CONFIG`, else `pai.local.toml`; R7-RUL-033): `pai handoff seal` needs the round's project
 there, and a round never made it, so the lanes could not seal. The preview prints `core config PATH [projects.X]: present | MISSING | NO FILE` with the
 table it would write; `--write` appends that table (or creates the file, mode 0600) before any worktree is made. A project it cannot build (an
@@ -890,11 +894,14 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
 - Each patch goes in with `git apply`. If it does not apply cleanly, it is applied with
   `--reject`, so the rest still goes in. Every rejected file is a **CONFLICT**, and its hunks are
   kept under `rejects/`.
-- Two cases are not conflicts:
+- Three cases are not conflicts:
   - `ok (line union)`: `release/allowlist.txt` is a set of lines (build_bundle refuses
     duplicates and missing files). A rejected change to it adds each missing line whose file
     exists in the copy. Lines for absent files are listed as skipped; a change that *removes*
     lines stays a conflict;
+  - `ok (append-only union)`: a file the lane declares in LANES.toml `scope.append_only` (a file, or a folder ending in `/`),
+    present in the base, to which both the copy and this lane's patch only **added** lines: both sides' lines are kept, in
+    `--order`. INTEGRATION.md names the file. Open it: a union of two additions can still be wrong code. Proposals never get this;
   - `ok (already in the merged copy)`: applying the patch to the **base** version of each
     rejected file gives exactly the merged file. This happens with a proposal written as
     "base → both lanes' changes".

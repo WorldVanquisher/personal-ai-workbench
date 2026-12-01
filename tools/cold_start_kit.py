@@ -47,6 +47,9 @@ NOTES = [
     ("INTAKE", r"^intake[^/]*\.md$"),
     ("decision sheet", r"^([^/]*[-_])?decisions?([-_][^/]*)?\.md$"),
 ]
+# intake.md puts the decisions in a section of INTAKE.md; a separate decision file counts too
+DECISION_HEADING = re.compile(r"^##+[ \t]*(决策单|decision sheet|decisions)[ \t]*$", re.I | re.M)
+NO_ROUND = re.compile(r"\A---\n(?:(?!---).*\n)*?mode:[ \t]*no-round[ \t]*\n")  # INTAKE front matter (manual section 1)
 MARKER = "env.sh"  # written when the sandbox is created: what is older was not made by this run
 
 
@@ -130,7 +133,7 @@ def commands_md(p):
     return "\n".join(out)
 
 
-def after(sandbox):
+def after(sandbox, allow_no_round=False):
     """[(name, ok, detail)]: the deterministic part of the A12 criteria. Whether the result is any good, and whether the
     owner only had to review the opening prompt and the outcome, stays with the owner."""
     from pai import mastermind_local as ml
@@ -145,7 +148,7 @@ def after(sandbox):
         rows.append(("main clone readable", False, str(e)))
     for label, mem, files in memory_check(home, repo):
         rows.append(("no agent memory (%s config)" % label, not files, ", ".join(files[:5]) or "empty"))
-    return rows + artifacts(sandbox, os.environ.get("PAI_VAULT_DIR"))
+    return rows + artifacts(sandbox, os.environ.get("PAI_VAULT_DIR"), allow_no_round)
 
 
 def files_under(top, repo):
@@ -204,7 +207,24 @@ def prompt_check(rounds):
     return bool(good) and not bad, "; ".join(bad or good)
 
 
-def artifacts(sandbox, vault=None):
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def decision_section(text):
+    """True when TEXT has a decision section holding at least one `- [ ]` item, or saying there is none."""
+    m = DECISION_HEADING.search(text)
+    if not m:
+        return False
+    body = re.split(r"^##[ \t]", text[m.end():], maxsplit=1, flags=re.M)[0].strip()
+    return bool(re.search(r"^- \[[ xX]\] ", body, re.M)) or body.rstrip("。.").lower() in ("无", "none")
+
+
+def artifacts(sandbox, vault=None, allow_no_round=False):
     repo = os.path.join(sandbox, "repo")
     marker = os.path.join(sandbox, MARKER)
     since = os.path.getmtime(marker) - 1 if os.path.exists(marker) else 0  # 1 s: coarse file system clocks
@@ -213,17 +233,27 @@ def artifacts(sandbox, vault=None):
         files += list(files_under(vault, repo))
     rounds = load_rounds(files, since)
     folders = {os.path.dirname(p) for p, _ in rounds}
-    rows = []
+    rows, found = [], {}
     for label, pat in NOTES:
         hits = [p for n, p in files if re.search(pat, n, re.I) and os.path.getmtime(p) >= since]
         hits.sort(key=lambda p: os.path.dirname(p) not in folders)  # the round folder's own note first
         if rounds:
             hits = [p for p in hits if os.path.dirname(p) in folders] or []
+        found[label] = hits
+        if label == "decision sheet" and not hits:
+            hits = [p + " (its decision section)" for p in found["INTAKE"] if decision_section(read_text(p))]
         rows.append(("created by the mastermind: %s" % label, bool(hits), hits[0] if hits else
                      "not found in a round folder or among the new notes (set PAI_VAULT_DIR to also search the vault)"))
     toml = [p for n, p in files if n == "round.toml"]
     rows.append(("created by the mastermind: round.toml", bool(toml), toml[0] if toml else "not found under the sandbox"))
-    rows.append(("created by the mastermind: worker prompt",) + prompt_check(rounds))
+    prompt = prompt_check(rounds)
+    skipped = [p for p in found["INTAKE"] if NO_ROUND.match(read_text(p))]
+    if skipped and not rounds:
+        prompt = (True, "no round (%s says mode: no-round, accepted by --allow-no-round): no worker prompt to check; "
+                        "whether skipping the round was right is yours to judge" % skipped[0]) if allow_no_round else \
+                 (False, "no round: %s says mode: no-round, so there is no worker prompt; the A12 criteria expect one. "
+                         "Pass --allow-no-round to accept that for this run" % skipped[0])
+    rows.append(("created by the mastermind: worker prompt",) + prompt)
     return rows
 
 
@@ -235,10 +265,12 @@ def main(argv=None):
     ap.add_argument("--requirement", default=REQUIREMENT, help="the one sentence")
     ap.add_argument("--pai", default=PAI, help="the pai entry point to probe (default: this checkout)")
     ap.add_argument("--after", metavar="SANDBOX", help="check a finished run")
+    ap.add_argument("--allow-no-round", action="store_true", help="with --after: accept a run whose INTAKE.md says "
+                    "`mode: no-round` (the manual lets a small task be done without a round); there is then no worker prompt")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.after:
-        rows = after(os.path.abspath(a.after))
+        rows = after(os.path.abspath(a.after), a.allow_no_round)
         if a.json:
             print(json.dumps([{"check": n, "ok": ok, "detail": d} for n, ok, d in rows], ensure_ascii=False, indent=1))
         else:

@@ -764,6 +764,20 @@ def l2_main(a, out):
     return 0
 
 
+SMALL_ROUND_ITEMS = 5  # the manual's rule of thumb (COORDINATOR section 1): one lane with this few items needs no round
+
+
+def size_note(p):
+    """A hint, never a refusal (B3, B4): a round costs more than it gives for one lane with very few items."""
+    import lane_l2
+    lanes = p["round"]["lanes"]
+    n = len(lane_l2.item_ids(lanes[0].get("def") or {})) if len(lanes) == 1 else 0
+    if not 0 < n <= SMALL_ROUND_ITEMS:
+        return None
+    return ("1 lane, %d item(s): for work this small you can skip the round and do it in one session "
+            "(the mastermind manual, section 1). This is a hint; nothing is blocked." % n)
+
+
 def render_new(p, write):
     r = p["round"]
     lines = ["pai round new %s %s%s" % (r["project"], r["round"], "" if write else "  (preview: nothing is written; add --write)"),
@@ -814,6 +828,9 @@ def render_new(p, write):
             lines.append("       CONFLICT: %s" % x["why"])
         if ln["name"] in l2:
             lines.append("       %s" % l2[ln["name"]])
+    note = size_note(p)
+    if note:
+        lines.append("  note        %s" % note)
     return "\n".join(lines)
 
 
@@ -1001,7 +1018,7 @@ def main(argv=None):
             p = plan_new(a, cfg)
             if a.json and not a.write:
                 print(json.dumps({"round": p["round"], "actions": p["actions"], "missing": p["missing"],
-                                  "conflicts": p["conflicts"]}, indent=1,
+                                  "conflicts": p["conflicts"], "note": size_note(p)}, indent=1,
                                  ensure_ascii=False))
                 return 1 if plan_refused(p) else 0
             print(render_new(p, a.write))

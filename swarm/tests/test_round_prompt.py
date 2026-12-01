@@ -66,6 +66,32 @@ class Prompt(L2Fixture):
         self.assertNotIn("pai-prompts/", a)
         self.assertIn("alpha: %s" % r["lanes"][0]["prompt_file"], out)
 
+    # -- PWR-006 (B3, B4): one lane with few items gets a note that the round could be skipped
+    NOTE = "you can skip the round"
+
+    def test_one_small_lane_gets_the_note_in_preview_and_write_and_is_not_blocked(self):
+        for write in (False, True):
+            code, out, err = self.new("--lane", "alpha", write=write)
+            self.assertEqual(code, 0, out + err)
+            self.assertIn(self.NOTE, out)
+            self.assertIn("1 lane, 5 item(s)", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.state, "ROUND.json")))
+
+    def test_two_lanes_get_no_note(self):
+        code, out, err = self.new(write=False)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(self.NOTE, out)
+
+    def test_one_lane_with_more_items_gets_no_note(self):
+        self.lanes('items = "R9-ALP-001..R9-ALP-005"', 'items = "R9-ALP-001..R9-ALP-006"')
+        code, out, err = self.new("--lane", "alpha", write=False)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(self.NOTE, out)
+
+    def test_one_lane_without_a_definition_gets_no_note(self):  # how big it is is unknown
+        code, out, err = self.new("--lane", "solo", write=False)
+        self.assertNotIn(self.NOTE, out)
+
     def test_the_preview_writes_nothing(self):
         code, out, err = self.new(write=False)
         self.assertEqual(code, 0, out + err)

@@ -21,6 +21,9 @@ breaks, before anything is merged.
   skipped and listed; a change that removes lines stays a CONFLICT. Reported as `ok (line union)`.
   A rejected patch whose result for every rejected file equals the merged copy (a proposal written
   "base -> both lanes' changes") is `ok (already in the merged copy)`, not a conflict.
+  Likewise a file the lane declares in LANES.toml scope.append_only: when it is in the base and both
+  the copy and this patch only added lines to it, both sides' lines are kept, in --order
+  (`ok (append-only union)`; INTEGRATION.md names the file: read it, a union can be wrong code).
   Hot files: every path two or more patches touch, the known hot spots (pai/launch.py, pai/cli.py,
   swarm/workbench.py, release/allowlist.txt, pyproject.toml) first.
   Open dependencies: the Blockers section of each lane's newest HANDOFF.md and the lines of its
@@ -297,18 +300,53 @@ def apply_patch(tree, item, rejects_dir, base_tree=None, resolutions=None):
                              "ok": why is None, "why": why})
             if why is None:
                 open_files.remove(rel)
-    if not open_files and (unions or resolved):
+    appended = []
+    if base_tree:
+        for rel in list(open_files):
+            if declared_append_only(item, rel) and append_union(tree, base_tree, rel, item["path"], before.get(rel)):
+                appended.append(rel)
+                open_files.remove(rel)
+    if not open_files and (unions or resolved or appended):
         hows = sorted({x["how"] for x in resolved if x["ok"]})
-        return {"result": "ok (resolved: %s)" % ", ".join(hows) if resolved else "ok (line union)",
+        return {"result": "ok (resolved: %s)" % ", ".join(hows) if resolved else
+                          "ok (append-only union)" if appended else "ok (line union)",
                 "files": sorted(set(kept) | set(exists)), "union": unions or None, "resolved": resolved or None,
+                "appended": appended or None,
                 "detail": "; ".join(["%s: +%d, already there %d, skipped (file not in the copy) %d" % (
                     k, len(u["added"]), len(u["present"]), len(u["missing_file"])) for k, u in unions.items()] +
                     ["%s: approved resolution %s%s" % (x["file"], x["how"], " (%s)" % x["note"] if x.get("note") else "")
-                     for x in resolved])}
+                     for x in resolved] +
+                    ["%s: append-only (LANES.toml scope.append_only): both sides' added lines kept; read the file" % rel
+                     for rel in appended])}
     if p.returncode == 0 and not kept and not exists:
         return {"result": "ok", "files": [], "detail": ""}
     return {"result": "CONFLICT", "files": open_files or kept, "detail": "; ".join(msgs[:6])[-800:],
             "union": unions or None, "resolved": resolved or None}
+
+
+def declared_append_only(item, rel):
+    """True when this lane patch's lane declares REL in LANES.toml scope.append_only (a file, or a folder ending in /)."""
+    return any(rel == a or (a.endswith("/") and rel.startswith(a)) for a in item.get("append_only") or [])
+
+
+def _only_adds(base, new):
+    """True when every line of BASE is still in NEW, in order (NEW only adds lines)."""
+    rest = iter(new.splitlines())
+    return all(any(line == other for other in rest) for line in base.splitlines())
+
+
+def append_union(tree, base_tree, rel, patch_path, before):
+    """B3 F-b3-3: two lanes each added lines at the same place of an append-only file. When the file exists in the base
+    and neither side removed or changed a base line, keep both sides' lines (git merge-file --union). True when done."""
+    src = os.path.join(base_tree, rel)
+    theirs = patched_base(base_tree, rel, patch_path)
+    if before is None or theirs is None or not os.path.isfile(src):
+        return False
+    with open(src, "rb") as f:
+        base = f.read()
+    if not (_only_adds(base, before) and _only_adds(base, theirs)):
+        return False
+    return resolve(tree, base_tree, rel, patch_path, before, {"how": "both"}) is None
 
 
 def patch_lines(patch_path, rel):
@@ -617,6 +655,8 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
         it["paths"] = sorted(touched(it["path"]))
         for pth in it["paths"]:
             seen.setdefault(pth, []).append(it["name"])
+        if it.get("kind") == "lane":  # never a proposal: only what the lane's definition allows it to append to
+            it["append_only"] = ((rnd.lane(r, it["lane"]).get("def") or {}).get("scope") or {}).get("append_only") or []
         res = apply_patch(tree, it, os.path.join(out_dir, "rejects"), base_tree, resolutions)
         it.update(res)
         log("  %-9s %-40s %s%s" % (it["result"], it["name"], it["sha256"][:12],
@@ -626,7 +666,7 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
     report = {"format": "pai-integration", "version": 1, "round": r["round"], "base_sha": r["base_sha"], "at": rnd.now(),
               "order": order, "proposals": proposals, "proposals_not_applied": not_applied, "tree": tree,
               "patches": [{k: it.get(k) for k in ("name", "lane", "kind", "source", "checkpoint", "sha256", "result", "files", "union",
-                                                  "resolved", "detail", "paths")} for it in items],
+                                                  "resolved", "appended", "detail", "paths")} for it in items],
               "stale": stale_reasons(r, order, items),
               "resolutions": {k: resolutions[k] for k in ("path", "sha256", "approved_by")} if resolutions else None,
               "resolved": [dict(x, patch=it["name"]) for it in items for x in (it.get("resolved") or [])],
@@ -634,6 +674,7 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
                             for it in items if not it["result"].startswith("ok")],
               "unions": [{"patch": it["name"], "detail": it.get("detail"), "union": it.get("union")}
                          for it in items if it["result"] == "ok (line union)"],
+              "appended": [{"patch": it["name"], "files": it["appended"]} for it in items if it.get("appended")],
               "contained": [{"patch": it["name"], "files": it.get("files")} for it in items
                             if it["result"] == "ok (already in the merged copy)"],
               "hot_files": [{"path": p, "patches": ns} for p, ns in hot], "dependencies": deps, "pr_plan": pr_plan(r, order),
@@ -674,6 +715,9 @@ def render(r, rep):
     L += ["- **%s**：%s%s" % (x["patch"], c(x["detail"]), "；跳过：" + "、".join(
         v for u in (x["union"] or {}).values() for v in u["missing_file"]) if any(
         u["missing_file"] for u in (x["union"] or {}).values()) else "") for x in rep.get("unions", [])] or ["（没有）"]
+    if rep.get("appended"):
+        L += ["", "## 追加合并（LANES.toml 声明的 append_only 文件：两边加的行都保留，请打开看一眼）", ""]
+        L += ["- **%s**：%s" % (x["patch"], c("、".join(x["files"]))) for x in rep["appended"]]
     if rep.get("resolutions"):
         rz = rep["resolutions"]
         L += ["", "## 按已审定的解决方式处理", "",

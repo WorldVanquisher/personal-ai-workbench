@@ -113,6 +113,42 @@ class Integrate(RoundFixture):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(rep["test"], None)
 
+    # -- PWR-006 (B3 F-b3-3): a file a lane declares append-only is merged as a union -----------
+
+    def registry(self, name, line, scope=True, text=None):
+        ln = rnd.lane(self.r, name)
+        if scope:
+            ln["def"] = {"scope": {"append_only": ["README.md"]}}
+        cp = os.path.join(ln["handoff_dir"], "cp-B")
+        os.makedirs(cp)
+        with open(os.path.join(cp, "cumulative.patch"), "w") as f:
+            f.write(text or "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+%s\n" % line)
+
+    def test_two_lanes_adding_a_line_to_a_declared_append_only_file_merge(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", "from-beta")
+        rep = self.run_it(order=["alpha", "beta"])
+        by = {p["name"]: p for p in rep["patches"]}
+        self.assertEqual(by["beta-lane"]["result"], "ok (append-only union)", by["beta-lane"])
+        with open(os.path.join(rep["tree"], "README.md")) as f:
+            self.assertEqual(f.read(), "hello\nfrom-alpha\nfrom-beta\n")
+        self.assertIn("README.md", "\n".join(self.lines))
+        self.assertIn("append-only union", ri.render(self.r, rep))
+
+    def test_without_the_declaration_it_stays_a_conflict(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", "from-beta", scope=False)
+        rep = self.run_it(order=["alpha", "beta"])
+        self.assertEqual(rep["patches"][1]["result"], "CONFLICT")
+
+    def test_a_change_that_removes_a_line_stays_a_conflict(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", None, text="diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+changed\n")
+        rep = self.run_it(order=["alpha", "beta"])
+        self.assertEqual(rep["patches"][1]["result"], "CONFLICT")
+        with open(os.path.join(rep["tree"], "README.md")) as f:
+            self.assertIn("from-alpha", f.read())
+
     def test_order_and_no_proposals(self):
         rep = self.run_it(order=["beta", "alpha"], proposals="none")
         self.assertEqual([p["name"] for p in rep["patches"]], ["beta-lane", "alpha-lane"])

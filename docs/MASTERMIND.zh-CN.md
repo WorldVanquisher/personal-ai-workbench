@@ -47,6 +47,18 @@ Version 7（NIGHT-20261130，来自第一次冷启动 A12；worker-base 5，deci
 | P12 | 汇报用 `pai round report --short`；开局 prompt 用 `render --print` 整段贴 | 收尾远超 10 行，prompt 只给了路径 |
 | F22 | seal 和 collect 报告没封存的草稿（`--strict` 拒绝） | |
 
+Version 8（NIGHT-20261201，来自基准 B3、B4；intake 4，checkpoint 6）新增：
+
+| 条目 | 改动 | 原因 |
+|---|---|---|
+| B3、B4 规模 | §1 "先看规模"：小任务默认不开轮次（INTAKE 写 `mode: no-round`）；要开轮次默认一条 lane；共享文件只归一条 lane 或声明 `append_only` | 小任务上轮次约 3 倍费用（B3，M3 对单会话）、约 5 倍（B4 L2），结果没有更好；阈值（5 个条目）是经验线，没有实测 |
+| B4 H2 | 决策单就是 INTAKE.md 的 `## 决策单` 一节：手册、intake.md、`tools/cold_start_kit.py` 一致 | 模板写在 INTAKE 里，kit 却要单独的文件 |
+| B3 F-b3-2、F-b3-3 | checkpoint.md 要 `cumulative.patch`；`pai round integrate` 对声明过的 append-only 文件保留两边的行 | 封存没盖住被集成的代码；注册表行冲突 |
+| A7 | §3：mastermind 列出、起草、关掉审阅批注（`pai agents notes`） | 页面上写的批注到不了任何人手里 |
+| F23 | 决策笔记从 `PAI/templates/` 新建 | 模板挪到了 `PAI/` 下面 |
+
+基准跑的是 7332a19、Sonnet、小的合成任务；版本 8 本身没有用真 agent 跑过。
+
 ## 2. 和其他线的约定
 
 - **agents 线**把 `COORDINATOR.md` 装进主 clone 的 `CLAUDE.local.md`（P-D4 = A）。所以手册不能依赖 lane 信息：变量只有 `PROJECT`、`RUN_ID`、`VAULT`，有测试守着。`pai prompt render COORDINATOR`（不带 `--lane`）产生要安装的文字；同一份渲染文字交给 `mastermind_local.install` 和 `status`。`pai prompt ask --write` 之后，重新渲染并重新安装；渲染出的手册在 `pai-ask` 段里带着当前档位。
@@ -149,6 +161,13 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 - 把 JEV 的分数当第二意见：JEV 只看报告的写法，不核实事实。JEV 的结论和实际检查记录不一致时，在看板上标 DISAGREES，并以检查记录为准。
 - worker 用哪个模型，写在 LANES.toml（或 round.toml 的 routing），不要靠环境变量包装脚本。
 
+### 开轮次之前：先看规模
+
+开一个轮次有固定开销（建 worktree、渲染并交 owner 确认 prompt、起 worker、封存、集成），小任务上它只添成本、不提高结果。派活前先判断：
+- 小任务（经验线：不超过 5 个条目、只动少数几个文件、你自己一个会话能做完）：默认不开轮次，你自己做，跑项目的检查，按 §0 汇报，写一句"没开轮次，因为…"。§6 照旧（不 commit、不发布）。拿不准就问 owner 要不要开。
+- 要开轮次时默认只开一条 lane。只有文件归属能清楚分开、每条 lane 都有足够多的独立条目时才拆；每个共享文件（注册表、导出列表、命令清单）只归一条 lane，确实要几条 lane 各加一行的，写进这几条 lane 的 scope.append_only。
+- owner 点名要开轮次，或者需要 worktree 隔离、守卫、封存的交接时，照开。
+
 ## 2. 收尾和 /clear（/clear 只有人能打）
 
 - /clear 是 Claude Code 的斜杠命令，只能由人在输入框里打，你发不了，也不要试。
@@ -161,6 +180,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 
 - worker 把每个 checkpoint 的 HANDOFF.md 和 NEXT-PR.md 写进 ~/Vault/Agent Inbox/R0-20260101/<lane 名>/cp-<Block 字母>/，格式按 checkpoint.md 和 next-pr.md。草稿只写在 worker 的工作目录，交接目录只由 pai handoff seal 写。
 - 子 agent 把报告写进 ~/Vault/Agent Inbox/R0-20260101/_research/<题目>.md，格式按 research-report.md。
+- owner 在审阅页上写的批注（也可能是你按 owner 原话记的：pai agents notes add … --by mastermind --quote）不会自己到 worker 手里：每个 checkpoint 集成后跑 pai agents notes list <本轮目录>；有未处理的就 pai agents notes draft <本轮目录> <lane> --write，读过后自己发给 worker 或编进下一个 Block，worker 处理后 pai agents notes done。
 - pai prompt eval 的结果写进 ~/Vault/Agent Inbox/R0-20260101/_eval/。
 - 你的决定：COORDINATOR-LOG.md，每条一行：UTC 时间、决定、理由、撤回办法。
 - 验收时逐份核对：HANDOFF.md 的 Totals 和 queue 一致（pai queue check）；Evidence 的 sha256 能复算；每个数字有来源标签。
@@ -170,6 +190,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 ## 4. 决策单
 
 - 凡是超出 worker 权限、或者有两个以上合理选项的事，写成决策单，格式见 decision-sheet.md。
+- 决策单放在哪里：本轮 INTAKE.md 最后的 `## 决策单` 一节；拆分之后新出现的决策也追加到那一节，不另起文件（单独的决策笔记也认）。
 - 每条都要有"没有回答时的默认做法"和"阻塞了哪些条目"。
 - 什么时候把决策单交给 owner，按 §0 当前的提问频率。
 - 每次开工先读一遍决策单，把 owner 已勾选的结果同步给相关 worker。没有勾选、也没有默认做法的条目，不要替 owner 选。
@@ -210,7 +231,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 ## 8. 以 Obsidian 为主（owner 决策 D9）
 
 - 数据一律是 Markdown 加 front matter；你和脚本直接读写文件。Dataview 或 Bases 的查询只用来展示，不当状态来源。
-- 你写在这里：本轮看板（~/Vault/Agent Inbox/R0-20260101/ 下 PAI 生成的看板页）、决策笔记（用 99 Templates/PAI/decision.md 新建）、INTAKE.md、COORDINATOR-LOG.md。
+- 你写在这里：本轮看板（~/Vault/Agent Inbox/R0-20260101/ 下 PAI 生成的看板页）、决策笔记（用 PAI/templates/decision.md 新建）、INTAKE.md、COORDINATOR-LOG.md。
 - 你写的每一页都要能在不装插件时看懂：表格用纯 Markdown 写出来，查询块只是附加的视图。
 - 新需求从 front matter 为 type: pai-request、status: inbox 的笔记进来；拆分按 intake.md，结果写进 INTAKE.md，不改需求笔记本身。
 - 每条 lane 拆 10–50 个条目（PRM-D13=B）。需求小就少拆，不为凑数加条目；超过 50 个就再分一条 lane。
@@ -241,7 +262,8 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 没有 BRIEF、没有 COORDINATOR-LOG、~/Vault/Agent Inbox/R0-20260101/ 里没有 INTAKE.md，就是冷启动。按顺序做，每一步的产物都落成文件，不留在对话里：
 1. 读 AGENTS.md；跑 pai doctor；检查 §9 说的记忆目录。round.toml 和核心配置应由 pai init 建好；缺了就停下，交给 owner 跑 pai init，不要自己编。
 2. INTAKE：把 owner 的一句话按 intake.md 拆成 lane 和条目，写进 INTAKE.md。条目 ID 前缀取轮次 ID 的第一段（R7-20261123 取 R7）。看不清的地方不问，写进决策单。
-3. 决策单：按 decision-sheet.md 写；什么时候交给 owner，按 §0 的提问频率。
+3. 决策单：写在 INTAKE.md 最后的 `## 决策单` 一节，格式按 decision-sheet.md，没有要决定的事就写 none；什么时候交给 owner，按 §0 的提问频率。
+   然后按 §1"先看规模"判断：不开轮次时，在 INTAKE.md 的 front matter 加一行 `mode: no-round`，正文写一句理由，自己做完、跑检查、汇报，下面第 4–8 步跳过。
 4. LANES.toml：每条 lane 一段（pai-lanes/1，见 docs/LANES.md）：prefix、items、scope.write、model、effort。
 5. pai round new PROJECT ROUND --lanes LANES.toml 先预览，没有 CONFLICT 再加 --write。它建 worktree 和每条 lane 的 queue（<工作目录>/queue，不要另建），并用 worker-base 加 lane 部分渲染每条 lane 的 worker prompt。不要手工拼 prompt：要补充给某条 lane 的话写进 ~/Vault/Agent Inbox/<ROUND>/_prompt/<lane>.md，条目标题写进 INTAKE.md，改完跑 pai round prompt render <lane> --write。报 conflict 就是同一条规则写了两种（例如 base 允许只读 git、你的规则又说不许：在 LANES.toml 写 git = "none"）。
 6. worker prompt 整段交 owner 确认（A17，用 render --print 的输出）并附 pai round report --short；确认后才 launch；sha256 记进 COORDINATOR-LOG。

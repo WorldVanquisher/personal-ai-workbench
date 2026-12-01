@@ -1,8 +1,8 @@
-<!-- pai-prompts/2 begin name=intake version=3 kind=intake vars=PROJECT,RUN_ID,ID_PREFIX,VAULT -->
+<!-- pai-prompts/2 begin name=intake version=4 kind=intake vars=PROJECT,RUN_ID,ID_PREFIX,VAULT -->
 ## 需求拆分（intake）：{{PROJECT}} {{RUN_ID}}
 
 你是 mastermind。输入是 owner 写的一篇需求笔记（{{VAULT}} 里 front matter 为 type: pai-request、status: inbox 的笔记）。你只读它，不改它。
-输出写到 {{VAULT}}/Agent Inbox/{{RUN_ID}}/INTAKE.md，交给 owner 审，不直接派单。输出第一段是 front matter：type: pai-intake、round: {{RUN_ID}}、id_prefix: {{ID_PREFIX}}。
+输出写到 {{VAULT}}/Agent Inbox/{{RUN_ID}}/INTAKE.md，交给 owner 审，不直接派单。输出第一段是 front matter：type: pai-intake、round: {{RUN_ID}}、id_prefix: {{ID_PREFIX}}；按手册 §1 判断不开轮次时再加一行 mode: no-round。
 
 ### 输入
 
@@ -11,7 +11,7 @@
 
 ### 拆分规则
 
-- 按文件归属拆 lane：两条 lane 不改同一个文件；"单行追加"文件写明各自追加什么。
+- 默认一条 lane。能清楚分开文件归属、每条都有足够独立条目时才按归属拆：两条 lane 不改同一个文件；"单行追加"文件写明各自追加什么。
 - 每条 lane 10–50 个条目（owner 决策 PRM-D13=B：小需求不凑数），分成约 10 条一个的 Block，Block 最后一条是"封存 cp-<Block 字母>"。
 - 条目 ID 写全称：{{ID_PREFIX}}-<线缩写>-<三位数>，例如 {{ID_PREFIX}}-DOC-001。轮次以本文写的 {{RUN_ID}} 为准，不看工作目录名或文件路径。
 - {{ID_PREFIX}} 默认只取轮次 ID 的第一段（R6-20261122 → R6，DF1-20261123 → DF1），不带纯数字的日期段：pai queue 要求 ID 的每一段都以字母开头，带日期段的 ID 会被它拒掉。
@@ -27,7 +27,7 @@
 
 ### 决策单
 
-- 需求里需要 owner 判断的点写成决策，放在输出最后的"## 决策单"下。每条的格式：
+- 需求里需要 owner 判断的点写成决策，放在输出最后的"## 决策单"下（本轮的决策单就是这一节，不另建文件）；一条也没有时在小标题下写 none。每条的格式：
 
       - [ ] **D<编号> 一句话标题**
         - 问题：…
