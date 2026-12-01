@@ -789,7 +789,7 @@ def init_hook(a, stage):
 # ---------------------------------------------------------------- Obsidian templates (Block E)
 
 TEMPLATES = os.path.join(PACKAGED, "obsidian")
-DEFAULT_TEMPLATES_DEST = "99 Templates/PAI"  # relative to the vault
+DEFAULT_TEMPLATES_DEST = "PAI/templates"  # relative to the vault; pai writes only below PAI/ (F23)
 TEMPLATE_MANIFEST = ".pai-templates.json"
 # Obsidian's core Templates plugin variables: lower case, optional :FORMAT. PAI placeholders are
 # capitals only, so the two never match each other's pattern (tests/test_prompt_lib.py Templates).
@@ -959,7 +959,7 @@ def add_parser(sub):
     ak.add_argument("--write", action="store_true", help="apply (preview otherwise): only the pai-ask block and the sha256 change")
     ak.add_argument("--message-out", metavar="FILE", help="also write the short message for the running mastermind to FILE")
     tp = ps.add_parser("templates", help="install or upgrade the Obsidian templates (preview unless --write)")
-    tp.add_argument("--dest", required=True, help="e.g. <vault>/99 Templates/PAI")
+    tp.add_argument("--dest", required=True, help="e.g. <vault>/PAI/templates")
     tp.add_argument("--write", action="store_true")
     li.add_argument("--templates", action="store_true", help="lint the Obsidian templates instead of the library")
     li.add_argument("--schema", help="pai-frontmatter-schema/1 file: template front matter must match it (core R6-COR-039)")

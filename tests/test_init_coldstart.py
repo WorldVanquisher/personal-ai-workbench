@@ -26,9 +26,16 @@ class Routing(unittest.TestCase):
                      ["init", "--jev=file"]):
             self.assertIsNone(launch.workbench_command(argv), argv)
 
+    def test_the_plain_forms_are_the_one_step_init(self):  # D-INIT-1 = A (docs/INIT.md section 7)
+        for argv in (["init"], ["init", "--default-agent", "claude"], ["init", "--name", "x"],
+                     ["init", "--check", "test=true"], ["init", "--repo", "/r"], ["init", "--help"]):
+            self.assertIsNone(launch.workbench_command(argv), argv)
+
     def test_the_workbench_forms_stay_with_the_workbench(self):
-        for argv in (["init"], ["init", "--default-agent", "claude"], ["init", "--update", "--check", "test=true"],
-                     ["init", "--no-input", "--jev", "skip"], ["init", "--name", "x"]):
+        for argv in (["init", "--update", "--check", "test=true"], ["init", "--no-input", "--jev", "skip"],
+                     ["init", "--no-input", "--default-agent", "claude"], ["init", "--tasks", "/t"],
+                     ["init", "--tasks=/t"], ["init", "--worktree-root", "/w", "--jev", "skip"], ["init", "--workers", "2"],
+                     ["init", "--remote", "up"], ["init", "--jev", "ask"], ["init", "--jev=skip"]):
             self.assertEqual(launch.workbench_command(argv), "init", argv)
 
 
@@ -55,6 +62,34 @@ class ProjectFlag(base.Sandbox):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.dir_, "CLAUDE.local.md")))
         self.assertTrue(os.path.isfile(os.path.join(self.pai_home, "workbench", "projects", "flh.toml")))
+
+
+class WorkbenchOptionsAreNotDropped(ProjectFlag):
+    def test_one_step_with_a_workbench_option_is_refused(self):
+        self.dir_ = initcfg.create_repo(self.folder("repo2"))
+        before = base.snapshot(self.t)
+        p = self.run_pai("init", "--yes", "--tasks", "/nowhere/tasks", "--workers", "3")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("--tasks, --workers", p.stderr)
+        self.assertIn("pai init --update", p.stderr)
+        self.assertEqual(base.snapshot(self.t), before)
+
+
+class LauncherFindsTheConfiguration(base.Sandbox):
+    """F19: a workbench command started by `pai` sees the files this repository's git config names."""
+
+    def test_workbench_commands_get_the_variables_core_commands_do_not(self):
+        repo = initcfg.create_repo(self.folder("repo"))
+        subprocess.run(["git", "-C", repo, "config", "--local", "pai.workbenchhome", "/somewhere/wb"], check=True)
+        probe = ("import os, sys, types; sys.path.insert(0, %r); from pai import launch; m = types.ModuleType('workbench'); "
+                 "m.main = lambda a: print(os.environ.get('PAI_WORKBENCH_HOME')) or 0; sys.modules['workbench'] = m; "
+                 "launch.main(['status'])" % str(ROOT))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PAI_")}
+        p = subprocess.run([sys.executable, "-B", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stdout.strip(), "/somewhere/wb", p.stderr)
+        p = subprocess.run([sys.executable, "-B", "-c", probe], cwd=repo, env=dict(env, PAI_WORKBENCH_HOME="/mine"),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stdout.strip(), "/mine", "a variable already set wins")
 
 
 class OwnerVaultInbox(base.Sandbox):

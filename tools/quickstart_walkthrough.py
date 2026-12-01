@@ -118,8 +118,8 @@ def main(argv=None):
         step("2. pai doctor names each problem with its fix", rc in (0, 1) and fixes, o + e)
 
         lines = commands(en[2])
-        rc, out = oa.interactive(["bash", "-ic", lines[0]], env, app, lambda p: "1" if p.startswith("Default agent") else "")
-        step("3. %s (Enter everywhere but the agent)" % lines[0], rc == 0 and "saved" in out, out[-1500:])
+        rc, out = oa.interactive(["bash", "-ic", lines[0]], env, app, lambda p: "claude" if p.startswith("Default agent") else "")
+        step("3. %s (Enter everywhere but the agent)" % lines[0], rc == 0 and "Next: pai doctor" in out, out[-1500:])
         for cmd in lines[1:]:
             rc, o, e = term(cmd, cwd=app)
             ok = rc == 0 or (cmd == "pai status" and rc == 1)  # the text says 1 is normal while a lane works

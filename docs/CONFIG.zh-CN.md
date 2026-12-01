@@ -26,7 +26,7 @@ pai 的设置放在三个文件里。`pai init` 一次把三个都写好，项�
 | 4 | 仓库 Git 配置里的 `pai.config` | 同处的 `pai.roundconfig` | 同处的 `pai.workbenchhome` |
 | 5 | pai checkout 旁边的 `pai.local.toml`（没有它时用 `~/.config/pai/config.toml`）；安装成包的 pai 用 `~/.config/pai/config.toml` | `~/.config/pai/round.toml` | `~/.config/pai-workbench` |
 
-第 3、4 行是 R7 新加的：`pai init` 把第 4 行的几个 key 写进仓库自己的 Git 配置，这个仓库的每个 worktree 都共用它，所以 lane 里的 worker 不用设任何变量，就能找到同样的文件。core 命令自己就按这几行找；`pai round` 和工作台要等启动器把它们导出成环境变量之后才会按这几行找（这是给启动器负责人的一个 patch）。`pai init --where` 打印三个文件的路径，以及每个是由哪一行决定的。
+第 3、4 行是 R7 新加的：`pai init` 把第 4 行的几个 key 写进仓库自己的 Git 配置，这个仓库的每个 worktree 都共用它，所以 lane 里的 worker 不用设任何变量，就能找到同样的文件。core 命令自己就按这几行找；运行 `pai round` 或工作台命令之前，`pai` 启动器按第 3、4 行把没设的环境变量设好。`pai init --where` 打印三个文件的路径，以及每个是由哪一行决定的。
 
 ## 错误怎么报
 

@@ -8,7 +8,7 @@ Short answers to the questions that are not procedures. The procedures are in
 ## 1. Do I need Obsidian?
 
 No. The vault is a folder of Markdown files; Obsidian is one way to read it, and any editor works.
-`pai init` asks for a task notes folder: press Enter and pai uses its own.
+`pai init` asks where notes go: press Enter and pai uses its own folder.
 
 ## 2. Does PAI ever answer an agent's folder-trust prompt for me?
 
@@ -32,7 +32,7 @@ What has really run where: [FIRST-USE-PLATFORMS.md](FIRST-USE-PLATFORMS.md).
 
 ## 5. Do I need JEV, and what does it cost?
 
-No. JEV is an optional second opinion. When `pai init` asks for a key, press Enter to skip it.
+No. JEV is an optional second opinion. When `pai init` asks where to keep a JEV key, press Enter (`none`) to skip it.
 
 - **Cost:** on 2026-11-22 a request used about 480 input tokens and took 0.1–0.4 s.
 - **What it judges:** how a report is written, not whether it is true, so pai never lets it override

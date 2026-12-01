@@ -306,8 +306,11 @@ State is Markdown + front matter; PAI and agents read and write files directly. 
 queries only display; every page PAI generates also reads without plugins. PAI never edits a note
 it did not generate.
 
+A vault that already has `99 Templates/PAI/` keeps it (nothing is moved or deleted); point Obsidian's Templates plugin at
+`PAI/templates/` to use the new copies.
+
 **Templates** (`pai/prompts/obsidian/`, installed by `pai init PROJECT --vault PATH ... --write` into
-`<vault>/99 Templates/PAI/`, or `pai prompt templates --dest DIR [--write]`):
+`<vault>/PAI/templates/`, or `pai prompt templates --dest DIR [--write]`):
 
 | Template | front matter | For |
 |---|---|---|
@@ -321,7 +324,7 @@ it did not generate.
 - **Why no managed markers inside templates.** The Templates plugin copies the whole file into each
   new note, so begin/end markers would end up in the owner's own notes. A template instead carries
   `template: pai-<kind>/<n>`, which tells PAI the type of a note made from it. Its managed state
-  is the manifest `99 Templates/PAI/.pai-templates.json` (sha256 per file). A file whose sha differs
+  is the manifest `PAI/templates/.pai-templates.json` (sha256 per file). A file whose sha differs
   from the manifest, or that PAI never wrote, is a CONFLICT and is never overwritten.
 - `pai prompt lint --templates [--schema FILE]` checks front matter (`template:` present; with a
   `pai-frontmatter-schema/1` file, every field known and fixed values allowed), the absence of PAI

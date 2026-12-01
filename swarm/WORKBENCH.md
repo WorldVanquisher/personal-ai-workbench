@@ -22,9 +22,9 @@ cd ~/code/myapp                     # any directory inside the checkout, or one 
 pai doctor                          # read-only: this pai (intact, on PATH), the checkout, system,
                                     # git, tmux, gh, ps, agents, logins, SSH access, each backend's capabilities;
                                     # grouped ESSENTIAL / OPTIONAL / INFO, then REPAIR commands to copy
-pai init                            # asks: default agent, its model and effort, remote, base,
-                                    # task-notes folder, review checks, then (optional) a JEV key;
-                                    # Enter keeps each suggestion, and it ends with your next commands
+pai init                            # one step (docs/INIT.md): asks a few questions, lists every
+                                    # file it would write, then writes the configuration (with this
+                                    # project's workbench defaults) and the mastermind manual
 pai task new "TITLE" --body "..."   # preview a task note; --write saves it (never overwrites)
 pai task list                       # the queue, in the order `pai run` takes it
 pai task export --out cards.json    # the queue as portable task cards; pai task import cards.json
@@ -32,8 +32,10 @@ pai setup --dry-run                 # OS, architecture, worker backend, missing 
 pai setup --install-missing         # runs only those commands; logins and folder trust stay yours
 ```
 
-Non-interactive: `pai init --no-input --default-agent codex --remote origin --base main
---tasks ~/Vault/Tasks --check verify="make verify"`. An existing project is never
+The workbench's defaults only (no manual, no repository files): `pai init --no-input
+--default-agent codex --remote origin --base main --tasks ~/Vault/Tasks --check verify="make verify"`;
+`pai init --worktree-root DIR` asks them in a terminal (agent, model and effort, remote, base,
+task-notes folder, checks, JEV key). An existing project is never
 overwritten: `--update` changes only what you pass, or use `pai config edit`. A new project
 without `--tasks` gets pai's own task folder, `~/.local/share/pai-workbench/tasks/PROJECT`
 (answer `-` for none). With one agent installed, it is the suggested default.
@@ -55,7 +57,7 @@ or CONFLICT (by path); `--write` creates only new notes and is refused while any
 (`--skip-existing` leaves those alone). Absolute or escaping paths and unknown format versions
 are refused.
 
-`pai init` lists each agent, whether it is installed, and whether pai can run it with
+The workbench's own questions list each agent, whether it is installed, and whether pai can run it with
 Remote Control (Claude: yes, `rc` mode; Codex: not supported), plus "not set yet".
 
 **Platforms.** `pai doctor` / `pai setup` read `/etc/os-release` and the package managers
@@ -369,8 +371,9 @@ never touched. Running it twice is harmless.
 
 ## 11. JEV (optional)
 
-`pai init` asks, in a terminal only, `Enter JEV API key (optional):` with hidden input.
-Enter skips it (an existing key is kept). A key goes to your credential store
+The workbench's own init (above; for example `pai init --jev ask`) asks, in a terminal only,
+`Enter JEV API key (optional):` with hidden input; the one-step `pai init` asks only where to keep a
+key, and `pai init --api` stores it. Enter skips it (an existing key is kept). A key goes to your credential store
 (libsecret `secret-tool` on Linux, the macOS Keychain) and nowhere else; without a store pai
 explains how to export `TYPESAFE_API_KEY` yourself. `TYPESAFE_API_KEY` always wins.
 
@@ -389,7 +392,7 @@ questions (`choice`, `score`, `noul`, `box`) about a text you send; it does not 
 | Setting | Remote (default) | Local endpoint |
 | --- | --- | --- |
 | Endpoint | `https://api.typesafe.ai` | `TYPESAFE_BASE_URL=http://127.0.0.1:PORT` (a proxy or test server you run) |
-| Key | `TYPESAFE_API_KEY`, else the credential store (`pai init`) | the same; any value your endpoint accepts |
+| Key | `TYPESAFE_API_KEY`, else the credential store (`pai init --jev ask`) | the same; any value your endpoint accepts |
 | Credential store | libsecret / macOS Keychain | `PAI_JEV_CREDENTIAL_STORE=none` skips it (CI, containers) |
 | Timeout | `JEV_TIMEOUT` seconds (default 30) | the same |
 
@@ -519,7 +522,7 @@ preview, whose publish needs the reviewed preview, draft or ready chosen, and a 
 
 ### Troubleshooting
 
-- **JEV shows `skipped`:** no key. Set `TYPESAFE_API_KEY` or run `pai init`; `pai jev status`
+- **JEV shows `skipped`:** no key. Set `TYPESAFE_API_KEY` or run `pai init --jev ask`; `pai jev status`
   says where pai looks. `timeout` or `unavailable`: check `TYPESAFE_BASE_URL` and the network,
   or raise `JEV_TIMEOUT`. `error` (401/403): the key is wrong or revoked; `pai jev check` tells
   which. `malformed`: the endpoint is not System One. Every case falls back to the templates.

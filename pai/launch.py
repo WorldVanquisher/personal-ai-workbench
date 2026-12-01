@@ -33,7 +33,7 @@ Try it first, offline (a synthetic project and a FAKE worker; no account needed)
 
 Start here, inside your Git checkout (the workbench; docs/FIRST-USE.md walks these):
   pai doctor               check tools, agent logins and remote access (changes nothing)
-  pai init                 save this repository's defaults (Enter keeps each suggested value)
+  pai init                 set this repository up (asks; Enter keeps each suggested value)
   pai task new "TITLE"     preview a task note; add --write to save it
   pai run --dry-run        show what a run would do (changes nothing)
   pai run                  start the agents; then pai status, pai trust, pai attach LANE
@@ -94,20 +94,29 @@ def guide():
     return "swarm/WORKBENCH.md in this folder."
 
 
-# Options that only PAI's own `pai init` knows: the one-step flow (docs/INIT.md) and the older core form.
-# `--project` is no init option at all: pai/cli.py refuses it and names the command to type (the workbench's init
-# used to accept and ignore it, and wrote a project named after the folder).
+# `pai init` is PAI's own one-step setup (pai/cli.py, docs/INIT.md; D-INIT-1 = A). The workbench's init, which saves only
+# the workbench's project defaults, keeps the forms scripts already use: the options only it acts on, `--no-input`,
+# `--update` and its own `--jev ask|skip`. An option of the one-step flow or of the older core form wins over those.
+# `--project` is no init option at all: pai/cli.py refuses it and names the command to type.
 INIT_CORE_FLAGS = {"--yes", "--new", "--clone", "--where", "--api", "--edit", "--remote-url", "--no-manual",
                    "--vault", "--memory", "--inbox", "--project"}
+INIT_WORKBENCH_FLAGS = {"--no-input", "--update", "--tasks", "--worktree-root", "--workers", "--remote"}
 
 
-def _core_jev(rest):
-    """`--jev` is in both inits: the one-step flow takes a key place, the workbench's takes ask | skip."""
+def _jev_values(rest):
     for i, a in enumerate(rest):
-        value = a.split("=", 1)[1] if a.startswith("--jev=") else (rest[i + 1] if a == "--jev" and i + 1 < len(rest) else None)
-        if value in ("none", "store", "file", "env"):
-            return True
-    return False
+        if a.startswith("--jev="):
+            yield a.split("=", 1)[1]
+        elif a == "--jev" and i + 1 < len(rest):
+            yield rest[i + 1]
+
+
+def _workbench_init(rest):
+    names = {a.split("=")[0] for a in rest}
+    values = set(_jev_values(rest))
+    if INIT_CORE_FLAGS & names or values & {"none", "store", "file", "env"}:
+        return False
+    return bool(INIT_WORKBENCH_FLAGS & names or values & {"ask", "skip"})
 
 
 def workbench_command(args):
@@ -116,7 +125,7 @@ def workbench_command(args):
     cmd, rest = args[0], args[1:]
     if cmd in WORKBENCH:
         return cmd
-    if cmd == "init" and not INIT_CORE_FLAGS & {a.split("=")[0] for a in rest} and not _core_jev(rest):
+    if cmd == "init" and _workbench_init(rest):
         return cmd
     if cmd == "doctor" and "--agents" not in rest and not _positionals(rest, ("--agent", "--project")):
         return cmd
@@ -189,6 +198,13 @@ def _route(argv=None):
                                  "install a pai bundle of version 0.3.0 or later, or run it from a checkout.\n" % cmd)
                 return 2
         if cmd:
+            # F19 (docs/INIT.md section 4): the workbench and `pai round` read their files from variables; set the unset
+            # ones from $PAI_HOME or the repository's `git config pai.*`, so workers they start see the same files.
+            # PAI's own commands look these up themselves (and `pai init --where` must still name the rule).
+            from pai import config
+
+            for var, (value, _how) in config.discover_env().items():
+                os.environ.setdefault(var, value)
             sys.path.insert(0, swarm)
             import workbench
 
@@ -199,8 +215,8 @@ def _route(argv=None):
     if args in (["-h"], ["--help"]) and swarm and not NATIVE_WINDOWS:
         print(QUICKSTART % guide() + "\n")
         # R6-FIN-026 (newbie F14): the argparse part below is PAI's own init/doctor, not the ones above
-        print("PAI's own commands (project context and handoffs; `pai init PROJECT --vault ...` and\n"
-              "`pai doctor PROJECT` are these, not the workbench's `pai init` and `pai doctor` above):\n")
+        print("PAI's own commands (project context and handoffs; every `pai init` form and\n"
+              "`pai doctor PROJECT` are these, `pai doctor` above is the workbench's):\n")
         try:
             return _core()
         finally:
@@ -215,9 +231,9 @@ def _route(argv=None):
                   "    round, decide (a round of parallel lanes and its decision sheets; `pai round --help`)\n"
                   "%s"
                   "\ntwo `pai init` and two `pai doctor`, told apart by their arguments:\n"
-                  "  pai init                      this repository's workbench defaults: the agent, remote, task notes\n"
-                  "  pai init PROJECT --vault ...  PAI's own (listed above): one project's context and handoff config\n"
-                  "  pai init --yes [--name NAME]  one step (docs/INIT.md): configuration, manual, test check\n"
+                  "  pai init                      one step (docs/INIT.md): configuration, manual, check, workbench defaults\n"
+                  "  pai init PROJECT --vault ...  PAI's own older form: one project's context and handoff config\n"
+                  "  pai init --no-input ...       the workbench's defaults only (also --update, --tasks, --worktree-root)\n"
                   "  pai doctor                    workbench: git, tmux, agent logins, remote access; run it first\n"
                   "  pai doctor PROJECT            PAI's own (listed above): that project's config and roots\n"
                   "                                (`pai doctor --agents` checks the agent CLIs)\n\n"

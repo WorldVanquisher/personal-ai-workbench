@@ -84,7 +84,7 @@ TypeSafe's judgment model, used by PAI as a cheap second opinion. It answers fix
 pick-one questions with a probability, for example "is this note a ready-to-run task?" or
 "does this report say the checks passed?". It costs about 480 input tokens per question.
 
-- It is optional: `pai init` asks for a key, and pressing Enter skips it.
+- It is optional: `pai init` asks where to keep a key, and pressing Enter (`none`) skips it.
 - It never overrides a real check.
 - It judges how a report is **written**, not whether it is true. A report that only claims
   "all tests pass" still scores high on "checked".

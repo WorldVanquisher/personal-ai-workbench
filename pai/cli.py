@@ -160,6 +160,12 @@ def _init(a):
             raise config.ConfigError("the older form needs a project key and --%s (or leave them all out for the "
                                      "one-step init)" % ", --".join(missing or ["project"]))
         return _init_core(a)
+    ignored = [f for f in ("remote", "tasks", "worktree_root", "workers") if getattr(a, f) is not None]
+    if ignored:
+        flags = ", ".join("--" + f.replace("_", "-") for f in ignored)
+        raise initcfg.InitStop(
+            "the one-step init does not use %s; nothing was changed. Run it without, then set them:  "
+            "pai init --update %s" % (flags, " ".join("--%s VALUE" % f.replace("_", "-") for f in ignored)), 2)
     a.yes = a.yes or a.no_input
     env = dict(os.environ, PAI_CONFIG=os.path.abspath(a.config)) if a.config else None  # `pai --config FILE init`
     return initcfg.run(a, env=env)

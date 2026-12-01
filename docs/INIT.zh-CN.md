@@ -4,7 +4,7 @@
 
 <!-- doc_check: pending pai init --yes, pai init --api, pai init --new, pai init --clone, pai init --where, pai init --edit, pai init --remote-url, pai init --no-manual -->
 
-状态：已在 R7-20261123 **做完**（R7-INIT-001 到 R7-INIT-015），基线 384605a。有三处要等别的线改它们自己的文件（第 6 节）：启动器的路由和环境变量导出（fix）、`pai round new` 里共用的 core 写入函数（rules）、打包清单（mastermind）。配置字段和报错见 [CONFIG.zh-CN.md](CONFIG.zh-CN.md)。代码：`pai/initcfg.py`（流程、写入函数、预览）、`pai/config.py`（校验、查找）、`pai/doctor.py`、`pai/cli.py`；测试：`tests/test_init_flow.py`、`tests/test_doctor_strict.py`。
+状态：已在 R7-20261123 **做完**（R7-INIT-001 到 R7-INIT-015），基线 384605a；当时要等别的线改文件的几处（第 6 节）已在 NIGHT-20261201 合入，D-INIT-1 按 A（**按推荐，待 owner 确认**）。配置字段和报错见 [CONFIG.zh-CN.md](CONFIG.zh-CN.md)。代码：`pai/initcfg.py`（流程、写入函数、预览）、`pai/config.py`（校验、查找）、`pai/doctor.py`、`pai/cli.py`；测试：`tests/test_init_flow.py`、`tests/test_doctor_strict.py`。
 
 目标体验（owner 批注 A12）：用户在空目录里运行 `pai init`，回答几个问题（或者每题都直接回车用默认值），然后在这个目录里打开 Claude Code，用一句话说要干什么。别的都不用手工准备：没有开场 prompt，没有笔记格式，没有 `round.toml`，也没有 `source env.sh`。
 
@@ -56,7 +56,7 @@ pai 的每次运行都从拉取下来的 `origin/<base>` 开始，所以没有 `
 
 **没给 `--check` 时，从仓库里读测试入口**（NIGHT-20261130，PFX-005）：依次取第一个：Makefile 的 `verify` 或 `test` 目标、`tools/verify.py`、`package.json` 的 `test` 脚本（npm 的占位脚本不算）、`go.mod`（`go test ./...`）、pytest 配置（`python3 -B -m pytest`）、`tests/test*.py`（`python3 -B -m unittest discover -s tests`）。它是检查问题的默认答案；`--yes` 直接写成 `review.checks.test`（和任何 `--check` 一样，也是必需的审查检查），写入清单写明从哪里找到的。init 不运行任何东西。`pai round integrate --test` 用的就是它。没找到、没有 remote（没有工作台文件）或工作台文件已存在时，init 说明情况并打印 `pai init --update --check` 命令。
 
-**跑的是哪个 `pai init`。** 启动器（`bin/pai`、`pai` 脚本）在 `init` 带 `--yes`、`--new`、`--clone`、`--where`、`--api`、`--edit`、`--remote-url`、`--no-manual`、`--vault`、`--memory`、`--inbox` 或 `--jev none|store|file|env` 时，交给这个一步到位的流程。都没带时仍是工作台自己的 `pai init`（只设项目默认值；D-INIT-1 仍由 owner 定）。`--project` 不是 init 的参数：pai 拒绝并打印应该敲的命令（`pai init --yes --name NAME`）。
+**跑的是哪个 `pai init`**（D-INIT-1 = A，见第 7 节）。每个 `pai init` 都是这个一步到位的流程（带项目参数或 `--memory`/`--inbox` 时是只写 core 配置的旧形式）；例外是：带了只有工作台 init 认识的选项（`--no-input`、`--update`、`--tasks`、`--worktree-root`、`--workers`、`--remote`、`--jev ask|skip`）而且没带一步到位的选项（`--yes`、`--new`、`--clone`、`--where`、`--api`、`--edit`、`--remote-url`、`--no-manual`、`--vault`、`--jev none|store|file|env`），这时仍是工作台自己的 init（只设项目默认值），脚本原来怎么用就怎么用。和一步到位的选项混用时，`--tasks`、`--worktree-root`、`--workers`、`--remote` 会被拒绝，而不是悄悄丢掉。`--project` 不是 init 的参数：pai 拒绝并打印应该敲的命令（`pai init --yes --name NAME`）。
 
 ### 第 6 步：笔记和 vault（A6、F23）
 
@@ -173,7 +173,7 @@ Next: pai doctor practice; then open Claude Code here (`claude`) and say what yo
 4. 当前目录所在的仓库：它的 Git 配置里的 `pai.config`、`pai.roundconfig`、`pai.workbenchhome`（由 init 写入）。Git 把它们存在主 clone 的 `.git/config` 里，每个 lane 的 worktree 都共用这个文件：lane 里的 worker 不用设任何变量，就能找到 `pai handoff seal` 需要的 core 配置（F21）。pai 自己读这个文件（`config.git_pointers`），不为此运行 git；
 5. 内置默认值：core 是 checkout 旁边的 `pai.local.toml`（checkout 里没有它时，用 `~/.config/pai/config.toml`），安装成包时是 `~/.config/pai/config.toml`；round 是 `~/.config/pai/round.toml`；工作台是 `~/.config/pai-workbench`。
 
-实现在 `pai/config.py`：`discover_env()`（第 3、4 条）、`config_path()`（core 文件，每个 core 命令都用它）、`round_config_path()` 和 `workbench_home()`。core 命令直接用它们。对 `pai round` 和工作台，由启动器在任何命令运行前导出 `discover_env()`（fix 的文件：提议 `launch-init-routing-and-lookup.patch`），这样 pai 启动的 worker 会继承同样的文件。`pai init --where` 打印三个文件和决定每个文件的那条规则。不需要也不增加单独的 shell 命令（"pai shell"）（决定 D-INIT-2）。
+实现在 `pai/config.py`：`discover_env()`（第 3、4 条）、`config_path()`（core 文件，每个 core 命令都用它）、`round_config_path()` 和 `workbench_home()`。core 命令直接用它们。对 `pai round` 和工作台命令，由启动器在命令运行前导出 `discover_env()`，这样 pai 启动的 worker 会继承同样的文件。`pai init --where` 打印三个文件和决定每个文件的那条规则。不需要也不增加单独的 shell 命令（"pai shell"）（决定 D-INIT-2）。
 
 `pai: command not found`（F19 的另一半）是 PATH 的问题，不是配置的问题：启动器所在的目录不在 PATH 上时，`pai install` 已经会打印设置 PATH 的那一行。
 
@@ -187,7 +187,7 @@ lane 和工作目录（F13）：round.toml 总是写明 `trusted_root` 和 `work
 
 - **每个加载项目的 core 命令**（`config.load`：context、handoff、seal、check）：这个项目的表里有字段写错、顶层表或 `[pai]` / `[secrets]` 写错、或者有语法错误时，命令停下（退出码 2）并打印这些行。别的项目的错误不会挡住这个项目；由 doctor 报告；
 - **`pai doctor PROJECT`**：三个文件全部检查，另外检查路径存在、文件之间一致（round.toml 和 core 文件的 vault 相同，工作台文件的 repo 相同），以及手册已安装、是最新的、没被 git 跟踪、不在任何 lane 里。有任何问题就以 1 退出；
-- **工作台的 `pai doctor`**：两行，`config core` 和 `config round`，写着第一个问题，修复行是 `nano PATH`（fix 的文件：提议 `workbench-doctor-config-rows.patch`）。
+- **工作台的 `pai doctor`**：两行，`config core` 和 `config round`，写着第一个问题，修复行是 `nano PATH`。
 
 `pai round` 和工作台自己读自己的文件（rules 和 fix 的代码）；要它们像 core 一样在每条命令上遇到错字段就停，由它们决定是否采用（`config.check_round`、`config.check_workbench` 已经备好）。写入函数（`initcfg.core_project`、`round_project`）拒绝写一个过不了校验的表。
 
@@ -198,12 +198,12 @@ lane 和工作目录（F13）：round.toml 总是写明 `trusted_root` 和 `work
 | agents | `pai.mastermind_local.install(repo_root, text, *, write=False)`，拒绝时抛 `MastermindError`；`status(repo_root, text)` | init 和 doctor 在用；384605a 上没有这个文件（init 显示跳过） |
 | man | `promptlib.render_coordinator(values, level=None)`（F12） | 有就用（`initcfg.coordinator_text`） |
 | rules | init 写出的 round.toml：`[project.NAME] origin_url` 或 `github`（F4）、`trusted_root` / `work_root`（F13）、`[pai]`（round 忽略它）；`PAI_ROUND_HOME`；和工作台文件相同的项目名（F27）；`[routing]`（F17）；`core_project` | init 写，rules 读；`pai/config.py` 的 `ROUND_FIELDS` 列出每个字段 |
-| rules | `pai round new` 往 core 文件里加 `[projects.KEY]`（R7-RUL-033） | 提议 `round-core-config-shared-writer.patch`：改为调用 init 用的写入函数 `initcfg.core_project` |
-| fix | `pai/launch.py`：`pai init` 交给 `pai/cli.py`；导出 `discover_env()`；`--help` 里的几行 | 一步到位参数的路由已合入（NIGHT-20261130，PFX-013，见第 4、5 步）；提议 `launch-init-routing-and-lookup.patch` 的其余部分没有 |
-| fix | `swarm/workbench.py` 的 `cmd_doctor`：配置那两行 | 提议 `workbench-doctor-config-rows.patch` |
+| rules | `pai round new` 往 core 文件里加 `[projects.KEY]`（R7-RUL-033） | 已合入（R7 集成） |
+| fix | `pai/launch.py`：`pai init` 交给 `pai/cli.py`；导出 `discover_env()`；`--help` 里的几行 | 已合入（NIGHT-20261201）：D-INIT-1 = A；带工作台专用选项的写法仍归工作台；导出只在工作台命令前做 |
+| fix | `swarm/workbench.py` 的 `cmd_doctor`：配置那两行 | 已合入（R7 集成） |
 | inbox | FIRST-USE 第 10 节 | 已合进 FIRST-USE（中英文） |
-| man / promptlib | 旧的 core init 把 Obsidian 模板写到 `<vault>/PAI/templates/`，不再写 `99 Templates/PAI/`（F23）；一步到位的 init 已经用 `PAI/templates` | 提议 `promptlib-templates-dest.patch` |
-| mastermind | `pyproject.toml` 的打包清单加上 `templates/init/*` | 提议 `pyproject-init-templates.patch` |
+| man / promptlib | 旧的 core init 把 Obsidian 模板写到 `<vault>/PAI/templates/`，不再写 `99 Templates/PAI/`（F23）；一步到位的 init 已经用 `PAI/templates` | 已合入（NIGHT-20261201，按推荐，待确认） |
+| mastermind | `pyproject.toml` 的打包清单加上 `templates/init/*` | 已合入（NIGHT-20261201） |
 
 ## 7. 交给 owner 的决定
 
@@ -213,7 +213,7 @@ lane 和工作目录（F13）：round.toml 总是写明 `trusted_root` 和 `work
 - A（推荐）：所有 `pai init` 都交给 core 的命令行（`pai/cli.py`），由它运行一步到位的流程，并把工作台的写入者当作库来调用；旧的 core 写法（`--memory/--inbox`）和 `pai init --update …` 照旧可用。代价：`launch.py` 里一行路由，超出了"只改配置查找"的范围。
 - B：工作台的 `cmd_init` 先调用一步到位的流程。代价：要改 `workbench.py`，而 agents 和 fix 已经在共用它。
 - C：起一个新命令名（比如 "pai new"）。代价：FIRST-USE 和新手线要再学第三个 init。
-- 默认：A。
+- 默认：A。 **已在 NIGHT-20261201 实现（待 owner 确认）：** 除了带工作台专用选项（`--no-input`、`--update`、`--tasks`、`--worktree-root`、`--workers`、`--remote`、`--jev ask|skip`）且没带一步到位选项的写法仍运行工作台的 init 之外，每个 `pai init` 都归 core。
 
 **D-INIT-2 启动器怎么找配置（F19）。** A（推荐）：第 4 节的查找顺序，路径存在仓库的 Git 配置里；不需要设置 shell。B：一个 "pai shell" 命令，打开设好变量的子 shell。C：两样都做。取舍：B 看得见、好解释，但又多了一件会忘的事；A 让 lane 里的 worker 不用任何人设变量就能用。默认：A。
 

@@ -33,8 +33,8 @@ section 4.
 
 Rows 3 and 4 are new in R7: `pai init` writes the row-4 keys into the repository's own Git
 configuration, which every worktree of it shares, so a worker in a lane finds the same files without
-any variable. The core commands follow these rows themselves; `pai round` and the workbench follow
-them once the launcher exports them (a patch for the launcher's owner). `pai init --where` prints
+any variable. The core commands follow these rows themselves; before `pai round` or a workbench
+command, the `pai` launcher sets the unset variables from rows 3 and 4. `pai init --where` prints
 the three paths and the row that chose each.
 
 ## How a mistake is reported

@@ -4,9 +4,9 @@ English | [简体中文](INIT.zh-CN.md)
 
 <!-- doc_check: pending pai init --yes, pai init --api, pai init --new, pai init --clone, pai init --where, pai init --edit, pai init --remote-url, pai init --no-manual -->
 
-Status: **built** in R7-20261123 (R7-INIT-001 to R7-INIT-015) on base 384605a. Three pieces wait
-for other lanes' files (section 6): the launcher routing and export (fix), the shared core writer in
-`pai round new` (rules), the package data (mastermind). Configuration fields and their errors:
+Status: **built** in R7-20261123 (R7-INIT-001 to R7-INIT-015) on base 384605a; the pieces that
+waited for other lanes' files (section 6) are in since NIGHT-20261201, with D-INIT-1 = A
+(*by recommendation, pending the owner's confirmation*). Configuration fields and their errors:
 [CONFIG.md](CONFIG.md). Code: `pai/initcfg.py` (flow, writers, preview), `pai/config.py` (checks,
 lookup), `pai/doctor.py`, `pai/cli.py`; tests: `tests/test_init_flow.py`, `tests/test_doctor_strict.py`.
 
@@ -106,11 +106,13 @@ default answer of the check question; `--yes` writes it as `review.checks.test` 
 `pai round integrate --test` uses this check. With nothing found, with no remote (no workbench file)
 or with an existing workbench file, init says so and prints the `pai init --update --check` command.
 
-**Which `pai init` runs.** The launcher (`bin/pai`, the `pai` script) sends `init` to this one-step
-flow when it is given `--yes`, `--new`, `--clone`, `--where`, `--api`, `--edit`, `--remote-url`,
-`--no-manual`, `--vault`, `--memory`, `--inbox` or `--jev none|store|file|env`. Without any of these
-it is still the workbench's own `pai init` (project defaults only; D-INIT-1 stays the owner's).
-`--project` is not an init option: pai refuses it and prints the command to type
+**Which `pai init` runs** (D-INIT-1 = A, section 7). Every `pai init` is this one-step flow (a project argument or
+`--memory`/`--inbox` selects the older core-only form), except an invocation that carries an option only the
+workbench's init acts on (`--no-input`, `--update`, `--tasks`, `--worktree-root`, `--workers`, `--remote`,
+`--jev ask|skip`) and no one-step option (`--yes`, `--new`, `--clone`, `--where`, `--api`, `--edit`, `--remote-url`,
+`--no-manual`, `--vault`, `--jev none|store|file|env`): that one is the workbench's own init (project defaults only),
+as scripts used it before. Mixed with a one-step option, `--tasks`, `--worktree-root`, `--workers` and `--remote` are
+refused rather than dropped. `--project` is not an init option: pai refuses it and prints the command to type
 (`pai init --yes --name NAME`).
 
 ### Step 6: notes and vault (A6, F23)
@@ -295,9 +297,8 @@ Each file is decided on its own; the first rule that applies wins:
 
 `pai/config.py` implements it: `discover_env()` (rules 3 and 4), `config_path()` (the core file,
 used by every core command), `round_config_path()` and `workbench_home()`. The core commands use
-it directly. For `pai round` and the workbench the launcher exports `discover_env()` before any
-command runs (fix's file: proposal `launch-init-routing-and-lookup.patch`), so a worker started by
-pai inherits the same files. `pai init --where` prints the three files and the rule that chose
+it directly. For `pai round` and the workbench commands the launcher exports `discover_env()` before the
+command runs, so a worker started by pai inherits the same files. `pai init --where` prints the three files and the rule that chose
 each. A separate shell command ("pai shell") is not needed and not added (decision D-INIT-2).
 
 `pai: command not found` (the other half of F19) is PATH, not configuration: `pai install` already
@@ -329,8 +330,7 @@ only the text, never the disk paths it names. Three places use them:
   round.toml and the core file, same repo in the workbench file), and the manual is installed,
   current, untracked and not in a lane. Exit 1 on any problem;
 - **the workbench's `pai doctor`**: two rows, `config core` and `config round`, with the first
-  problem and `nano PATH` as the repair line (fix's file: proposal
-  `workbench-doctor-config-rows.patch`).
+  problem and `nano PATH` as the repair line.
 
 `pai round` and the workbench read their files themselves (rules' and fix's code); making them stop
 on a wrong field at every command, as the core does, is theirs to adopt (`config.check_round`,
@@ -344,12 +344,12 @@ write a table that would not pass.
 | agents | `pai.mastermind_local.install(repo_root, text, *, write=False)`, raises `MastermindError`; `status(repo_root, text)` | used by init and doctor; absent on 384605a (init says skipped) |
 | man | `promptlib.render_coordinator(values, level=None)` (F12) | used when present (`initcfg.coordinator_text`) |
 | rules | round.toml as init writes it: `[project.NAME] origin_url` or `github` (F4), `trusted_root` / `work_root` (F13), `[pai]` (ignored by round); `PAI_ROUND_HOME`; the same project name as the workbench file (F27); `[routing]` (F17); `core_project` | init writes, rules reads; `ROUND_FIELDS` in `pai/config.py` lists every field |
-| rules | `pai round new` adds `[projects.KEY]` to the core file (R7-RUL-033) | proposal `round-core-config-shared-writer.patch`: it calls `initcfg.core_project`, the writer init uses |
-| fix | `pai/launch.py`: `pai init` to `pai/cli.py`; export `discover_env()`; the `--help` lines | the routing of the one-step flags is in (NIGHT-20261130, PFX-013, see step 4 and 5); the rest of proposal `launch-init-routing-and-lookup.patch` is not |
-| fix | `swarm/workbench.py cmd_doctor`: the config rows | proposal `workbench-doctor-config-rows.patch` |
+| rules | `pai round new` adds `[projects.KEY]` to the core file (R7-RUL-033) | in (R7 integration) |
+| fix | `pai/launch.py`: `pai init` to `pai/cli.py`; export `discover_env()`; the `--help` lines | in (NIGHT-20261201): D-INIT-1 = A; the workbench keeps the forms with its own options; the export runs before workbench commands only |
+| fix | `swarm/workbench.py cmd_doctor`: the config rows | in (R7 integration) |
 | inbox | FIRST-USE section 10 | merged into FIRST-USE (both languages) |
-| man / promptlib | Obsidian templates to `<vault>/PAI/templates/` instead of `99 Templates/PAI/` for the older core init (F23); the one-step init already uses `PAI/templates` | proposal `promptlib-templates-dest.patch` |
-| mastermind | `pyproject.toml` package data `templates/init/*` | proposal `pyproject-init-templates.patch` |
+| man / promptlib | Obsidian templates to `<vault>/PAI/templates/` instead of `99 Templates/PAI/` for the older core init (F23); the one-step init already uses `PAI/templates` | in (NIGHT-20261201), by recommendation, pending |
+| mastermind | `pyproject.toml` package data `templates/init/*` | in (NIGHT-20261201) |
 
 ## 7. Decisions for the owner
 
@@ -366,7 +366,9 @@ core's.
 - B: the workbench's `cmd_init` calls the one-step flow first. Cost: an edit in `workbench.py`,
   which agents and fix already share.
 - C: a new command name (for example "pai new"). Cost: FIRST-USE and the newbie lane learn a third init.
-- Default: A.
+- Default: A. **Applied in NIGHT-20261201 (pending the owner's confirmation):** every `pai init` is the core's, except the
+  forms that carry an option only the workbench's init acts on (`--no-input`, `--update`, `--tasks`, `--worktree-root`,
+  `--workers`, `--remote`, `--jev ask|skip`) without a one-step option; those still run the workbench's init.
 
 **D-INIT-2 How the launcher finds configuration (F19).** A (recommended): the lookup order of
 section 4, with the paths kept in the repository's Git configuration; no shell setup. B: a "pai

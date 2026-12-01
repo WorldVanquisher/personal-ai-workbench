@@ -467,8 +467,9 @@ class PaiInitHook(Base):
         r = pai(*self.args(repo, vault, "--write"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((vault / "PAI" / "prompts" / "COORDINATOR.md").is_file())
-        self.assertTrue((vault / "99 Templates" / "PAI" / "request.md").is_file())
-        self.assertTrue((vault / "99 Templates" / "PAI" / ".pai-templates.json").is_file())
+        self.assertTrue((vault / "PAI" / "templates" / "request.md").is_file())  # F23: pai writes only below PAI/
+        self.assertTrue((vault / "PAI" / "templates" / ".pai-templates.json").is_file())
+        self.assertFalse((vault / "99 Templates").exists())
         self.assertLess(r.stdout.index("wrote 10 file(s)"), r.stdout.index("# Wrote "))
 
     def test_custom_folder_and_skip(self):
