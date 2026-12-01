@@ -145,6 +145,7 @@ def permission_note():
 GITIGNORE_LINES = (".env", ".env.*", "!.env.example")
 REPO_FILES = ("AGENTS.md", "CLAUDE.md", ".env.example", ".gitignore")
 VAULT_OWN = "PAI"  # in an owner's vault pai writes below this folder only (F23)
+INBOX_DIR = "Agent Inbox"  # ... plus this one folder, which init creates when it is missing (PFX-014)
 
 
 class PlanItem:
@@ -175,11 +176,12 @@ def _read_text(path):
 
 def vault_rel_problem(rel, managed):
     """Why pai init may not write `rel` into the vault, or None. A vault path is relative, without '..';
-    in an owner's vault (managed False) it must lie below PAI/ (F23)."""
+    in an owner's vault (managed False) it must lie below PAI/ (F23), except the one folder `Agent Inbox/` itself,
+    which `pai round` and the handoffs need (PFX-014): created empty, nothing is ever put there by init."""
     norm = rel.replace("\\", "/")
     if not norm or norm.startswith("/") or os.path.isabs(rel) or ".." in norm.split("/") or re.match(r"^[A-Za-z]:", norm):
         return f"vault path {rel!r} must be relative, without '..'"
-    if not managed and norm.split("/")[0] != VAULT_OWN:
+    if not managed and norm.rstrip("/") != INBOX_DIR and norm.split("/")[0] != VAULT_OWN:
         return f"vault path {rel!r} is outside {VAULT_OWN}/: pai init writes only below {VAULT_OWN}/ in your vault"
     return None
 
@@ -248,8 +250,10 @@ def plan_files(project, repo, configs, vault, vault_managed, vault_files=(), man
                                   "left alone: it has [%s.%s]" % (table, project) if have else "+ " + note % project))
     for rel in vault_files:
         path = os.path.join(vault, rel.rstrip("/"))
-        items.append(PlanItem("vault", vault, rel, "exists" if exists(path) else "new",
-                              "folder" if rel.endswith("/") else ""))
+        note = "folder" if rel.endswith("/") else ""
+        if rel.rstrip("/") == INBOX_DIR:
+            note = "folder (handoffs and rounds)"
+        items.append(PlanItem("vault", vault, rel, "exists" if exists(path) else "new", note))
     return items
 
 
@@ -264,7 +268,8 @@ def format_plan(items, vault_managed=True):
     for it in items:
         if it.group != seen:
             seen = it.group
-            extra = "" if it.group != "vault" else ("   (pai's own folder)" if vault_managed else "   (your vault: only below PAI/)")
+            extra = "" if it.group != "vault" else ("   (pai's own folder)" if vault_managed else
+                                                    "   (your vault: only below PAI/, and the folder Agent Inbox/)")
             out.append(f"{it.group}  {it.root}{extra}")
         out.append(f"  {it.state:8} {it.rel:28} {it.note}".rstrip())
     return "\n".join(out) + "\n"
@@ -280,7 +285,7 @@ import sys
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")  # core, round and workbench all accept it
 GITHUB_URL = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 MANAGED_VAULT_DIRS = ("Agent Inbox/", "PAI/memory/", "PAI/prompts/", "PAI/templates/")
-OWNER_VAULT_DIRS = ("PAI/memory/", "PAI/prompts/", "PAI/templates/")
+OWNER_VAULT_DIRS = ("Agent Inbox/", "PAI/memory/", "PAI/prompts/", "PAI/templates/")
 JEV_FILE = "jev.env"
 
 
@@ -642,7 +647,7 @@ def write_repo_files(repo, values, items):
     return done
 
 
-NO_ROUND_YET = "(no round yet: pai round new names it)"
+NO_ROUND_YET = "<ROUND>"  # PFX-004: the manual explains it; nothing has to be re-rendered after pai round new
 
 
 def coordinator_text(project=None, vault=None):
@@ -675,6 +680,58 @@ def manual(repo, write=False, project=None, vault=None):
             raise
         return {"state": "refused", "action": None, "detail": str(e)}
     return {"state": "written" if write else "preview", "action": res.get("action"), "detail": res.get("path", "")}
+
+
+# ---------------------------------------------------------------- the project's test entry point (PFX-005)
+
+NPM_PLACEHOLDER = "no test specified"  # the script `npm init` writes: not a test
+
+
+def detect_tests(repo):
+    """[(command, where it was found)] of the project's test entry points, best first. Reads a few files at the
+    repository root; runs nothing. A Makefile target wins (verify before test): it is what the project itself calls
+    its check; then PAI's own tools/verify.py, package.json, go.mod and Python's usual layouts."""
+    def read(name):
+        try:
+            with open(os.path.join(repo, name), encoding="utf-8", errors="replace") as f:
+                return f.read(1 << 20)
+        except OSError:
+            return None
+    found = []
+    make = next((t for t in (read(n) for n in ("GNUmakefile", "makefile", "Makefile")) if t is not None), None)
+    if make is not None:
+        for target in ("verify", "test"):
+            if re.search(r"^%s[ \t]*:(?![=:])" % target, make, re.M):
+                found.append(("make %s" % target, "Makefile target %s" % target))
+    if os.path.isfile(os.path.join(repo, "tools", "verify.py")):
+        found.append(("python3 -B tools/verify.py", "tools/verify.py"))
+    try:
+        script = (json.loads(read("package.json") or "{}").get("scripts") or {}).get("test")
+    except (ValueError, AttributeError):
+        script = None
+    if isinstance(script, str) and script.strip() and NPM_PLACEHOLDER not in script:
+        found.append(("npm test", "package.json scripts.test"))
+    if os.path.isfile(os.path.join(repo, "go.mod")):
+        found.append(("go test ./...", "go.mod"))
+    pytest_cfg = next((n for n, marker in (("pytest.ini", ""), ("conftest.py", ""), ("pyproject.toml", "[tool.pytest"),
+                                           ("tox.ini", "[pytest]"), ("setup.cfg", "[tool:pytest]"))
+                       if (read(n) is not None and marker in read(n))), None)
+    if pytest_cfg:
+        found.append(("python3 -B -m pytest", pytest_cfg))
+    else:
+        tests = os.path.join(repo, "tests")
+        if os.path.isdir(tests) and any(n.startswith("test") and n.endswith(".py") for n in os.listdir(tests)):
+            found.append(("python3 -B -m unittest discover -s tests", "tests/test*.py"))
+    return found
+
+
+def _check_of(path):
+    """The review.checks.test of an existing workbench project file, or None."""
+    try:
+        with open(path, "rb") as f:
+            return ((tomllib.load(f).get("review") or {}).get("checks") or {}).get("test")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 # ---------------------------------------------------------------- the workbench project file
@@ -925,8 +982,10 @@ def run(a, out=print, inp=input, env=None, getkey=None):
                     ("claude", "codex", "none"))
     agent = None if agent == "none" else agent
     checks = list(getattr(a, "check", None) or [])
-    if not checks and not yes:
-        c = ask("Review check NAME=COMMAND (- for none)", "-")
+    found = [] if checks else detect_tests(repo)  # PFX-005: the project's own test entry point is the default
+    if not checks:
+        suggestion = "test=%s" % found[0][0] if found else "-"
+        c = suggestion if yes else ask("Review check NAME=COMMAND (- for none)", suggestion)
         checks = [] if c.strip() in ("", "-") else [c]
 
     # 6. vault
@@ -938,10 +997,10 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     vault = p["vault"] if managed else os.path.abspath(os.path.expanduser(vault_arg))
     if not managed and not os.path.isdir(vault):
         raise InitStop("vault %s does not exist" % vault, 2)
-    if not managed and not os.path.isdir(os.path.join(vault, "Agent Inbox")):
-        raise InitStop("your vault has no 'Agent Inbox' folder; pai keeps handoffs and rounds there and does not create "
-                       "folders outside PAI/ in your vault. Create it, then run pai init again:\n  mkdir %s"
-                       % _shq(os.path.join(vault, "Agent Inbox")))
+    inbox = os.path.join(vault, INBOX_DIR)
+    if os.path.lexists(inbox) and not os.path.isdir(inbox):
+        raise InitStop("%s exists and is not a folder; pai keeps handoffs and rounds in a folder of that name. Rename "
+                       "it, then run pai init again. Nothing was changed." % inbox)
 
     # 7. key place
     jev = getattr(a, "jev", None) or ("none" if yes else ask("Where to keep the JEV key (optional): none, store, file, env",
@@ -966,15 +1025,29 @@ def run(a, out=print, inp=input, env=None, getkey=None):
         first.append(PlanItem("repository", repo, "origin", "new", "local bare repository %s" % url
                               if remote_action == "local" else "%s (pai never pushes to it)" % url))
     items = first + items
+    test_cmd = next((c.split("=", 1)[1] for c in checks if c.split("=", 1)[0].strip() == "test" and "=" in c), None)
+    check_line = None
+    if test_cmd:
+        origin = next((" (found: %s)" % where for cmd, where in found if cmd == test_cmd), "")
+        check_line = "review.checks.test = %s%s" % (test_cmd, origin)
+        for it in items:
+            if it.group == "configuration" and it.note.startswith("workbench project") and it.state == "new":
+                it.note += "; " + check_line
     out("\n" + format_plan(items, managed), end="")
+    if not test_cmd:
+        out("  review.checks.test: no test entry point found or given; `pai round integrate --test` needs one:\n"
+            "    pai init --update --check 'test=COMMAND'")
+    elif len(found) > 1:
+        out("  other test entry points seen: %s" % ", ".join(c for c, _ in found if c != test_cmd))
     if man and man["state"] != "preview":
         out("  %-8s %-28s %s" % ("skipped", "CLAUDE.local.md", man["detail"]))
     if not yes and not _confirm(ask, "Write these?"):
         out("Nothing was written.")
         return 1
     if needs_vault_confirmation(items, managed) and not yes and not _confirm(
-            ask, "Write %d item(s) into your vault under %s?" % (
-                sum(1 for i in items if i.group == "vault" and i.state != "exists"), os.path.join(vault, "PAI")), False):
+            ask, "Write %d item(s) into your vault under %s (%s)?" % (
+                sum(1 for i in items if i.group == "vault" and i.state != "exists"), vault,
+                ", ".join(i.rel for i in items if i.group == "vault" and i.state != "exists")), False):
         out("Nothing was written.")
         return 1
 
@@ -1017,11 +1090,16 @@ def run(a, out=print, inp=input, env=None, getkey=None):
             log.append((p["workbench"], "create"))
         elif "already configured" in text:
             out("exists      %s (left alone; pai init --update changes it)" % p["workbench"])
+            want = test_cmd or (found[0][0] if found else None)
+            if want and not _check_of(p["workbench"]):
+                out("suggested   it has no test check; set it:  pai init --update --check %s" % _shq("test=" + want))
         else:
             problems.append("workbench project file: " + text.strip().splitlines()[-1] if text.strip() else
                             "workbench project file: exit %s" % code)
     else:
         out("skipped     workbench project file: no origin remote yet (pai run needs one; add it, then pai init again)")
+        if check_line:
+            out("            so %s is not saved yet either" % check_line)
     have = config.git_pointers(repo)
     for key, value in pointers.items():
         if have.get(key) == value:
@@ -1036,7 +1114,7 @@ def run(a, out=print, inp=input, env=None, getkey=None):
                                         out=lambda s: None)
         except Exception as e:  # the library is a convenience; the configuration is init's job
             problems.append("prompt library: %s" % e)
-    test_cmd = next((c.split("=", 1)[1] for c in checks if "=" in c), None)
+    test_cmd = test_cmd or next((c.split("=", 1)[1] for c in checks if "=" in c), None)
     values = {"PROJECT": name, "TEST_COMMAND": ("`%s`" % test_cmd) if test_cmd else
               "(none yet: add one with `pai init --update --check 'test=COMMAND'`)"}
     for path in write_repo_files(repo, values, items):

@@ -2,7 +2,6 @@
 
 [English](FIRST-USE.md) | 简体中文
 
-<!-- doc_check: pending pai guide --round, pai init --yes, pai init --where, pai init --api, pai init --edit, pai init --clone, pai init --remote-url -->
 
 这一页带你从一台什么都没装的机器开始，跑完一轮只有一个 worker 的工作。每一步都写了三样东西：命令、应该看到什么、看到别的怎么办。
 

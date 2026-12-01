@@ -97,6 +97,22 @@ asks the agent and one check in its question list, then runs the workbench's own
 does not fork. A project that already has a workbench file is left alone (`pai init --update`
 changes it).
 
+**The test check is read from the repository** when no `--check` is given (NIGHT-20261130, PFX-005):
+the first of a Makefile `verify` or `test` target, `tools/verify.py`, `package.json`'s `test`
+script (not npm's placeholder), `go.mod` (`go test ./...`), pytest configuration
+(`python3 -B -m pytest`), or `tests/test*.py` (`python3 -B -m unittest discover -s tests`). It is the
+default answer of the check question; `--yes` writes it as `review.checks.test` (and, like any
+`--check`, as a required review check) and the write list says where it was found. Nothing is run.
+`pai round integrate --test` uses this check. With nothing found, with no remote (no workbench file)
+or with an existing workbench file, init says so and prints the `pai init --update --check` command.
+
+**Which `pai init` runs.** The launcher (`bin/pai`, the `pai` script) sends `init` to this one-step
+flow when it is given `--yes`, `--new`, `--clone`, `--where`, `--api`, `--edit`, `--remote-url`,
+`--no-manual`, `--vault`, `--memory`, `--inbox` or `--jev none|store|file|env`. Without any of these
+it is still the workbench's own `pai init` (project defaults only; D-INIT-1 stays the owner's).
+`--project` is not an init option: pai refuses it and prints the command to type
+(`pai init --yes --name NAME`).
+
 ### Step 6: notes and vault (A6, F23)
 
 pai keeps handoffs, the prompt library and round state in a Markdown folder. Obsidian is not
@@ -105,14 +121,14 @@ required (A6).
 - **pai's own folder** (default): `DATA/vault`. pai owns it; init creates `Agent Inbox/`,
   `PAI/memory/`, `PAI/prompts/` (the prompt library) and `PAI/templates/` in it.
 - **my Obsidian vault at PATH**: the owner's folder. init writes **only below `PATH/PAI/`**
-  (memory, prompts, templates), lists every file before writing and asks separately
-  (`Write N item(s) into your vault under PATH/PAI? (y/n) [n]`). It does not create `Agent Inbox`:
-  `pai round` keeps round state in `<vault>/Agent Inbox/` (rules lane, `round.INBOX`), so when it
-  is missing init stops before writing anything and prints the `mkdir` line.
-  `99 Templates/` is never written (F23; see section 6, proposal to move the Obsidian templates
-  to `PAI/templates/`).
-- **Undo**: `DATA/vault` is pai's: remove it. In an Obsidian vault: remove `PATH/PAI/`
-  (init created nothing else there).
+  (memory, prompts, templates), plus the one empty folder `PATH/Agent Inbox/` when it is missing:
+  `pai round` and the handoffs keep their files there (rules lane, `round.INBOX`). Every item is in
+  the preview, and the vault has its own question
+  (`Write N item(s) into your vault under PATH (...)? (y/n) [n]`). A file of that name refuses
+  before anything is written. `99 Templates/` is never written (F23; see section 6, proposal to move
+  the Obsidian templates to `PAI/templates/`).
+- **Undo**: `DATA/vault` is pai's: remove it. In an Obsidian vault: remove `PATH/PAI/`, and
+  `PATH/Agent Inbox/` if init made it and it is still empty.
 
 ### Step 7: the API key (A2)
 
@@ -329,7 +345,7 @@ write a table that would not pass.
 | man | `promptlib.render_coordinator(values, level=None)` (F12) | used when present (`initcfg.coordinator_text`) |
 | rules | round.toml as init writes it: `[project.NAME] origin_url` or `github` (F4), `trusted_root` / `work_root` (F13), `[pai]` (ignored by round); `PAI_ROUND_HOME`; the same project name as the workbench file (F27); `[routing]` (F17); `core_project` | init writes, rules reads; `ROUND_FIELDS` in `pai/config.py` lists every field |
 | rules | `pai round new` adds `[projects.KEY]` to the core file (R7-RUL-033) | proposal `round-core-config-shared-writer.patch`: it calls `initcfg.core_project`, the writer init uses |
-| fix | `pai/launch.py`: `pai init` to `pai/cli.py`; export `discover_env()`; the `--help` lines | proposal `launch-init-routing-and-lookup.patch` |
+| fix | `pai/launch.py`: `pai init` to `pai/cli.py`; export `discover_env()`; the `--help` lines | the routing of the one-step flags is in (NIGHT-20261130, PFX-013, see step 4 and 5); the rest of proposal `launch-init-routing-and-lookup.patch` is not |
 | fix | `swarm/workbench.py cmd_doctor`: the config rows | proposal `workbench-doctor-config-rows.patch` |
 | inbox | FIRST-USE section 10 | merged into FIRST-USE (both languages) |
 | man / promptlib | Obsidian templates to `<vault>/PAI/templates/` instead of `99 Templates/PAI/` for the older core init (F23); the one-step init already uses `PAI/templates` | proposal `promptlib-templates-dest.patch` |

@@ -2,7 +2,6 @@
 
 English | [简体中文](FIRST-USE.zh-CN.md)
 
-<!-- doc_check: pending pai guide --round, pai init --yes, pai init --where, pai init --api, pai init --edit, pai init --clone, pai init --remote-url -->
 
 This page takes you from an empty machine to one finished round with one worker. Every step gives
 the command, what you should see, and what to do if you see something else. New users with no
@@ -337,7 +336,8 @@ If `pai init` stops instead:
 - `… is a linked worktree. Run pai init in the main clone (…)`: `cd` to the folder it names.
 - `git does not know who you are, so pai init made no commit.`: run the two `git config` lines of
   step 2a, then `pai init` again. What it already wrote is kept and shown as `exists`.
-- `your vault has no 'Agent Inbox' folder`: run the `mkdir` line it prints, then `pai init` again.
+- `... Agent Inbox exists and is not a folder`: your vault has a file of that name; rename it, then run `pai init` again
+  (a missing `Agent Inbox/` folder is created, and listed before anything is written).
 - `not a terminal, so pai init cannot ask`: add `--yes` (below).
 
 Later:

@@ -222,6 +222,8 @@ class StrictConfig(unittest.TestCase):
     def test_good_files_have_no_problem(self):
         self.assertEqual(config.check_core(GOOD_CORE), [])
         self.assertEqual(config.check_round(GOOD_ROUND), [])
+        self.assertEqual(config.check_round(GOOD_ROUND + "\n[headless]\nmax_budget_usd = 3\n"), [])  # PFX-011
+        self.assertTrue(config.check_round(GOOD_ROUND + "\n[headless]\nmax_budget_usd = 0\n"))
 
     def test_df1_drill_files_pass(self):
         """The hand-written files of the DF1-20261123 drill (_fixtures/df1/run/), machine paths replaced."""
@@ -429,9 +431,10 @@ class Preview(unittest.TestCase):
         self.assertIn("not valid TOML", item.note)
 
     def test_owner_vault_only_below_pai(self):
-        ok = self.plan(managed=False, files=("PAI/memory/", "PAI/prompts/COORDINATOR.md"))
-        self.assertEqual(self.states(ok, "vault"), {"PAI/memory/": "new", "PAI/prompts/COORDINATOR.md": "new"})
-        for bad in ("Agent Inbox/", "99 Templates/PAI/x.md", "PAI/../x.md", "/abs/PAI/x.md", "PAIX/y.md"):
+        ok = self.plan(managed=False, files=("Agent Inbox/", "PAI/memory/", "PAI/prompts/COORDINATOR.md"))
+        self.assertEqual(self.states(ok, "vault"),
+                         {"Agent Inbox/": "new", "PAI/memory/": "new", "PAI/prompts/COORDINATOR.md": "new"})  # PFX-014
+        for bad in ("Agent Inbox/x.md", "Agent Inbox2/", "99 Templates/PAI/x.md", "PAI/../x.md", "/abs/PAI/x.md", "PAIX/y.md"):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
                 self.plan(managed=False, files=(bad,))
         with self.assertRaises(config.ConfigError):
@@ -644,17 +647,13 @@ class Flow(Sandbox):
         vault = os.path.join(self.t, "Vault")
         os.makedirs(os.path.join(vault, "99 Templates"))
         d = self.folder()
-        with self.assertRaises(initcfg.InitStop) as cm:
-            self.init(d, vault=vault)
-        self.assertIn("mkdir", str(cm.exception))
-        self.assertFalse(os.path.exists(os.path.join(d, ".git")) and os.listdir(os.path.join(vault)) != ["99 Templates"])
-        os.makedirs(os.path.join(vault, "Agent Inbox"))
         before = set(snapshot(vault))
         code, out = self.init(d, vault=vault)
         self.assertEqual(code, 0, out)
         new = set(snapshot(vault)) - before
         self.assertTrue(new)
-        self.assertTrue(all(p.split(os.sep)[0] == "PAI" for p in new), sorted(new))  # F23
+        self.assertTrue(all(p.split(os.sep)[0] == "PAI" or p.rstrip(os.sep) == "Agent Inbox" for p in new),
+                        sorted(new))  # F23; PFX-014: plus the empty Agent Inbox/
 
     def test_manual_is_installed_through_the_agents_installer(self):
         calls = []

@@ -145,7 +145,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 
 设了 `$PAI_ROUND_HOME` 时，`trusted_root` 和 `work_root` 的默认值是 `$PAI_ROUND_HOME/workers/{round}` 和 `$PAI_ROUND_HOME/cache/{project}-{round}`。无论哪种情况，`pai init` 都会把两者明确写出来（F13）。
 
-### `[routing]`、`[routing.kinds.KIND]`、`[routing.lanes.LANE]`、`[budget]`
+### `[routing]`、`[routing.kinds.KIND]`、`[routing.lanes.LANE]`、`[budget]`、`[headless]`
 
 | 字段 | 类型 | 默认值 | 是什么 |
 |---|---|---|---|
@@ -157,6 +157,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `routing.lanes.LANE.model` | 模型名 | `routing.default_model` | 这条 lane 的模型（以 LANES.toml 为准） |
 | `routing.lanes.LANE.effort` | 强度 | `routing.default_effort` | 这条 lane 的强度（以 LANES.toml 为准） |
 | `budget.jev_usd_per_mtok` | 数字，0–1000 | 0.042 | JEV 每百万 token 的价格，美元 |
+| `headless.max_budget_usd` | 数字，0.01–1000 | 没有：要给 `--max-budget-usd` | 一次 `pai round launch LANE --headless` 的花费上限（美元）；由 owner 定 |
 
 ## 工作台项目文件（`projects/NAME.toml`）
 

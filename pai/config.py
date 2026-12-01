@@ -470,6 +470,10 @@ ROUND_FIELDS = {
     "budget": {
         "jev_usd_per_mtok": Field("float:0:1000", 0.042, False, "JEV price per million tokens, USD"),
     },
+    "headless": {
+        "max_budget_usd": Field("float:0.01:1000", None, False, "cap of one `pai round launch --headless` run, USD "
+                                "(PFX-011; the flag wins)"),
+    },
 }
 
 
@@ -710,7 +714,7 @@ def check_round(text, path="round.toml"):
     if bad:
         return [bad]
     lines = line_map(text)
-    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget"))
+    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget", "headless"))
     for name, body in (data.get("project") or {}).items() if isinstance(data.get("project"), dict) else ():
         p = ("project", name)
         if not ROUND_PROJECT.match(name):

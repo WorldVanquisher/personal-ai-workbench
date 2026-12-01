@@ -94,13 +94,29 @@ def guide():
     return "swarm/WORKBENCH.md in this folder."
 
 
+# Options that only PAI's own `pai init` knows: the one-step flow (docs/INIT.md) and the older core form.
+# `--project` is no init option at all: pai/cli.py refuses it and names the command to type (the workbench's init
+# used to accept and ignore it, and wrote a project named after the folder).
+INIT_CORE_FLAGS = {"--yes", "--new", "--clone", "--where", "--api", "--edit", "--remote-url", "--no-manual",
+                   "--vault", "--memory", "--inbox", "--project"}
+
+
+def _core_jev(rest):
+    """`--jev` is in both inits: the one-step flow takes a key place, the workbench's takes ask | skip."""
+    for i, a in enumerate(rest):
+        value = a.split("=", 1)[1] if a.startswith("--jev=") else (rest[i + 1] if a == "--jev" and i + 1 < len(rest) else None)
+        if value in ("none", "store", "file", "env"):
+            return True
+    return False
+
+
 def workbench_command(args):
     if not args or args[0].startswith("-"):
         return None
     cmd, rest = args[0], args[1:]
     if cmd in WORKBENCH:
         return cmd
-    if cmd == "init" and not {"--vault", "--memory", "--inbox"} & {a.split("=")[0] for a in rest}:
+    if cmd == "init" and not INIT_CORE_FLAGS & {a.split("=")[0] for a in rest} and not _core_jev(rest):
         return cmd
     if cmd == "doctor" and "--agents" not in rest and not _positionals(rest, ("--agent", "--project")):
         return cmd
@@ -201,6 +217,7 @@ def _route(argv=None):
                   "\ntwo `pai init` and two `pai doctor`, told apart by their arguments:\n"
                   "  pai init                      this repository's workbench defaults: the agent, remote, task notes\n"
                   "  pai init PROJECT --vault ...  PAI's own (listed above): one project's context and handoff config\n"
+                  "  pai init --yes [--name NAME]  one step (docs/INIT.md): configuration, manual, test check\n"
                   "  pai doctor                    workbench: git, tmux, agent logins, remote access; run it first\n"
                   "  pai doctor PROJECT            PAI's own (listed above): that project's config and roots\n"
                   "                                (`pai doctor --agents` checks the agent CLIs)\n\n"

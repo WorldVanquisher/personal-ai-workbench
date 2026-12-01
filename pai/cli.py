@@ -39,6 +39,7 @@ def _parser():
     i = sub.add_parser("init", help="set up this repository for pai in one step (asks; --yes takes every default)",
                        epilog=INIT_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     i.add_argument("project", nargs="?", help="older form only: short project key for the core configuration, e.g. flh")
+    i.add_argument("--project", dest="project_flag", metavar="NAME", help=argparse.SUPPRESS)  # refused with the right command
     g = i.add_argument_group("one step (no project argument)")
     g.add_argument("--yes", action="store_true", help="take every default; ask nothing")
     g.add_argument("--new", action="store_true", help="outside a repository: create one here without asking")
@@ -128,6 +129,14 @@ def _parser():
 def _init(a):
     """Which init: the one-step flow (no project argument), its helpers, the workbench's --update, or the older
     core-only form (a project argument, or --memory/--inbox)."""
+    if a.project_flag is not None:
+        name = a.project_flag or "NAME"
+        raise initcfg.InitStop(
+            "--project is not an option of pai init; nothing was changed.\n"
+            "  one-step setup (configuration, manual, test check):  pai init --yes --name %s\n"
+            "  the same, asking each question:                       pai init --name %s --vault /abs/path/vault\n"
+            "  workbench defaults only:                              pai init --name %s --default-agent claude"
+            % (name, name, name), 2)
     if a.where:
         return initcfg.where()
     if a.api:

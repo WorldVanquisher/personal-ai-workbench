@@ -54,13 +54,17 @@ pai 的每次运行都从拉取下来的 `origin/<base>` 开始，所以没有 `
 
 工作台自己的设置，含义不变：默认 agent（claude、codex、none），只对这个 agent 生效的模型和强度（`--model`、`--effort`），remote，基准分支，审查检查。init 在它的问题列表里问 agent 和一个检查，然后用这些值运行工作台自己的 `pai init`（在同一进程里，`--no-input`），所以工作台文件只有一个写入者，格式不会分叉。已经有工作台文件的项目保持不动（用 `pai init --update` 改）。
 
+**没给 `--check` 时，从仓库里读测试入口**（NIGHT-20261130，PFX-005）：依次取第一个：Makefile 的 `verify` 或 `test` 目标、`tools/verify.py`、`package.json` 的 `test` 脚本（npm 的占位脚本不算）、`go.mod`（`go test ./...`）、pytest 配置（`python3 -B -m pytest`）、`tests/test*.py`（`python3 -B -m unittest discover -s tests`）。它是检查问题的默认答案；`--yes` 直接写成 `review.checks.test`（和任何 `--check` 一样，也是必需的审查检查），写入清单写明从哪里找到的。init 不运行任何东西。`pai round integrate --test` 用的就是它。没找到、没有 remote（没有工作台文件）或工作台文件已存在时，init 说明情况并打印 `pai init --update --check` 命令。
+
+**跑的是哪个 `pai init`。** 启动器（`bin/pai`、`pai` 脚本）在 `init` 带 `--yes`、`--new`、`--clone`、`--where`、`--api`、`--edit`、`--remote-url`、`--no-manual`、`--vault`、`--memory`、`--inbox` 或 `--jev none|store|file|env` 时，交给这个一步到位的流程。都没带时仍是工作台自己的 `pai init`（只设项目默认值；D-INIT-1 仍由 owner 定）。`--project` 不是 init 的参数：pai 拒绝并打印应该敲的命令（`pai init --yes --name NAME`）。
+
 ### 第 6 步：笔记和 vault（A6、F23）
 
 pai 把交接、prompt 库和轮次状态放在一个 Markdown 目录里。不需要 Obsidian（A6）。
 
 - **pai 自己的目录**（默认）：`DATA/vault`。它归 pai 所有；init 在里面建 `Agent Inbox/`、`PAI/memory/`、`PAI/prompts/`（prompt 库）和 `PAI/templates/`。
-- **PATH 处我的 Obsidian vault**：owner 自己的目录。init **只写在 `PATH/PAI/` 下面**（memory、prompts、templates），写之前列出每个文件，并单独问一次（`Write N item(s) into your vault under PATH/PAI? (y/n) [n]`）。它不建 `Agent Inbox`：`pai round` 把轮次状态放在 `<vault>/Agent Inbox/`（rules 线，`round.INBOX`），所以缺这个目录时，init 在写任何东西之前停下，并打印那行 `mkdir`。`99 Templates/` 从不写（F23；见第 6 节，把 Obsidian 模板挪到 `PAI/templates/` 的提议）。
-- **撤回**：`DATA/vault` 是 pai 自己的，删掉即可。在 Obsidian vault 里：删掉 `PATH/PAI/`（init 在那里没建别的东西）。
+- **PATH 处我的 Obsidian vault**：owner 自己的目录。init **只写在 `PATH/PAI/` 下面**（memory、prompts、templates），再加一个缺了才建的空目录 `PATH/Agent Inbox/`（`pai round` 和交接的文件放在那里，rules 线的 `round.INBOX`）。每一项都列在预览里，vault 单独问一次（`Write N item(s) into your vault under PATH (...)? (y/n) [n]`）。同名的是个文件时，在写任何东西之前拒绝。`99 Templates/` 从不写（F23；见第 6 节，把 Obsidian 模板挪到 `PAI/templates/` 的提议）。
+- **撤回**：`DATA/vault` 是 pai 自己的，删掉即可。在 Obsidian vault 里：删掉 `PATH/PAI/`；`PATH/Agent Inbox/` 如果是 init 建的、而且还是空的，也删掉。
 
 ### 第 7 步：API key（A2）
 
@@ -195,7 +199,7 @@ lane 和工作目录（F13）：round.toml 总是写明 `trusted_root` 和 `work
 | man | `promptlib.render_coordinator(values, level=None)`（F12） | 有就用（`initcfg.coordinator_text`） |
 | rules | init 写出的 round.toml：`[project.NAME] origin_url` 或 `github`（F4）、`trusted_root` / `work_root`（F13）、`[pai]`（round 忽略它）；`PAI_ROUND_HOME`；和工作台文件相同的项目名（F27）；`[routing]`（F17）；`core_project` | init 写，rules 读；`pai/config.py` 的 `ROUND_FIELDS` 列出每个字段 |
 | rules | `pai round new` 往 core 文件里加 `[projects.KEY]`（R7-RUL-033） | 提议 `round-core-config-shared-writer.patch`：改为调用 init 用的写入函数 `initcfg.core_project` |
-| fix | `pai/launch.py`：`pai init` 交给 `pai/cli.py`；导出 `discover_env()`；`--help` 里的几行 | 提议 `launch-init-routing-and-lookup.patch` |
+| fix | `pai/launch.py`：`pai init` 交给 `pai/cli.py`；导出 `discover_env()`；`--help` 里的几行 | 一步到位参数的路由已合入（NIGHT-20261130，PFX-013，见第 4、5 步）；提议 `launch-init-routing-and-lookup.patch` 的其余部分没有 |
 | fix | `swarm/workbench.py` 的 `cmd_doctor`：配置那两行 | 提议 `workbench-doctor-config-rows.patch` |
 | inbox | FIRST-USE 第 10 节 | 已合进 FIRST-USE（中英文） |
 | man / promptlib | 旧的 core init 把 Obsidian 模板写到 `<vault>/PAI/templates/`，不再写 `99 Templates/PAI/`（F23）；一步到位的 init 已经用 `PAI/templates` | 提议 `promptlib-templates-dest.patch` |
