@@ -177,6 +177,7 @@ both explicitly either way (F13).
 | `routing.lanes.LANE.effort` | effort | `routing.default_effort` | this lane's effort (LANES.toml wins) |
 | `budget.jev_usd_per_mtok` | number, 0–1000 | 0.042 | JEV price per million tokens, in USD |
 | `headless.max_budget_usd` | number, 0.01–1000 | none: give `--max-budget-usd` | cap of one `pai round launch LANE --headless` run, in USD; the owner decides it |
+| `headless.allowed_tools` | list of strings | none | Claude Code allow rules of headless runs, for example `"Bash(go test:*)"`; the owner decides them; a rule for every command is refused |
 
 ## Workbench project file (`projects/NAME.toml`)
 

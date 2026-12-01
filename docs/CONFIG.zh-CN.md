@@ -158,6 +158,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `routing.lanes.LANE.effort` | 强度 | `routing.default_effort` | 这条 lane 的强度（以 LANES.toml 为准） |
 | `budget.jev_usd_per_mtok` | 数字，0–1000 | 0.042 | JEV 每百万 token 的价格，美元 |
 | `headless.max_budget_usd` | 数字，0.01–1000 | 没有：要给 `--max-budget-usd` | 一次 `pai round launch LANE --headless` 的花费上限（美元）；由 owner 定 |
+| `headless.allowed_tools` | 字符串列表 | 没有 | 无头运行的 Claude Code 放行规则，例如 `"Bash(go test:*)"`；由 owner 定；放行任意命令的规则会被拒 |
 
 ## 工作台项目文件（`projects/NAME.toml`）
 

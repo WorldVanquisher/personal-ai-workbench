@@ -473,6 +473,8 @@ ROUND_FIELDS = {
     "headless": {
         "max_budget_usd": Field("float:0.01:1000", None, False, "cap of one `pai round launch --headless` run, USD "
                                 "(PFX-011; the flag wins)"),
+        "allowed_tools": Field("strs", [], False, "Claude Code allow rules of every headless run, passed as "
+                               "--allowedTools; permission rules are the owner's decision (manual §6)"),
     },
 }
 

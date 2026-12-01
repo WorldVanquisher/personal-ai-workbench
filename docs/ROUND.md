@@ -400,6 +400,7 @@ yourself). It is for a machine where nobody can answer an interactive window.
 | guard | always (`--settings`, the same hooks); `--no-guard` is refused |
 | budget | required: `--max-budget-usd N`, or `[headless] max_budget_usd` in round.toml; passed to claude. The owner decides the number |
 | permission mode | the lane's `permission_mode`, else `acceptEdits`; never a bypass flag |
+| allow rules | none unless the owner lists them under `[headless] allowed_tools` in round.toml (passed as `--allowedTools`; a rule for every command is refused). In one real `acceptEdits` run (Claude Code 2.1.332) the lane was refused `go test`, `pai queue` and `pai handoff seal`; the preview warns |
 | refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
 | record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
 | `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |

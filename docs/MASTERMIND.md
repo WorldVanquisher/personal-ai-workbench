@@ -2,7 +2,7 @@
 
 English | [简体中文](MASTERMIND.zh-CN.md)
 
-`pai/prompts/COORDINATOR.md` (version 9) is the handbook of the session that splits work, hands it
+`pai/prompts/COORDINATOR.md` (version 10) is the handbook of the session that splits work, hands it
 to workers and reports to the owner. v5 comes from the first real-agent rehearsal (R7 repair plan,
 work package W2): a mastermind with no memory followed v4 to the end and showed where the manual and
 real use part ways. This page says what changed and why, what other lanes rely on, and the two
@@ -57,6 +57,8 @@ Version 7 (NIGHT-20261130, from the first cold-start run A12; worker-base 5, dec
 | P11 | `pai round launch --headless --max-budget-usd N`; the launch bullet no longer calls the guard and `pai round answer` "coming soon" | headless runs had no guard and unknown cost |
 | P12 | reports come from `pai round report --short`; the opening prompt is pasted whole from `render --print` | the closing report was far over 10 lines, the prompt was given as a path |
 | F22 | seal and collect report unsealed drafts (`--strict` refuses) | |
+
+Version 10 (from the A12 rerun of 2026-12-01): a headless run put in the background needs a time limit longer than the run.
 
 Version 9 (checkpoint 7; with the gates lane): checkpoints carry test receipts (`pai round receipt`) and the mastermind runs
 `pai round collect --accept` before reporting "ready".
@@ -304,7 +306,7 @@ produces it, default level. A test compares this block with the real rendering, 
 - 消息会排队：worker 正在跑时发的消息要等它这一步结束才会被读到。一条消息只发一次，发之前先确认上一条已经被处理。
 - 停掉 worker 用 pai round stop <lane> --write，不要自己 inject /exit 再 kill-window。
 - 启动 worker 用 pai round launch <lane> --write：模型和强度取自 LANES.toml（其次 round.toml 的 routing），交接目录和工作目录自动 --add-dir，不靠环境变量包装脚本。launch 默认挂守卫（拦 git/gh 写操作和越界写）。信任提示由 owner 回答；owner 不想开 tmux 时用 pai round answer <lane> --trust yes|no --write，这条命令也只由 owner 跑。
-- 这台机器开不了交互窗口时用无头路径：pai round launch <lane> --headless --max-budget-usd <owner 批的数> --write。它用 claude -p 跑一次，带守卫和花费上限，在前台等到结束（放后台跑），费用记进 pai round budget；续跑加 --resume。预算数字是 owner 的决定（§6），没有批过就不要跑。
+- 这台机器开不了交互窗口时用无头路径：pai round launch <lane> --headless --max-budget-usd <owner 批的数> --write。它用 claude -p 跑一次，带守卫和花费上限，在前台等到结束。放后台跑时：用 Bash 工具的 run_in_background=true，同时把 timeout 设到不小于这次运行（例如 7200000）；不设 timeout 时 10 分钟就被杀掉，lane 中断、费用记成 UNKNOWN（Claude Code 2.1.332 实测）。费用记进 pai round budget；续跑加 --resume。预算数字是 owner 的决定（§6），没有批过就不要跑。
 - 它被 Claude Code 的权限拦下时，不要换写法重试：把带 --write 的完整命令交给 owner，在终端里跑（做法 a）；
   owner 若已按 docs/MASTERMIND.md 加了只放行这一条命令的规则（做法 b），你自己跑。选了哪种，记 COORDINATOR-LOG。
 - 长期规则（owner 的规矩、提问频率、流程偏好）写进 PAI 的文件：AGENTS.md 的托管段（L0 只提议）、round 配置、COORDINATOR-LOG。不要写进你自己的记忆（~/.claude/projects/<目录>/memory/）：

@@ -47,6 +47,8 @@ Version 7（NIGHT-20261130，来自第一次冷启动 A12；worker-base 5，deci
 | P12 | 汇报用 `pai round report --short`；开局 prompt 用 `render --print` 整段贴 | 收尾远超 10 行，prompt 只给了路径 |
 | F22 | seal 和 collect 报告没封存的草稿（`--strict` 拒绝） | |
 
+Version 10（来自 2026-12-01 的 A12 重跑）：放到后台的无头运行要设比运行更长的超时。
+
 Version 9（checkpoint 7；配合 gates 线）：checkpoint 带测试回执（`pai round receipt`），mastermind 汇报"可以验收"前跑 `pai round collect --accept`。
 
 Version 8（NIGHT-20261201，来自基准 B3、B4；intake 4，checkpoint 6）新增：
@@ -252,7 +254,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 - 消息会排队：worker 正在跑时发的消息要等它这一步结束才会被读到。一条消息只发一次，发之前先确认上一条已经被处理。
 - 停掉 worker 用 pai round stop <lane> --write，不要自己 inject /exit 再 kill-window。
 - 启动 worker 用 pai round launch <lane> --write：模型和强度取自 LANES.toml（其次 round.toml 的 routing），交接目录和工作目录自动 --add-dir，不靠环境变量包装脚本。launch 默认挂守卫（拦 git/gh 写操作和越界写）。信任提示由 owner 回答；owner 不想开 tmux 时用 pai round answer <lane> --trust yes|no --write，这条命令也只由 owner 跑。
-- 这台机器开不了交互窗口时用无头路径：pai round launch <lane> --headless --max-budget-usd <owner 批的数> --write。它用 claude -p 跑一次，带守卫和花费上限，在前台等到结束（放后台跑），费用记进 pai round budget；续跑加 --resume。预算数字是 owner 的决定（§6），没有批过就不要跑。
+- 这台机器开不了交互窗口时用无头路径：pai round launch <lane> --headless --max-budget-usd <owner 批的数> --write。它用 claude -p 跑一次，带守卫和花费上限，在前台等到结束。放后台跑时：用 Bash 工具的 run_in_background=true，同时把 timeout 设到不小于这次运行（例如 7200000）；不设 timeout 时 10 分钟就被杀掉，lane 中断、费用记成 UNKNOWN（Claude Code 2.1.332 实测）。费用记进 pai round budget；续跑加 --resume。预算数字是 owner 的决定（§6），没有批过就不要跑。
 - 它被 Claude Code 的权限拦下时，不要换写法重试：把带 --write 的完整命令交给 owner，在终端里跑（做法 a）；
   owner 若已按 docs/MASTERMIND.md 加了只放行这一条命令的规则（做法 b），你自己跑。选了哪种，记 COORDINATOR-LOG。
 - 长期规则（owner 的规矩、提问频率、流程偏好）写进 PAI 的文件：AGENTS.md 的托管段（L0 只提议）、round 配置、COORDINATOR-LOG。不要写进你自己的记忆（~/.claude/projects/<目录>/memory/）：

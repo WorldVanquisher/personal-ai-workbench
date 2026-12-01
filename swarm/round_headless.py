@@ -5,13 +5,17 @@ cost on record (NIGHT-20261130, cold start P11).
     pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--write]
 
 For a machine without a person at a terminal: no tmux window, no trust dialog to answer. The command runs in the
-lane's worktree and stays in the foreground until claude ends (run it in the background yourself).
+lane's worktree and stays in the foreground until claude ends (run it in the background yourself, with a time limit
+longer than the run: Claude Code's background Bash ends a command after 10 minutes unless a timeout is given).
 
   prompt   ROUND.json's prompt_file, sent on standard input, only while it still has the recorded sha256;
            --resume continues the lane's last headless session with the resume message of its newest RESTART.md
   guard    always on: the same hooks as an interactive launch (swarm/round_guard.py); --no-guard is refused
   budget   required: --max-budget-usd, or `max_budget_usd` under [headless] in round.toml; passed to claude, which
            stops the run when it is reached. A budget is the owner's decision (manual §6)
+  allow    nothing by default. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a lane may
+           be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
+           [headless] allowed_tools in round.toml; a rule that allows every command is refused
   cost     `total_cost_usd` of claude's JSON result is added to <work_dir>/usage.jsonl (pai round budget reads it) and
            to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
   files    <work_dir>/headless/<UTC time>.json (claude's result) and .err
@@ -48,6 +52,32 @@ def budget_of(a, cfg):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
         raise rnd.RoundError("budget %r (%s): a number of US dollars above 0" % (value, source))
     return float(value), source
+
+
+BROAD_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
+
+
+def allowed_of(cfg):
+    rules = ((cfg or {}).get("headless") or {}).get("allowed_tools") or []
+    if not isinstance(rules, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in rules):
+        raise rnd.RoundError("[headless] allowed_tools in round.toml: a list of Claude Code permission rules")
+    for x in rules:
+        if x.strip() in BROAD_RULES:
+            raise rnd.RoundError("[headless] allowed_tools: %r allows every command; name the commands" % x)
+    return rules
+
+
+def permission_lines(ln, mode, rules):
+    """What the launch preview says about permissions, so a lane that cannot run anything is seen before it costs money."""
+    if rules:
+        return ["  allow    %d rule(s) from round.toml [headless] allowed_tools: %s" % (len(rules), ", ".join(rules))]
+    if mode == "auto":
+        return []
+    checks = [c[1] for c in (ln.get("def") or {}).get("checks") or [] if isinstance(c, (list, tuple)) and len(c) == 2]
+    return ["  WARNING  permission mode %s and no allow rule: unless your own Claude settings allow them, claude -p refuses "
+            "commands that need approval (%s) and reads outside the worktree, handoff and work folders. Rules are the "
+            "owner's decision: [headless] allowed_tools in round.toml" % (
+                mode, ", ".join(checks + ["pai queue", "pai handoff seal"]))]
 
 
 def lock(ln):
@@ -95,7 +125,7 @@ def prompt_text(r, ln, resume):
     return None, data.decode("utf-8")
 
 
-def command(ln, add_dirs, st, budget, settings, session=None):
+def command(ln, add_dirs, st, budget, settings, session=None, allowed=()):
     argv = [rl.claude_program(), "-p", "--output-format", "json", "--max-budget-usd", "%g" % budget, "--settings", settings]
     for d in add_dirs:
         argv += ["--add-dir", d]
@@ -106,6 +136,8 @@ def command(ln, add_dirs, st, budget, settings, session=None):
     mode = (ln.get("def") or {}).get("permission_mode") or "acceptEdits"
     if mode not in PERMISSION_MODES:
         raise rnd.RoundError("permission_mode %r: a headless run takes %s" % (mode, ", ".join(PERMISSION_MODES)))
+    if allowed:
+        argv += ["--allowedTools"] + list(allowed)  # takes several values: a flag must follow
     argv += ["--permission-mode", mode]
     if session:
         argv += ["--resume", session]
@@ -185,10 +217,13 @@ def launch(r, ln, a, cfg, log):
     st = rl.launch_settings(r, ln, cfg)
     session, text = prompt_text(r, ln, a.resume)
     gpath = round_guard.settings_path(ln)
-    argv = command(ln, add_dirs, st, budget, gpath, session)
+    rules = allowed_of(cfg)
+    argv = command(ln, add_dirs, st, budget, gpath, session, rules)
     log("  guard    %s (swarm/guard.py hooks, as an interactive launch)" % gpath)
     log("  budget   %g USD for this run (%s)" % (budget, budget_from))
     log("  model    %s, effort %s" % (st["model"] or "(claude's default)", st["effort"] or "(claude's default)"))
+    for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules):
+        log(line)
     log("  in       %s" % ln["worktree"])
     log("  command  %s" % " ".join(argv))
     log("  stdin    %s, sha256 %s" % ("the resume message" if session else ln["prompt_file"],

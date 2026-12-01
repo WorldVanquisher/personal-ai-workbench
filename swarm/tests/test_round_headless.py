@@ -114,6 +114,26 @@ class Headless(L2Fixture):
         r = rnd.load_round(self.file)
         self.assertAlmostEqual(round_collect.lane_usage(r, r["lanes"][0], 0.0)["claude_p_usd"], 0.4)
 
+    def test_without_allow_rules_the_preview_warns_and_passes_none(self):
+        code, out, err = self.go("--max-budget-usd", "1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("WARNING  permission mode acceptEdits and no allow rule", out)
+        self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 0)
+        self.assertNotIn("--allowedTools", self.calls()[-1]["argv"])
+
+    def test_the_owners_allow_rules_are_passed_and_a_rule_for_everything_is_refused(self):
+        import round_headless
+        ln = self.lane()
+        st = {"model": None, "effort": None}
+        rules = ["Bash(go test:*)", "Read(//a folder/**)"]
+        argv = round_headless.command(ln, [], st, 1.0, "s.json", None, round_headless.allowed_of(
+            {"headless": {"allowed_tools": rules}}))
+        i = argv.index("--allowedTools")
+        self.assertEqual(argv[i + 1:i + 4], rules + ["--permission-mode"])
+        for bad in ("Bash", "Bash(*)", "--dangerously-skip-permissions"):
+            with self.assertRaises(rnd.RoundError):
+                round_headless.allowed_of({"headless": {"allowed_tools": [bad]}})
+
     def test_no_result_is_unknown_cost_and_a_failure(self):
         self.behave(silent=True, exit=2)
         code, out, err = self.go("--max-budget-usd", "1", "--write")
