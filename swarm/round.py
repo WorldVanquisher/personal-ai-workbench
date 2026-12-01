@@ -982,6 +982,8 @@ def parser():
     co.add_argument("--only", help="with --accept: one class, D1..D9")
     co.add_argument("--require-receipts", action="store_true", help="with --accept: a pass claim without receipts.json "
                     "is an automatic rejection")
+    co.add_argument("--carried", action="store_true", help="with --accept: also list the items left off because the "
+                    "previous checkpoint already had them")
     rcp = sub.add_parser("receipt", help="run a test command and record its real exit code and the patch it tested")
     import round_accept
     round_accept.receipt_arguments(rcp)

@@ -268,7 +268,7 @@ class D4(Base):
         for code, new in cases.items():
             with self.subTest(code=code):
                 got = self.case(new)
-                self.assertIn(("reject" if code == "vacuous" else "owner", code), got)
+                self.assertIn(("reject" if code in ("vacuous", "skip") else "owner", code), got)
 
     def test_a_new_file_is_compared_with_the_previous_checkpoint(self):
         new = TESTS.replace("class Add", "class New")

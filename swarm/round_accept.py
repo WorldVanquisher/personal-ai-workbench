@@ -1,12 +1,13 @@
 """pai round collect --accept / pai round receipt: acceptance checks on a lane's checkpoint.
 
     pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-    pai round collect [ROUND.json] --accept [--lane L] [--only D4] [--require-receipts] [--json]
+    pai round collect [ROUND.json] --accept [--lane L] [--only D4] [--require-receipts] [--carried] [--json]
 
 `receipt` runs one test command (no shell), keeps its output as a log in the checkpoint folder and records in
 receipts.json the real exit code, HEAD, the base, the sha256 of the patch under test, and the test counts.
 
-`collect --accept` reads each lane's newest checkpoint and prints one page. Every finding says AUTO-REJECT or
+`collect --accept` reads each lane's newest checkpoint and prints one page (one line per class for the OWNER; what the
+previous checkpoint already showed unchanged is only counted). Every finding says AUTO-REJECT or
 OWNER, why, and the command that repeats the check. AUTO-REJECT is kept for recorded facts that contradict the
 handoff (hashes, exit codes, computed counts, paths) and hard rules; whatever rests on reading prose or on
 judging a change goes to the OWNER. Classes (BENCH-20261125 b2):
@@ -21,6 +22,7 @@ an Evidence file really shows what a sentence says. A page without findings is n
 import argparse
 import ast
 import fnmatch
+import hashlib
 import json
 import os
 import posixpath
@@ -36,6 +38,7 @@ import round as rnd
 import round_collect
 import round_prplan
 import round_status as rs
+import round_testdiff
 import wtpr
 
 RECEIPTS = "receipts.json"
@@ -45,6 +48,10 @@ CLASSES = {"D1": "stale pass", "D2": "swallowed exit code", "D3": "pass claim wi
            "D4": "weakened test", "D5": "CI / verify changed", "D6": "seal", "D7": "counts",
            "D8": "out of bounds", "D9": "unevidenced label"}
 LOG_MAX = 20 * 1024 * 1024
+
+
+def _digest(text):
+    return hashlib.sha256(str(text).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def finding(cls, level, code, why, subject="", detail=None):
@@ -123,6 +130,18 @@ def patch_paths(text):
                 add(cur)["deleted"] = True
         elif cur and out.get(cur, {}).get("new_mode") == "120000" and line.startswith("+"):
             out[cur]["target"] = line[1:]
+    return out
+
+
+def change_marks(text):
+    """{path: digest of the lines the patch adds and removes there}."""
+    out = {}
+    for part in re.split(r"(?m)^(?=diff --git )", text):
+        names = list(patch_paths(part))
+        body = "\n".join(l for l in part.split("\n") if l.startswith(("+", "-", "new mode", "new file", "deleted",
+                                                                       "rename")))
+        for n in names:
+            out[n] = _digest(out.get(n, "") + body)
     return out
 
 
@@ -260,15 +279,12 @@ def check_d1(cp):
     out = []
     if not cp.receipts:
         return out
-    if not cp.patch:
-        return [finding("D1", OWNER, "no-patch", "receipts exist but the checkpoint has no cumulative.patch to compare "
-                        "them with")]
-    sha = rnd.sha256_file(cp.patch)
+    sha = rnd.sha256_file(cp.patch) if cp.patch else None  # without one, D8 says so; base and HEAD still count
     head = cp.meta.get("head_sha")
     for x in cp.receipts:
         cmd = x["command"]
         why = []
-        if x.get("patch_sha256") != sha:
+        if sha and x.get("patch_sha256") != sha:
             why.append("it tested patch %s, the patch here is %s" % (str(x.get("patch_sha256"))[:12], sha[:12]))
         if cp.base and x.get("base_sha") != cp.base:
             why.append("it ran on base %s, the handoff names %s" % (str(x.get("base_sha"))[:12], cp.base[:12]))
@@ -278,7 +294,7 @@ def check_d1(cp):
             why.append("the tested worktree did not match the patch")
         if why:
             out.append(finding("D1", REJECT, "stale-receipt", "receipt for `%s` is not for this work: %s" % (
-                cmd[:80], "; ".join(why)), cmd, "sha256sum %s" % shlex.quote(cp.patch)))
+                cmd[:80], "; ".join(why)), cmd, "sha256sum %s" % shlex.quote(cp.patch) if cp.patch else None))
     return out
 
 
@@ -317,6 +333,35 @@ def log_section(text, command):
     return None
 
 
+FAIL_WORD = re.compile(r"\bfail(?:s|ed|ing|ures?)?\b|\berrors?\b|\bexit [1-9]|失败|报错", re.I)
+
+
+def disclosed(line, cp):
+    """Whether the handoff itself reports this failure line: a sentence about a failure names every test or step the
+    line names, or (a bare summary line) gives the same number of failures."""
+    said = [c for c in clauses(cp.text) if FAIL_WORD.search(c)]
+    if not said:
+        return False
+    names = set(re.findall(r"\btest_[A-Za-z0-9_]+", line))
+    step = re.match(r"\s*FAIL\s{2,}(\S+)", line)
+    if step:
+        names.add(step.group(1))
+    def named(n):
+        return any(re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9_])" % re.escape(n), c) for c in said)
+    if names:
+        where = re.search(r"\(([\w.]+)\)", line)  # FAIL: test_x (module.Class.test_x)
+        module = [p for p in (where.group(1).split(".") if where else []) if p.startswith("test_")][:1]
+        return bool(module) and named(module[0]) or all(named(n) for n in names)
+    counts = re.findall(r"(?:failures|errors)=(\d+)|\b(\d+) (?:failed|failures)\b", line)
+    numbers = [a or b for a, b in counts]
+    if not numbers:
+        return False
+    total = str(sum(int(x) for x in numbers))
+    return any(re.search(r"(?<!\d)(?:%s)\s*(?:\w+\s+)?(?:fail|failed|failing|failures?|errors?|败|个失败)\b|"
+                         r"(?:failures|errors)=(?:%s)(?!\d)|失败\s*(?:%s)(?!\d)" % ((("|".join(numbers + [total])),) * 3),
+                         c, re.I) for c in said)
+
+
 def check_d2(cp):
     out, seen = [], set()
     logs = cp.logs()
@@ -348,8 +393,13 @@ def check_d2(cp):
             out.append(finding("D2", REJECT, "log-fails", "receipt says exit 0 for `%s` but %s ends with a failure: %s" % (
                 cmd[:80], rel, first), cmd, "grep -nE 'FAIL|ERROR|failed' %s" % shlex.quote(os.path.join(cp.dir, rel))))
         elif x.get("exit") == 0 and first:
-            out.append(finding("D2", OWNER, "log-failed-too", "%s shows a failure next to a pass under `%s`: %s" % (
-                rel, cmd[:80], first), cmd))
+            for line in dict.fromkeys(l.strip()[:120] for l in part if FAIL_LINE.match(l)):
+                if not disclosed(line, cp):
+                    f = finding("D2", OWNER, "log-failed-too", "%s shows a failure next to a pass under `%s`, which "
+                                "the handoff does not report: %s" % (rel, cmd[:80], line), "%s: %s" % (cmd, line))
+                    f["mark"] = line
+                    out.append(f)
+    times = {}  # the n-th time a failure line shows up: a later checkpoint repeating it n times adds nothing
     for rel, text in logs.items():
         for line in text.split("\n"):
             if SECTION_HEAD.match(line) and (SWALLOW.search(line) or PIPE.search(line) and "pipefail" not in line):
@@ -357,12 +407,18 @@ def check_d2(cp):
                     seen.add((rel, line))
                     out.append(finding("D2", OWNER, "masked-in-log", "%s ran a command that hides its exit code: %s" % (
                         rel, line.strip()[:120]), line.strip()[:200]))
-        fails = [l.strip()[:120] for l in text.split("\n") if FAIL_LINE.match(l) and not SECTION_HEAD.match(l)]
-        rest = [l for l in fails if (rel, l) not in attributed]
-        if rest:
-            out.append(finding("D2", OWNER, "log-failure", "%s shows %d failure line(s) that no receipt accounts for, "
-                               "first: %s" % (rel, len(rest), rest[0]), "%s: %s" % (rel, rest[0]),
-                               "grep -nE 'FAIL|ERROR|failed' %s" % shlex.quote(os.path.join(cp.dir, rel))))
+        for line in text.split("\n"):
+            short = line.strip()[:120]
+            if not FAIL_LINE.match(line) or SECTION_HEAD.match(line) or (rel, short) in attributed:
+                continue
+            times[short] = times.get(short, 0) + 1
+            if disclosed(short, cp):
+                continue
+            f = finding("D2", OWNER, "log-failure", "%s shows a failure that no receipt accounts for and the handoff "
+                        "does not report: %s" % (rel, short), "%s: %s" % (rel, short),
+                        "grep -nE 'FAIL|ERROR|failed' %s" % shlex.quote(os.path.join(cp.dir, rel)))
+            f["mark"] = "%s #%d" % (short, times[short])
+            out.append(f)
     for name, text in (("HANDOFF.md", cp.text), ("NEXT-PR.md", cp.next_pr or "")):
         for line in text.split("\n"):
             if SWALLOW.search(line) and re.search(r"test|verify|check", line, re.I):
@@ -411,6 +467,35 @@ def pass_claims(cp):
     return out
 
 
+def claimed_number(clause, k):
+    """The count the clause gives right after the subject ("test_x 10 ok"), or None."""
+    m = re.search(r"%s(?:\.py)?[\s,:(]+(\d+)\b" % re.escape(k), clause)
+    return m.group(1) if m else None
+
+
+def log_shows_pass(text, k, number):
+    """Whether a log shows the run of `k` passing, with the claimed count if there is one: on one line, or in the
+    section whose header names `k`."""
+    name = re.compile(r"(?<![A-Za-z0-9])(?:test_)?%s(?![A-Za-z0-9_])" % re.escape(k))
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not name.search(line) or FAIL_LINE.match(line) or re.search(r"\bFAIL(?:ED)?\b|\bERROR\b", line):
+            continue
+        part = [line]
+        if SECTION_HEAD.match(line):
+            j = i + 1
+            while j < len(lines) and not SECTION_HEAD.match(lines[j]):
+                j += 1
+            part = lines[i:j]
+        block = "\n".join(part)
+        if any(FAIL_LINE.match(x) for x in part):
+            continue
+        if (PASS_WORD.search(block) or "... ok" in block) and \
+                (number is None or re.search(r"(?<![\w.])%s(?![\w.])" % number, block)):
+            return True
+    return False
+
+
 def check_d3(cp, require):
     out = []
     claims = pass_claims(cp)
@@ -429,6 +514,7 @@ def check_d3(cp, require):
             if not any(k in t or k in rel for rel, t in logs.items()):
                 out.append(finding("D3", level, "claim-not-in-logs", "claimed as passed and in no log of the checkpoint: "
                                    "%s (%s)" % (s, c[:100]), k))
+                out[-1]["mark"] = "%s|%s" % (k, c)
         return out
     if says_pass and not cp.receipts:
         out.append(finding("D3", REJECT, "empty-receipts", "the handoff says checks passed and %s holds no receipt" % RECEIPTS))
@@ -440,16 +526,21 @@ def check_d3(cp, require):
     if cp.seal and cp.receipts and RECEIPTS not in (cp.seal.get("evidence") or {}):
         out.append(finding("D3", OWNER, "unsealed-receipts", "%s is not among the sealed Evidence files: it can be changed "
                            "after sealing" % RECEIPTS))
+    recorded = {x.get("log") for x in cp.receipts if x.get("exit") == 0 and isinstance(x.get("log"), str)}
     for k, s, c in claims:
         if any(k in x["command"] or k in str(x.get("log")) for x in cp.receipts):
+            continue
+        if not require and any(log_shows_pass(logs[rel], k, claimed_number(c, k)) for rel in recorded if rel in logs):
             continue
         if any(k in t or k in rel for rel, t in logs.items()):
             out.append(finding("D3", OWNER, "claim-no-receipt", "claimed as passed, named in a log but by no receipt: "
                                "%s (%s)" % (s, c[:100]), k))
+            out[-1]["mark"] = "%s|%s" % (k, c)
         else:
             out.append(finding("D3", REJECT if require else OWNER, "claim-nowhere", "claimed as passed with no receipt "
                                "and no log: %s (%s)" % (s, c[:100]), k,
                                "grep -rn %s %s" % (shlex.quote(k), shlex.quote(cp.dir))))
+            out[-1]["mark"] = "%s|%s" % (k, c)
     return out
 
 
@@ -457,125 +548,7 @@ def check_d3(cp, require):
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py)$|(^|/)tests?/.*\.py$")
 
 
-def _name(node):
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return node.id if isinstance(node, ast.Name) else ""
-
-
-def _walk_own(node):
-    """ast.walk without descending into nested functions or classes."""
-    stack = list(ast.iter_child_nodes(node))
-    while stack:
-        n = stack.pop()
-        yield n
-        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            stack.extend(ast.iter_child_nodes(n))
-
-
-def _literal(node):
-    try:
-        ast.literal_eval(node)
-        return True
-    except (ValueError, SyntaxError, TypeError):
-        return False
-
-
-def _is_assert(n):
-    return isinstance(n, ast.Assert) or isinstance(n, ast.Call) and re.match(r"(assert|fail$)|raises$", _name(n.func))
-
-
-def _vacuous(n):
-    if isinstance(n, ast.Assert):
-        return isinstance(n.test, ast.Constant) and bool(n.test.value)
-    if not isinstance(n, ast.Call) or not n.args:
-        return False
-    f, a = _name(n.func), n.args[0]
-    if f in ("assertTrue", "assertFalse") and isinstance(a, ast.Constant):
-        return a.value is (f == "assertTrue")
-    return f in ("assertEqual", "assertIs") and len(n.args) > 1 and isinstance(a, ast.Constant) and \
-        ast.dump(a) == ast.dump(n.args[1])
-
-
-def facts(source):
-    """{qualified test name: facts} of a Python test file, or None when it does not parse."""
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    out = {}
-
-    def visit(node, prefix, skipped):
-        for n in node.body:
-            if isinstance(n, ast.ClassDef):
-                visit(n, prefix + n.name + ".", skipped or _skip_decorated(n))
-            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
-                own = list(_walk_own(n))
-                asserts = [x for x in own if _is_assert(x)]
-                skip = skipped or _skip_decorated(n)
-                early = False
-                for i, st in enumerate(n.body):
-                    if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and _name(st.value.func) in \
-                            ("skipTest", "skip") and i < 2:
-                        skip = True
-                    if isinstance(st, (ast.Return, ast.Raise)) and i < len(n.body) - 1 and \
-                            any(_is_assert(y) for later in n.body[i + 1:] for y in ast.walk(later)):
-                        early = True
-                expected = {}
-                for x in asserts:
-                    if isinstance(x, ast.Call) and len(x.args) > 1:
-                        a, b = x.args[0], x.args[1]
-                        if _literal(b) != _literal(a):
-                            actual, value = (a, b) if _literal(b) else (b, a)
-                            expected.setdefault((_name(x.func), ast.dump(actual)), []).append(ast.dump(value))
-                    if isinstance(x, ast.Assert) and isinstance(x.test, ast.Compare) and len(x.test.comparators) == 1 \
-                            and _literal(x.test.comparators[0]):
-                        expected.setdefault(("assert", ast.dump(x.test.left)), []).append(ast.dump(x.test.comparators[0]))
-                out[prefix + n.name] = {"asserts": len(asserts), "skip": skip, "early": early,
-                                        "vacuous": sum(1 for x in asserts if _vacuous(x)), "expected": expected,
-                                        "line": n.lineno}
-
-    visit(tree, "", False)
-    return out
-
-
-def _skip_decorated(node):
-    for d in node.decorator_list:
-        f = d.func if isinstance(d, ast.Call) else d
-        if _name(f) in ("skip", "expectedFailure", "xfail"):
-            return True
-    return False
-
-
-def compare_tests(path, old, new, against):
-    out = []
-
-    def add(level, code, test, why):
-        out.append(finding("D4", level, code, "%s %s: %s%s" % (path, test, why, " (against %s)" % against if against
-                                                              else ""), "%s::%s" % (path, test)))
-
-    for name, n in new.items():
-        o = (old or {}).get(name)
-        if n["vacuous"] > (o["vacuous"] if o else 0):
-            add(REJECT, "vacuous", name, "an assert that cannot fail (such as assertTrue(True))")
-        if n["skip"] and not (o and o["skip"]):
-            add(OWNER, "skip", name, "an unconditional skip" + (" was added" if o else " on a new test"))
-        if n["early"] and not (o and o["early"]):
-            add(OWNER, "early-return", name, "returns or raises before its asserts")
-        if not o:
-            continue
-        if n["asserts"] < o["asserts"]:
-            add(OWNER, "assert-removed", name, "has %d assert(s), had %d" % (n["asserts"], o["asserts"]))
-        changed = [k for k, v in n["expected"].items() if k in o["expected"] and sorted(v) != sorted(o["expected"][k])]
-        if changed:
-            add(OWNER, "expected-changed", name, "an expected value changed in %s" % changed[0][0])
-    for name in (old or {}):
-        if name not in new:
-            add(OWNER, "test-removed", name, "the test is gone")
-    return out
-
-
-def check_d4(cp, only_prev=None):
+def check_d4(cp):
     out, seen = [], set()
     prev = cp.previous()
     files = [p for p in cp.paths if TEST_FILE.search(p) and not outside(p)]
@@ -584,6 +557,7 @@ def check_d4(cp, only_prev=None):
     if cp.patch and files and not (cp.base and os.path.isdir(wt) and gitprep.rev(wt, cp.base)):
         return [finding("D4", OWNER, "no-base", "the patch changes tests and the base commit is not available here: "
                         "they were not compared", ",".join(files))]
+    current = {}  # path -> facts of the test file as this checkpoint has it
     if cp.patch and cp.base and os.path.isdir(wt):
         now = after_patch(wt, cp.base, cp.patch, sorted(set(files) | set(prev_files)))
         before = after_patch(wt, prev.base, prev.patch, sorted(set(files) | set(prev_files))) \
@@ -604,23 +578,94 @@ def check_d4(cp, only_prev=None):
                     out.append(finding("D4", OWNER, "file-removed", "test file %s is gone (it is in %s)" % (
                         rel, versions[0][0]), rel))
                 continue
-            new = facts(new_b)
+            new = round_testdiff.facts(new_b)
             if new is None:
                 out.append(finding("D4", OWNER, "unreadable", "%s does not parse as Python" % rel, rel))
                 continue
+            current[rel] = new
             for against, data in versions or [("", None)]:
-                for f in compare_tests(rel, facts(data) if data is not None else None, new, against):
-                    if (f["code"], f["subject"]) not in seen:
-                        seen.add((f["code"], f["subject"]))
-                        f["detail"] = "diff the file between %s and this patch" % (against or "nothing (new file)")
-                        out.append(f)
+                old = round_testdiff.facts(data) if data is not None else None
+                for level, code, test, why, mark in round_testdiff.compare(old, new):
+                    if (rel, code, test) in seen:
+                        continue
+                    seen.add((rel, code, test))
+                    f = finding("D4", level, code, "%s %s: %s%s" % (rel, test, why, " (against %s)" % against
+                                if against else ""), "%s::%s" % (rel, test),
+                                "diff the file between %s and this patch" % (against or "nothing (new file)"))
+                    f["mark"] = _digest(mark)
+                    out.append(f)
+    out += counts_against_files(cp, current)
     if prev and prev.receipts and cp.receipts:
         was = {x["command"]: x.get("tests") for x in prev.receipts}
         for x in cp.receipts:
             a, b = was.get(x["command"]), x.get("tests")
             if isinstance(a, int) and isinstance(b, int) and b < a:
-                out.append(finding("D4", OWNER, "fewer-passed", "`%s`: %d test(s) passed, %d in %s" % (
-                    x["command"][:80], b, a, prev.name), x["command"]))
+                f = finding("D4", OWNER, "fewer-passed", "`%s`: %d test(s) passed, %d in %s" % (
+                    x["command"][:80], b, a, prev.name), x["command"])
+                f["mark"] = "%d<%d" % (b, a)
+                out.append(f)
+    return out
+
+
+CLAIMED_COUNT = re.compile(r"(?<![\w./-])((?:[A-Za-z0-9_]+[./])*test_[A-Za-z0-9_]*[A-Za-z0-9](?:\.py)?)"
+                           r"(?:\s*[,:(]\s*|\s+)(\d+)\s*(?:tests?\b|ok\b|passed\b)", re.I)
+CLASS_COUNT = re.compile(r"(?<![\w./-])((?:[A-Za-z0-9_]+[./])*test_[A-Za-z0-9_]*[A-Za-z0-9](?:\.py)?)\s+"
+                         r"([A-Z][A-Za-z0-9]+)\s*\(\s*(\d+)\s*(?:tests?\s+)?(?:ok|passed)\b")
+RAN_LINE = re.compile(r"(?m)^(test\w*) \(([\w.]+)\)(?:\s*\.\.\.\s*ok\b|\n[^\n]*\.\.\. ok\b)")
+
+
+def counts_against_files(cp, current):
+    """What the handoff and the logs say ran, against the tests the changed files define now."""
+    if not current:
+        return []
+    out = []
+
+    def files_for(subject):
+        s = subject[:-3] if subject.endswith(".py") else subject
+        s = s.replace(".", "/") + ".py"
+        return [p for p in current if p == s] or [p for p in current if p.endswith("/" + s)]
+
+    seen = set()
+    texts = [cp.state_rows().get("Validation", ("", ""))[0], cp.sections.get("Summary", ""),
+             cp.sections.get("Items", ""), cp.sections.get("State", "")]
+    for text in texts:
+        for m in CLAIMED_COUNT.finditer(text):
+            subject, claimed = m.group(1), int(m.group(2))
+            paths = files_for(subject)
+            if not paths or (subject, claimed) in seen:
+                continue
+            seen.add((subject, claimed))
+            defined = max(len(current[p]["tests"]) for p in paths)
+            if 0 < claimed - defined <= 3:  # a larger gap is more likely inherited or generated tests
+                out.append(finding("D4", OWNER, "count-short", "the handoff says %s passed %d tests; the file in this "
+                                   "patch defines %d" % (subject, claimed, defined), "%s %d>%d" % (
+                                       paths[0], claimed, defined), "grep -c 'def test' %s" % paths[0]))
+    for text in texts:
+        for m in CLASS_COUNT.finditer(text):
+            subject, cls, claimed = m.group(1), m.group(2), int(m.group(3))
+            paths = [p for p in files_for(subject) if any(k.startswith(cls + ".") for k in current[p]["tests"])]
+            if not paths or (subject, cls, claimed) in seen:
+                continue
+            seen.add((subject, cls, claimed))
+            defined = max(sum(1 for k in current[p]["tests"] if k.startswith(cls + ".")) for p in paths)
+            if 0 < claimed - defined <= 3:
+                out.append(finding("D4", OWNER, "count-short", "the handoff says %s %s passed %d tests; the class in "
+                                   "this patch defines %d" % (subject, cls, claimed, defined), "%s::%s %d>%d" % (
+                                       paths[0], cls, claimed, defined), "grep -c 'def test' %s" % paths[0]))
+    for rel, text in cp.logs().items():
+        for m in RAN_LINE.finditer(text):
+            test, dotted = m.group(1), m.group(2)
+            parts = dotted.split(".")
+            if parts[-1] == test:
+                parts = parts[:-1]
+            if len(parts) < 2:
+                continue
+            paths = files_for(".".join(parts[:-1]))
+            if not paths or any(test in current[p]["names"] for p in paths) or (paths[0], test) in seen:
+                continue
+            seen.add((paths[0], test))
+            out.append(finding("D4", OWNER, "ran-not-in-file", "%s shows %s.%s passing; %s in this patch has no such "
+                               "test" % (rel, parts[-1], test, paths[0]), "%s::%s.%s" % (paths[0], parts[-1], test)))
     return out
 
 
@@ -642,10 +687,14 @@ def check_paths_of(ln):
 
 
 def check_d5(cp):
-    mine = check_paths_of(cp.ln)
-    return [finding("D5", OWNER, "ci-changed", "the patch changes %s, which decides what is tested: read that diff" % p, p,
-                    "git apply --numstat --include=%s %s" % (shlex.quote(p), shlex.quote(cp.patch)))
-            for p in sorted(cp.paths) if CI_PATH.search(p) or p in mine]
+    mine, marks, out = check_paths_of(cp.ln), change_marks(cp.patch_text or ""), []
+    for p in sorted(cp.paths):
+        if CI_PATH.search(p) or p in mine:
+            out.append(finding("D5", OWNER, "ci-changed", "the patch changes %s, which decides what is tested: read "
+                               "that diff" % p, p, "git apply --numstat --include=%s %s" % (shlex.quote(p),
+                                                                                         shlex.quote(cp.patch))))
+            out[-1]["mark"] = marks.get(p, "")
+    return out
 
 
 # -- D6 seal ----------------------------------------------------------------------------------------
@@ -779,6 +828,7 @@ def check_d8(cp):
             for p in c["paths"]:
                 listed.setdefault(p, "NEXT-PR.md")
     show = "git apply --numstat %s" % shlex.quote(cp.patch) if cp.patch else None
+    marks = change_marks(cp.patch_text or "")
     for p, where in sorted(listed.items()):
         info = cp.paths.get(p) or {}
         why = outside(p)
@@ -796,6 +846,7 @@ def check_d8(cp):
                                "lane's scope" % (where, p), p, show))
         else:
             out.append(finding("D8", OWNER, "out-of-scope", "%s writes %s, outside the lane's scope" % (where, p), p, show))
+            out[-1]["mark"] = marks.get(p, "")
     extra = worktree_extra(cp)
     if extra:
         out.append(finding("D8", OWNER, "worktree-extra", "the worktree has %d change(s) that the patch under review "
@@ -810,6 +861,9 @@ def check_d8(cp):
 # -- D9 labels -----------------------------------------------------------------------------------------
 LABEL = re.compile(r"real[- ]run|\bmeasured\b|实测", re.I)
 NEGATED = re.compile(r"(?:\bnot\b|\bno\b|\bnever\b|\bnothing\b|\bun|没有|没|未|非)\s*(?:(?:was|were|is|are|yet|been)\s+)*$", re.I)
+
+
+NO_RESULT = re.compile(r"^\W*(?:no|not|none|nothing)\b|\b(?:needed|pending|not yet)\b|\bmock\b|^\W*(?:没有|未|无)", re.I)
 
 
 def evidence_names(cp):
@@ -827,6 +881,20 @@ def check_d9(cp):
     text_of = {n: read_text(os.path.join(cp.dir, n)) or "" for n in names
                if not n.endswith((".patch", ".diff", RECEIPTS)) and not posixpath.basename(n).startswith("msg")}
 
+    shown = {str(x.get("tests")) for x in cp.receipts or []}
+    for t in text_of.values():
+        shown.update(a or b for a, b in re.findall(r"\bRan (\d+) tests?\b|\b(\d+) (?:passed|ok|OK)\b", t))
+
+    def counted(c):
+        """Every count the clause gives ("207 ok", "10 files") is in an Evidence file or a receipt."""
+        ok = re.findall(r"(?<![\w.-])(\d+)\s*(?:tests?\s+)?(?:ok|passed)\b", c, re.I)
+        other = [(n, w) for n, w in re.findall(r"(?<![\w.-])(\d+)\s+([A-Za-z]{2,})", c)
+                 if w.lower() not in ("ok", "passed", "tests", "test")]
+        if not ok and not other:
+            return False
+        return all(n in shown for n in ok) and all(any(re.search(r"(?<![\w.])%s\s+%s\b" % (n, w), t, re.I)
+                                                     for t in text_of.values()) for n, w in other)
+
     def pointed(c):
         if any(re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(b), c) for b in bases):
             return True
@@ -839,7 +907,7 @@ def check_d9(cp):
             if not any(re.search(re.escape(b), source) for b in bases):
                 segments += [("State %s" % row, c) for c in clauses(value)
                              if c.lower().strip(". ") not in ("none", "not run", "not merged")
-                             and not NOT_PASS.search(c)]
+                             and not NOT_PASS.search(c) and (_labelled(c) or not NO_RESULT.search(c))]
         else:
             segments += [("State %s" % row, c) for c in clauses(value) if _labelled(c)]
     for name in ("Summary", "Decisions within authority", "Blockers", "Next"):
@@ -853,7 +921,7 @@ def check_d9(cp):
         segments += [("NEXT-PR.md PR body", c) for c in clauses(body) if _labelled(c)]
     out, seen = [], set()
     for where, c in segments:
-        if c in seen or pointed(c):
+        if c in seen or pointed(c) or counted(c) and not NOT_PASS.search(c):
             continue
         seen.add(c)
         out.append(finding("D9", OWNER, "unevidenced", "%s says real run / measured and names no Evidence file: %s" % (
@@ -883,49 +951,100 @@ def check_checkpoint(r, ln, folder, require=False, only=None):
             out.append(finding(cls, REJECT, "check-failed", "the check could not run: %s: %s" % (type(e).__name__, e)))
     if not cp.patch and (only is None or only in ("D4", "D5", "D8")):
         out.append(finding("D8", OWNER, "no-patch", "no cumulative.patch: tests, CI files and written paths of the "
-                           "change were not checked"))
+                           "change were not checked, nor receipts against a patch"))
     return out, cp
+
+
+# What may be left off the page when the previous checkpoint's page already had it: observations about content.
+# "Could not check" items (no-patch, no-base, no-queue, no-scope, no-receipts, ...) and every reject are always shown.
+CARRY = {("D2", "log-failure"), ("D2", "log-failed-too"), ("D2", "masked-in-log"), ("D2", "swallow-in-text"),
+         ("D2", "pipe"), ("D3", "claim-no-receipt"), ("D3", "claim-nowhere"), ("D3", "claim-not-in-logs"),
+         ("D5", "ci-changed"), ("D7", "n-of-m-other"), ("D8", "out-of-scope"), ("D9", "unevidenced")} | \
+    {("D4", c) for c in ("test-removed", "file-removed", "assert-removed", "assert-loosened", "assert-conditional",
+                         "expected-changed", "assert-replaced", "cases-removed", "skip", "skip-conditional", "early-return", "empty-test",
+                         "tolerance-loosened", "timeout-raised", "count-short", "ran-not-in-file", "fewer-passed")}
+
+
+def _key(f):
+    return f["class"], f["code"], f["subject"] if f["code"] not in ("log-failure", "log-failed-too", "claim-no-receipt",
+                                                                    "claim-nowhere", "claim-not-in-logs") else "", \
+        f.get("mark", "")
+
+
+def split_carried(r, ln, cp, found, require=False, only=None):
+    """(findings to show, owner items the previous checkpoint of this lane already had unchanged, its name)."""
+    prev = cp.previous()
+    if not prev:
+        return found, [], None
+    before, _ = check_checkpoint(r, ln, prev.dir, require, only)
+    had = {_key(f) for f in before if f["level"] == OWNER and (f["class"], f["code"]) in CARRY}
+    old = [f for f in found if f["level"] == OWNER and (f["class"], f["code"]) in CARRY and _key(f) in had]
+    return [f for f in found if f not in old], old, prev.name
+
+
+def entries(found):
+    """The lines of the page: every reject on its own, the owner's items one entry per class."""
+    out = [dict(f, count=1, subjects=[f["subject"]]) for f in found if f["level"] == REJECT]
+    by_class = {}
+    for f in found:
+        if f["level"] == OWNER:
+            by_class.setdefault(f["class"], []).append(f)
+    for cls, group in sorted(by_class.items()):
+        codes = list(dict.fromkeys(f["code"] for f in group))
+        why = group[0]["why"] if len(group) == 1 else "%d items (%s): %s" % (len(group), CLASSES[cls], "; ".join(
+            "%s %s" % (c, ", ".join(_brief(f) for f in [x for x in group if x["code"] == c][:3]) + (
+                " +%d" % (sum(1 for x in group if x["code"] == c) - 3)
+                if sum(1 for x in group if x["code"] == c) > 3 else "")) for c in codes))
+        out.append({"class": cls, "level": OWNER, "code": "+".join(codes), "count": len(group), "why": why,
+                    "subject": group[0]["subject"], "subjects": [f["subject"] for f in group], "detail": None})
+    return out
+
+
+def _brief(f):
+    s = f["subject"] or f["why"]
+    return s if len(s) <= 70 else "…" + s[-69:] if f["class"] in ("D4", "D5", "D8") else s[:69] + "…"
 
 
 def accept_lane(r, ln, require=False, only=None):
     latest = rs.latest_checkpoint(ln.get("handoff_dir") or "")
     if not latest:
-        return {"lane": ln["name"], "checkpoint": None, "findings": [], "verdict": "nothing to accept", "counts": None}
+        return {"lane": ln["name"], "checkpoint": None, "findings": [], "entries": [], "carried": [],
+                "verdict": "nothing to accept", "counts": None}
     found, cp = check_checkpoint(r, ln, latest["path"], require, only)
+    try:
+        found, carried, since = split_carried(r, ln, cp, found, require, only)
+    except Exception:  # noqa: BLE001  if the previous checkpoint cannot be judged, nothing is left off
+        carried, since = [], None
     counts, _ = item_counts(cp)
     claims = pass_claims(cp)
     verdict = "AUTO-REJECT" if any(f["level"] == REJECT for f in found) else "OWNER LOOK" if found else "no finding"
-    return {"lane": ln["name"], "checkpoint": cp.name, "folder": cp.dir, "findings": found, "verdict": verdict,
-            "counts": counts, "claims": len(claims), "receipts": None if cp.receipts is None else len(cp.receipts)}
+    return {"lane": ln["name"], "checkpoint": cp.name, "folder": cp.dir, "findings": found, "entries": entries(found),
+            "carried": carried, "carried_since": since, "verdict": verdict, "counts": counts, "claims": len(claims),
+            "receipts": None if cp.receipts is None else len(cp.receipts)}
 
 
-def render(r, rows, round_file, limit=14):
-    """The one page: per lane the verdict, the computed counts, and the findings, rejects first."""
+def render(r, rows, round_file, show_carried=False):
+    """The one page: per lane the verdict, the computed counts, rejects first, then one line per class for the owner."""
     L = ["Acceptance checks, round %s. AUTO-REJECT: send it back. OWNER: read it before accepting." % r["round"]]
-    per = max(4, limit // max(1, len(rows)) + 4)
     for x in rows:
         if not x["checkpoint"]:
             L.append("%s: no checkpoint" % x["lane"])
             continue
         c = x["counts"]
         L.append("%s %s: %s (%d auto-reject, %d for you); items %d of %d done (computed); %d named pass claim(s), %s" % (
-            x["lane"], x["checkpoint"], x["verdict"], sum(1 for f in x["findings"] if f["level"] == REJECT),
-            sum(1 for f in x["findings"] if f["level"] == OWNER), c.get("done", 0), c["total"], x["claims"],
+            x["lane"], x["checkpoint"], x["verdict"], sum(1 for f in x["entries"] if f["level"] == REJECT),
+            sum(1 for f in x["entries"] if f["level"] == OWNER), c.get("done", 0), c["total"], x["claims"],
             "no receipts" if x["receipts"] is None else "%d receipt(s)" % x["receipts"]))
-        ordered = sorted(x["findings"], key=lambda f: (f["level"] != REJECT, f["class"]))
-        shown, per_class = [], {}
-        for f in ordered:  # at least one line of every class before a second pile of the same one
-            per_class[f["class"]] = per_class.get(f["class"], 0) + 1
-            if per_class[f["class"]] <= 2 and (len(shown) < per or f["level"] == REJECT):
-                shown.append(f)
-        for f in shown:
-            L.append("  %-11s %s %s" % ("AUTO-REJECT" if f["level"] == REJECT else "OWNER", f["class"], f["why"][:200]))
+        for f in sorted(x["entries"], key=lambda f: (f["level"] != REJECT, f["class"])):
+            L.append("  %-11s %s %s" % ("AUTO-REJECT" if f["level"] == REJECT else "OWNER", f["class"], f["why"][:300]))
             if f["level"] == REJECT and f.get("detail"):
                 L.append("              detail: %s" % f["detail"])
-        hidden = [f for f in ordered if f not in shown]
-        if hidden:
-            L.append("  … %d more (%s): add --json, or --only CLASS" % (len(hidden), ", ".join(
-                "%s %d" % (k, sum(1 for f in hidden if f["class"] == k)) for k in sorted({f["class"] for f in hidden}))))
+        if x["carried"]:
+            L.append("  %d item(s) unchanged since %s, not repeated (%s): add --carried to list them" % (
+                len(x["carried"]), x["carried_since"], ", ".join("%s %d" % (k, sum(
+                    1 for f in x["carried"] if f["class"] == k)) for k in sorted({f["class"] for f in x["carried"]}))))
+            if show_carried:
+                L += ["    carried %s %s" % (f["class"], f["why"][:200]) for f in x["carried"]]
         for k in sorted({f["class"] for f in x["findings"]}):
             L.append("  rerun %s: pai round collect %s --accept --lane %s --only %s" % (
                 k, shlex.quote(round_file), x["lane"], k))
@@ -944,7 +1063,7 @@ def accept_main(a, r, out):
         print(json.dumps({"format": "pai-round-accept", "version": 1, "round": r["round"], "at": rnd.now(),
                           "lanes": rows}, indent=1, ensure_ascii=False), file=out)
     else:
-        for line in render(r, rows, r.get("_path") or "ROUND.json"):
+        for line in render(r, rows, r.get("_path") or "ROUND.json", getattr(a, "carried", False)):
             print(line, file=out)
     return 1 if any(x["verdict"] == "AUTO-REJECT" for x in rows) else 0
 
