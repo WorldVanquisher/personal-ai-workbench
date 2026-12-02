@@ -152,7 +152,7 @@ Owner decisions R7-INB-D2, D3, D4: A (mastermind, 2026-11-23; pending the owner)
 
 ## 4. What is built, and what is not
 
-Built: `pai round status` flags each lane with open notes and names the draft command; the boss screen above `/rules` (done?, can I accept it?, what is mine, notes open) and, under it, the decision ledger
+Built: `pai round status` flags each lane with open notes and names the draft command, and `pai round next` names it beside its message; the boss screen above `/rules` (done?, can I accept it?, what is mine, notes open) and, under it, the decision ledger
 (section 3.1); a note box on every sealed handoff (sha-checked, CSRF, login), stored as plain Markdown in the round folder with the
 handoff bytes untouched; processing notes (1.2); lanes stopped at a trust or permission dialog listed as the owner's first task with the
 command to run (`pai round answer LANE --choice N --write`, the shape is the rules lane's to confirm; the page runs nothing and

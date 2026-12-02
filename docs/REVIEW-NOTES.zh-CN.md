@@ -117,7 +117,7 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
 
 ## 4. 已经做了什么，没做什么
 
-已做：`pai round status` 在有未处理批注的 lane 下标出数量和草稿命令；`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
+已做：`pai round status` 在有未处理批注的 lane 下标出数量和草稿命令，`pai round next` 在它的消息旁边也写出来；`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
 
 没做：针对条目和提议的批注（格式允许，但页面现在只写交接批注）、批注自动附进 `pai round next` 或 `pai queue restart`（草稿由 mastermind 自己发；终端里写批注和 mastermind 途径见 1.2 的 `pai agents notes add`）、因为有未处理批注而拒绝或警告批准（R7-INB-D3 = 只警告：显示数量，不拦任何东西）、通知、编辑或删除批注。
 

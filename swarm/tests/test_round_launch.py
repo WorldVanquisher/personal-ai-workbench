@@ -6,9 +6,12 @@ By tmux version: 3.8 and later report #{bracket_paste_flag}, so the paste goes t
 "reported by tmux". Below 3.8 the flag is unknown and the paste is let through only because the
 pane runs Claude ("inferred from the command name"). LaunchTmux36 runs every test again through a
 wrapper whose `tmux -V` says 3.6 and which blanks #{bracket_paste_flag}, as 3.6 does."""
-import re
+import contextlib
+import io
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -237,6 +240,43 @@ class Launch(unittest.TestCase):
 
 class LaunchTmux36(Launch):
     OLD = True
+
+
+class NextAndNotes(unittest.TestCase):
+    """pai-101 (A7): `pai round next` says on stderr that the lane has review notes its message does not carry;
+    stdout stays the message alone."""
+
+    def next_output(self, notes):
+        tmp = tempfile.mkdtemp(prefix="prn")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        folder = os.path.join(tmp, "Agent Inbox", "R9")
+        cp = os.path.join(folder, "alpha", "cp-B")
+        os.makedirs(cp)
+        with open(os.path.join(cp, "RESTART.md"), "w", encoding="utf-8") as f:
+            f.write("# RESTART\n\nnext R9-ALP-025\n")
+        if notes:
+            nd = os.path.join(folder, "_notes", "alpha", "cp-B")
+            os.makedirs(nd)
+            with open(os.path.join(nd, "20261203T000000Z-1.md"), "w") as f:
+                f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-B\nauthor: owner\n"
+                        "at: 2026-12-03T00:00:00Z\n---\n\nname the test\n")
+        r = {"round": "R9", "project": "w", "_path": os.path.join(folder, "ROUND.json"),
+             "lanes": [{"name": "alpha", "handoff_dir": os.path.join(folder, "alpha"), "work_dir": tmp}]}
+        a = type("A", (), {"cmd": "next", "lane": "alpha", "send": False})()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(rl.main(a, r, {}, out), 0)
+        return folder, out.getvalue(), err.getvalue()
+
+    def test_open_notes_are_named_beside_the_message(self):
+        folder, out, err = self.next_output(True)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertNotIn("review note", out)
+        self.assertIn("1 open review note(s) for lane alpha are not in this message", err)
+        self.assertIn("pai agents notes draft %s alpha" % shlex.quote(folder), err)
+
+    def test_no_notes_no_line(self):
+        self.assertEqual(self.next_output(False)[2], "")
 
 
 class Bracketing(unittest.TestCase):

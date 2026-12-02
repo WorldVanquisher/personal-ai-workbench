@@ -420,6 +420,12 @@ def notes_open(r):
         return {}
 
 
+def notes_command(r, lane):
+    """The command that turns a lane's open notes into a draft: the round's folder, not its id, because
+    `pai agents notes` takes a folder or a ROUND.json."""
+    return "pai agents notes draft %s %s" % (shlex.quote(os.path.dirname(r["_path"])), lane)
+
+
 def status(r, tmux=None, proc="/proc"):
     if tmux is None:
         import rc
@@ -450,9 +456,7 @@ def render(r, rows):
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):
             flags.append("Claude's record: %s" % x["record"]["status"])
         if x.get("notes_open"):
-            # the round's folder, not its id: `pai agents notes` takes a folder or a ROUND.json
-            flags.append("%d open review note(s): pai agents notes draft %s %s" % (
-                x["notes_open"], shlex.quote(os.path.dirname(r["_path"])), x["lane"]))
+            flags.append("%d open review note(s): %s" % (x["notes_open"], notes_command(r, x["lane"])))
         h = x.get("headless")
         if h:
             flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (

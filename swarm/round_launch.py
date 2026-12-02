@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import time
 
 import panes
@@ -478,6 +479,10 @@ def main(a, r, cfg, out):
                       allow_unbracketed=a.allow_unbracketed)
     msg, nid, path = next_message(r, ln)
     print(msg, file=out)
+    n = rs.notes_open(r).get(ln["name"], 0)
+    if n:  # A7: said beside the message, never added to it: the mastermind reads the draft and sends it
+        print("pai round next: %d open review note(s) for lane %s are not in this message: %s" % (
+            n, ln["name"], rs.notes_command(r, ln["name"])), file=sys.stderr, flush=True)
     if not a.send:
         return 0
     return inject(r, ln, msg, a.queue_ok, False, False, not a.no_enter, 10.0, log, kind="next",

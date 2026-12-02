@@ -442,7 +442,9 @@ pai round next LANE [--send [--queue-ok] [--no-enter]]
 Builds a short resume message from the lane's newest `cp-*/RESTART.md`, falling back to
 `<work_dir>/RESTART.md`. The message names the file and its sha256, the next ID (taken from
 "下一个是 R6-XXX-NNN"), and the lane's queue. It is printed. `--send` sends it through
-`pai round inject` (same checks, records and Enter; `--no-enter` pastes only).
+`pai round inject` (same checks, records and Enter; `--no-enter` pastes only). When the lane has open
+review notes, a second line on stderr says how many and gives the `pai agents notes draft` command;
+the notes are not added to the message.
 
 ## pai round stop
 

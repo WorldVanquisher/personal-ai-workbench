@@ -382,7 +382,8 @@ pai round next LANE [--send [--queue-ok] [--no-enter]]
 根据这条 lane 最新的 `cp-*/RESTART.md` 构造一条简短的恢复消息，找不到时退回到
 `<work_dir>/RESTART.md`。消息写明这个文件和它的 sha256、下一个 ID（取自
 "下一个是 R6-XXX-NNN"），以及这条 lane 的 queue。它会被打印出来。`--send` 通过
-`pai round inject` 发送它（同样的检查、记录和 Enter；`--no-enter` 只粘贴）。
+`pai round inject` 发送它（同样的检查、记录和 Enter；`--no-enter` 只粘贴）。这条 lane 有未处理批注时，stderr 上多一行写明有几条和
+`pai agents notes draft` 命令；批注不会加进消息里。
 
 ## pai round stop
 
