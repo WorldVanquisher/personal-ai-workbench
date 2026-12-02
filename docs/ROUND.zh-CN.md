@@ -248,6 +248,7 @@ queue 日志。
 | `update waiting` | Claude 说已经装好了更新，在等重启 |
 | `Claude's record: X` | 记录里的状态和屏幕显示的不一致 |
 | `no screen change for N min` | tmux 的 `window_activity` 已经是 30 分钟或更久以前 |
+| `N open review note(s)` | 用 `pai agents notes add` 或 rules 页面写的、还没有任何一步用过的批注；这个标记会给出填好了本轮文件夹的 `pai agents notes draft` 命令（docs/REVIEW-NOTES.md） |
 | `checkpoint overdue` | 自 queue 上一个 checkpoint 事件以来（或自开始以来）已经完成了 10 项或更多 |
 
 **为什么 board 从不带 Remote Control 链接**（owner 决定 D-RND-2 = A）：

@@ -27,6 +27,7 @@ instructions do) is not a trust dialog.
 import json
 import os
 import re
+import shlex
 import time
 
 import gitprep
@@ -403,13 +404,31 @@ def lane_status(ln, tmux, procs):
     return row
 
 
+def notes_open(r):
+    """{lane: number of open review notes} (A7, docs/REVIEW-NOTES.md): the notes nobody has marked as used. {} without a
+    state folder; a folder that cannot be read says nothing rather than breaking status."""
+    path = r.get("_path")
+    if not path:
+        return {}
+    try:
+        import review_notes
+        out = {}
+        for n in review_notes.open_notes(os.path.dirname(path)):
+            out[n["lane"]] = out.get(n["lane"], 0) + 1
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def status(r, tmux=None, proc="/proc"):
     if tmux is None:
         import rc
         tmux = rc.Tmux(os.environ.get("PAI_ROUND_TMUX_SOCKET") or None)
     procs = processes(proc)
     import lane_l2  # R7-RUL-012: the l2 column
-    return [dict(lane_status(ln, tmux, procs), **lane_l2.status_of(r, ln)) for ln in r["lanes"]]
+    open_notes = notes_open(r)
+    return [dict(lane_status(ln, tmux, procs), notes_open=open_notes.get(ln["name"], 0), **lane_l2.status_of(r, ln))
+            for ln in r["lanes"]]
 
 
 def as_json(r, rows):
@@ -430,6 +449,10 @@ def render(r, rows):
                                  ("RC on", (x.get("record") or {}).get("rc"))) if on]
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):
             flags.append("Claude's record: %s" % x["record"]["status"])
+        if x.get("notes_open"):
+            # the round's folder, not its id: `pai agents notes` takes a folder or a ROUND.json
+            flags.append("%d open review note(s): pai agents notes draft %s %s" % (
+                x["notes_open"], shlex.quote(os.path.dirname(r["_path"])), x["lane"]))
         h = x.get("headless")
         if h:
             flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (

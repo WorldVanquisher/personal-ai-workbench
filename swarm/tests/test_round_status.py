@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -231,6 +232,34 @@ class Status(unittest.TestCase):
         data = json.loads(json.dumps(rs.as_json(self.r, rows)))
         self.assertEqual(data["format"], "pai-round-status")
         self.assertEqual([x["state"] for x in data["lanes"]], ["running", "blocked-on-dialog", "idle", "exited", "no-window"])
+
+    def test_open_review_notes_are_counted_and_named_per_lane(self):  # PN-005 (A7)
+        folder = os.path.join(self.tmp, "Agent Inbox", "R9")  # a space, as in a real vault
+        nd = os.path.join(folder, "_notes", "alpha", "cp-A")
+        os.makedirs(nd)
+        for i, used in enumerate((False, False, True)):
+            with open(os.path.join(nd, "2026120%dT000000Z-1.md" % (i + 1)), "w") as f:
+                f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-A\nauthor: owner\nat: 2026-12-0%dT00:00:00Z\n---\n\nnote %d\n" % (i + 1, i))
+        with open(os.path.join(folder, "_notes", "alpha", "USED.jsonl"), "w") as f:
+            f.write(json.dumps({"note": "20261203T000000Z-1", "in": "cp-B"}) + "\n")
+        path = os.path.join(folder, "ROUND.json")
+        r = dict(self.r, format="pai-round", version=1, state_dir=folder)
+        with open(path, "w") as f:
+            json.dump(r, f)
+        r["_path"] = path
+        rows = rs.status(r, tmux=self.tmux)
+        self.assertEqual({x["lane"]: x["notes_open"] for x in rows}["alpha"], 2)
+        self.assertEqual(sum(x["notes_open"] for x in rows), 2)
+        text = rs.render(r, rows)
+        self.assertIn("2 open review note(s): pai agents notes draft ", text)
+        # the command the flag prints must run as printed, from any folder (the round id alone does not name a folder)
+        cmd = shlex.split(text.split("2 open review note(s): ", 1)[1].split("\n", 1)[0].split("; ")[0])
+        self.assertEqual(cmd[:4], ["pai", "agents", "notes", "draft"])
+        p = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(SWARM), "bin", "pai.py")] + cmd[1:],
+                           capture_output=True, text=True, cwd=self.tmp)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Review notes for lane alpha (2 open", p.stdout)
+        self.assertNotIn("review note", rs.render(self.r, rs.status(self.r, tmux=self.tmux)))  # no state folder, no line
 
     def test_cli_json(self):
         path = os.path.join(self.tmp, "ROUND.json")

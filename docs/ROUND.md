@@ -287,6 +287,7 @@ the queue log.
 | `update waiting` | Claude says an update is installed and waits for a restart |
 | `Claude's record: X` | the record's status disagrees with what the screen shows |
 | `no screen change for N min` | tmux `window_activity` is 30 minutes or more old |
+| `N open review note(s)` | notes written with `pai agents notes add` or on the rules page that no step has used yet; the flag gives the `pai agents notes draft` command with this round's folder filled in (docs/REVIEW-NOTES.md) |
 | `checkpoint overdue` | 10 or more items finished since the queue's last checkpoint event (or since the start) |
 
 **Why the board never carries Remote Control links** (owner decision D-RND-2 = A):
