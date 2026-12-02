@@ -883,6 +883,17 @@ class Discovery(Sandbox):
         self.assertEqual(config.round_config_path(self.t, {"PAI_ROUND_HOME": r}),
                          (os.path.join(r, "round.toml"), "$PAI_ROUND_HOME"))
 
+    def test_a_value_is_read_as_git_wrote_it(self):
+        """git escapes every backslash, quoted or not: a Windows path is stored as C:\\\\x (written by hand: no git needed)."""
+        d = self.folder()
+        os.makedirs(os.path.join(d, ".git"))
+        Path(d, ".git", "config").write_text(
+            '[core]\n\tbare = false\n[pai]\n\tconfig = C:\\\\Users\\\\me\\\\core.toml\n'
+            '\troundConfig = "C:\\\\My Files\\\\round.toml"\n\tworkbenchhome = /home/me/wb\n', encoding="utf-8", newline="\n")
+        self.assertEqual(config.git_pointers(d), {"pai.config": "C:\\Users\\me\\core.toml",
+                                                  "pai.roundconfig": "C:\\My Files\\round.toml",
+                                                  "pai.workbenchhome": "/home/me/wb"})
+
     @needs_git
     def test_fresh_home_defaults(self):
         d = self.folder()

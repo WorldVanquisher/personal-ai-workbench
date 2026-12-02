@@ -173,7 +173,7 @@ def _worktrees(cdir):
         for n in sorted(os.listdir(base)):
             g = os.path.join(base, n, "gitdir")
             if os.path.isfile(g):
-                out.append(os.path.dirname(_read(g).strip()))
+                out.append(os.path.normpath(os.path.dirname(_read(g).strip())))  # git writes C:/x on Windows
     return out
 
 

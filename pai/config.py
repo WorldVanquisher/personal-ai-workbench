@@ -136,6 +136,22 @@ def git_common_dir(start=None):
         d = parent
 
 
+def _git_value(v):
+    """A value as git wrote it: double quotes group, and a backslash escapes the next character (n, t, b, a quote or
+    another backslash) with or without quotes, so git stores the Windows path C:\\x as C:\\\\x."""
+    out, i = [], 0
+    while i < len(v):
+        c = v[i]
+        if c == "\\" and i + 1 < len(v) and v[i + 1] in '\\"ntb':
+            out.append({"n": "\n", "t": "\t", "b": "\b"}.get(v[i + 1], v[i + 1]))
+            i += 2
+            continue
+        if c != '"':
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def git_pointers(cwd=None):
     """{"pai.key": value} from the [pai] section of the repository configuration around cwd; {} outside a repository.
     Never the user's global configuration: the pointers belong to one repository. Reads the file (git's own format:
@@ -164,10 +180,7 @@ def git_pointers(cwd=None):
         k, sep, v = line.partition("=")
         if not sep:
             continue
-        v = v.strip()
-        if v.startswith('"') and v.endswith('"') and len(v) >= 2:
-            v = v[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-        out["pai." + k.strip().lower()] = v
+        out["pai." + k.strip().lower()] = _git_value(v.strip())
     return out
 
 

@@ -344,7 +344,7 @@ def repo_state(start):
     common = _git_out(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
     gitdir = _git_out(start, "rev-parse", "--absolute-git-dir")
     if common and gitdir and os.path.realpath(common) != os.path.realpath(gitdir):
-        main = os.path.dirname(common) if os.path.basename(common) == ".git" else None
+        main = os.path.normpath(os.path.dirname(common)) if os.path.basename(common) == ".git" else None  # git says C:/x
         return "linked", main
     return "main", os.path.realpath(top)
 
