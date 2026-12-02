@@ -346,14 +346,14 @@ def dump_round(r):
                       ensure_ascii=False) + "\n"
 
 
-def find_round(arg=None, vault=None):
+def find_round(arg=None, vault=None, cfg=None):
     """The ROUND.json to use: an explicit path or round state folder, $PAI_ROUND, or the newest
-    open round under <vault>/Agent Inbox."""
+    open round under <vault>/Agent Inbox ($VAULT, else the `vault` of round.toml: a12 F8, `pai init` sets it)."""
     cand = arg or os.environ.get("PAI_ROUND")
     if cand:
         cand = expand(cand)
         return cand if cand.endswith(".json") else os.path.join(cand, "ROUND.json")
-    v = vault or os.environ.get("VAULT")
+    v = vault or os.environ.get("VAULT") or (cfg or {}).get("vault")
     if v and is_vault(expand(v)):
         inbox = os.path.join(expand(v), INBOX)
         found = []
@@ -367,7 +367,7 @@ def find_round(arg=None, vault=None):
                     continue
         if found:
             return max(found)[1]
-    raise RoundError("which round? give the path of its ROUND.json, set PAI_ROUND, or set VAULT")
+    raise RoundError("which round? give the path of its ROUND.json, set PAI_ROUND, or set VAULT (or `vault` in %s)" % config_path())
 
 
 def lane(r, name):
@@ -529,7 +529,7 @@ def plan_refused(p):
                 or (p.get("conflicts") and not p.get("allow_conflicts")))
 
 
-def status_watch(a, out, sleep=None, count=None):
+def status_watch(a, out, sleep=None, count=None, cfg=None):
     """`pai round status --watch SECONDS` (R7-RUL-036, AC-4): rewrite the round's vault notes every SECONDS until Ctrl-C, reading
     the round and collect results afresh each time. A note whose content did not change is still touched when its `updated`
     is 5 minutes old, so PAI/Home.md and the lane notes stay under 15 minutes old even in a quiet round. `count` ends the loop
@@ -543,7 +543,7 @@ def status_watch(a, out, sleep=None, count=None):
     n = 0
     try:
         while True:
-            r = _round(a)
+            r = _round(a, cfg=cfg)
             rows = round_status.status(r)
             res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
             tally = {}
@@ -724,10 +724,10 @@ def l2_write_all(r, log):
     return refused
 
 
-def l2_main(a, out):
+def l2_main(a, out, cfg=None):
     """pai round l2 LANE [--write | --check] (R7-RUL-011): preview, write or check one lane's L2."""
     import lane_l2
-    path = find_round(a.round_file)
+    path = find_round(a.round_file, cfg=cfg)
     r = load_round(path)
     ln = lane(r, a.lane)
     if ln.get("def") is None:
@@ -1017,8 +1017,8 @@ def parser():
     return ap
 
 
-def _round(a, attr="round_file"):
-    return load_round(find_round(getattr(a, attr, None)))
+def _round(a, attr="round_file", cfg=None):
+    return load_round(find_round(getattr(a, attr, None), cfg=cfg))
 
 
 def main(argv=None):
@@ -1040,15 +1040,15 @@ def main(argv=None):
             apply_new(p, print)
             return 1 if p.get("l2_refused") else 0
         if a.cmd == "l2":
-            return l2_main(a, out)
+            return l2_main(a, out, cfg)
         if a.cmd == "prompt":
             import round_prompt
-            return round_prompt.main(a, load_round(find_round(a.round_file)), out)
+            return round_prompt.main(a, load_round(find_round(a.round_file, cfg=cfg)), out)
         if a.cmd == "status" and getattr(a, "watch", None):
-            return status_watch(a, out)
+            return status_watch(a, out, cfg=cfg)
         if a.cmd == "status":
             import round_status
-            r = _round(a)
+            r = _round(a, cfg=cfg)
             rows = round_status.status(r)
             if a.board:
                 import round_board
@@ -1061,22 +1061,22 @@ def main(argv=None):
             return 0
         if a.cmd == "metrics":
             import round_metrics
-            return round_metrics.main(a, load_round(find_round(a.round_file)), cfg, out)
+            return round_metrics.main(a, load_round(find_round(a.round_file, cfg=cfg)), cfg, out)
         if a.cmd == "answer":
             import round_answer
-            r = load_round(find_round(a.round_file))
+            r = load_round(find_round(a.round_file, cfg=cfg))
             return round_answer.main(a, r, cfg, out)
         if a.cmd == "stop":
             import round_stop
-            r = load_round(find_round(a.round_file))
+            r = load_round(find_round(a.round_file, cfg=cfg))
             return round_stop.main(a, r, cfg, out)
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
-            r = load_round(find_round(a.round_file))
+            r = load_round(find_round(a.round_file, cfg=cfg))
             return round_launch.main(a, r, cfg, out)
         if a.cmd == "brief":
             import round_board
-            r = _round(a)
+            r = _round(a, cfg=cfg)
             text, tokens = round_board.brief(r, a.max_tokens)
             if a.out:
                 write_atomic(expand(a.out), text)
@@ -1086,36 +1086,36 @@ def main(argv=None):
             return 0
         if a.cmd == "log":
             import round_board
-            r = load_round(find_round(a.round_file))
+            r = load_round(find_round(a.round_file, cfg=cfg))
             print(round_board.log_decision(r, a.decision, a.why))
             return 0
         if a.cmd == "close":
             import round_close
-            return round_close.main(a, _round(a), out)
+            return round_close.main(a, _round(a, cfg=cfg), out)
         if a.cmd == "budget":
             import round_collect
-            return round_collect.budget_main(a, _round(a), out, cfg)
+            return round_collect.budget_main(a, _round(a, cfg=cfg), out, cfg)
         if a.cmd == "collect":
             import round_collect
-            return round_collect.collect_main(a, _round(a), out)
+            return round_collect.collect_main(a, _round(a, cfg=cfg), out)
         if a.cmd == "receipt":
             import round_accept
             return round_accept.receipt_main(a, out)
         if a.cmd == "report":
             import round_report
-            return round_report.main(a, _round(a), out)
+            return round_report.main(a, _round(a, cfg=cfg), out)
         if a.cmd == "route":
             import round_collect
             return round_collect.route_main(a, cfg, out)
         if a.cmd == "prplan":
             import round_prplan
-            return round_prplan.main(a, load_round(find_round(a.round_file)), out)
+            return round_prplan.main(a, load_round(find_round(a.round_file, cfg=cfg)), out)
         if a.cmd == "integrate":
             import round_integrate
-            return round_integrate.main(a, _round(a), out)
+            return round_integrate.main(a, _round(a, cfg=cfg), out)
         if a.cmd == "web":
             import round_web
-            return round_web.main(find_round(a.round_file), a.port, a.no_browser, out=out)
+            return round_web.main(find_round(a.round_file, cfg=cfg), a.port, a.no_browser, out=out)
     except RoundError as e:
         msg = str(e)
         print("pai round: %s" % msg, file=sys.stderr)
