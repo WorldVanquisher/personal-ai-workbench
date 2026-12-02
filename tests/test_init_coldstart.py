@@ -3,6 +3,7 @@ Agent Inbox), PFX-005 (the project's test entry point). Disposable folders only;
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -14,6 +15,9 @@ import test_init_flow as base  # noqa: E402
 from pai import initcfg, launch  # noqa: E402
 
 ROOT = base.ROOT
+
+
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as swarm/tests/test_round_new.py
 
 
 class Routing(unittest.TestCase):
@@ -39,6 +43,7 @@ class Routing(unittest.TestCase):
             self.assertEqual(launch.workbench_command(argv), "init", argv)
 
 
+@needs_git
 class ProjectFlag(base.Sandbox):
     def run_pai(self, *args, module=False):
         cmd = [sys.executable, "-B"] + (["-m", "pai"] if module else [str(ROOT / "bin" / "pai.py")]) + list(args)
@@ -64,6 +69,7 @@ class ProjectFlag(base.Sandbox):
         self.assertTrue(os.path.isfile(os.path.join(self.pai_home, "workbench", "projects", "flh.toml")))
 
 
+@needs_git
 class WorkbenchOptionsAreNotDropped(ProjectFlag):
     def test_one_step_with_a_workbench_option_is_refused(self):
         self.dir_ = initcfg.create_repo(self.folder("repo2"))
@@ -75,6 +81,7 @@ class WorkbenchOptionsAreNotDropped(ProjectFlag):
         self.assertEqual(base.snapshot(self.t), before)
 
 
+@needs_git
 class LauncherFindsTheConfiguration(base.Sandbox):
     """F19: a workbench command started by `pai` sees the files this repository's git config names."""
 
@@ -92,6 +99,7 @@ class LauncherFindsTheConfiguration(base.Sandbox):
         self.assertEqual(p.stdout.strip(), "/mine", "a variable already set wins")
 
 
+@needs_git
 class OwnerVaultInbox(base.Sandbox):
     """PFX-014: a vault without Agent Inbox/ gets it, listed in the preview (F23)."""
 
@@ -173,6 +181,7 @@ class Detect(base.Sandbox):
         data = tomllib.loads(Path(self.pai_home, "workbench", "projects", name + ".toml").read_text())
         return (data.get("review") or {}).get("checks")
 
+    @needs_git
     def test_yes_writes_it_and_lists_it(self):
         d = self.committed({"Makefile": "verify:\n\ttrue\n"})
         code, out = self.init(d, name="demo")
@@ -181,11 +190,13 @@ class Detect(base.Sandbox):
         self.assertIn("review.checks.test = make verify (found: Makefile target verify)", out)
         self.assertIn("`make verify`", Path(d, "AGENTS.md").read_text())
 
+    @needs_git
     def test_an_explicit_check_wins(self):
         d = self.committed({"Makefile": "verify:\n\ttrue\n"})
         self.assertEqual(self.init(d, name="demo", check=["test=true"])[0], 0)
         self.assertEqual(self.checks("demo"), {"test": ["true"]})
 
+    @needs_git
     def test_nothing_found_says_so(self):
         d = self.committed({"README.md": "x"})
         code, out = self.init(d, name="demo")
@@ -193,6 +204,7 @@ class Detect(base.Sandbox):
         self.assertIn("review.checks.test: no test entry point found", out)
         self.assertFalse(self.checks("demo"))
 
+    @needs_git
     def test_an_existing_workbench_file_is_not_changed_but_the_command_is_suggested(self):
         d = self.committed({"README.md": "x"})
         self.assertEqual(self.init(d, name="demo")[0], 0)

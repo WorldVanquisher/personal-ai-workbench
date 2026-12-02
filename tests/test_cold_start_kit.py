@@ -23,6 +23,9 @@ def read(p):
         return f.read()
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as swarm/tests/test_round_new.py
+
+
 class Kit(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pai-kit-"))
@@ -50,6 +53,7 @@ class Kit(unittest.TestCase):
         self.assertIn("pai round status", out)
         self.assertIn("empty or absent", out)
 
+    @needs_git
     def test_write_makes_an_isolated_home_and_an_empty_git_repo(self):
         rc, out, _ = self.run_main("--base", self.base, "--write")
         self.assertEqual(rc, 0, out)
@@ -112,6 +116,7 @@ class Kit(unittest.TestCase):
         self.assertIn("SKIPPED", kit.commands_md(p))
         self.assertTrue(got["open the mastermind in the main clone"])   # `claude` is typed by the owner: never probed
 
+    @needs_git
     def test_after_checks_manual_leak_memory_and_artifacts(self):
         self.run_main("--base", self.base, "--write")
         repo = os.path.join(self.base, "repo")
@@ -151,6 +156,7 @@ class Kit(unittest.TestCase):
     def rows(self):
         return {n.split(": ", 1)[-1]: (ok, d) for n, ok, d in kit.after(self.base)}
 
+    @needs_git
     def test_source_files_of_the_repository_are_never_the_mastermind_s_notes(self):
         self.run_main("--base", self.base, "--write")
         repo = os.path.join(self.base, "repo")
@@ -167,6 +173,7 @@ class Kit(unittest.TestCase):
         for label in ("INTAKE", "decision sheet", "worker prompt"):
             self.assertFalse(rows[label][0], (label, rows[label]))
 
+    @needs_git
     def test_notes_older_than_the_sandbox_do_not_count(self):
         self.run_main("--base", self.base, "--write")
         vault = os.path.join(self.tmp, "owner-vault")
@@ -184,6 +191,7 @@ class Kit(unittest.TestCase):
 
     # ---- PWR-005 (B4 H2): the manual and intake.md put the decisions in a section of INTAKE.md
 
+    @needs_git
     def test_a_decision_section_inside_intake_is_the_decision_sheet(self):
         self.run_main("--base", self.base, "--write")
         state, _ = self.round_folder(os.path.join(self.base, "vault"), files=("INTAKE.md",))
@@ -210,6 +218,7 @@ class Kit(unittest.TestCase):
         with open(os.path.join(state, "INTAKE.md"), "w") as f:
             f.write("---\ntype: pai-intake\n%s\n---\n# intake\n\n## 决策单\nnone\n" % front)
 
+    @needs_git
     def test_no_round_is_named_and_fails_unless_allowed(self):
         self.run_main("--base", self.base, "--write")
         self.no_round()
@@ -223,12 +232,14 @@ class Kit(unittest.TestCase):
         rc, out, _ = self.run_main("--after", self.base, "--allow-no-round")
         self.assertIn("no round", out)
 
+    @needs_git
     def test_allow_no_round_does_not_excuse_a_missing_intake_line(self):
         self.run_main("--base", self.base, "--write")
         self.no_round(front="round: R1")
         rows = {n.split(": ", 1)[-1]: (ok, d) for n, ok, d in kit.after(self.base, allow_no_round=True)}
         self.assertFalse(rows["worker prompt"][0])
 
+    @needs_git
     def test_the_prompt_is_read_from_round_json_whatever_its_name(self):
         self.run_main("--base", self.base, "--write")
         _, prompt = self.round_folder(os.path.join(self.base, "vault"))
@@ -245,6 +256,7 @@ class Kit(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("missing", detail)
 
+    @needs_git
     def test_a_lane_without_a_prompt_file_fails(self):
         self.run_main("--base", self.base, "--write")
         state, _ = self.round_folder(os.path.join(self.base, "vault"))

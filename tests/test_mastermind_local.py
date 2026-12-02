@@ -32,6 +32,9 @@ def write(p, t):
         f.write(t)
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as swarm/tests/test_round_new.py
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pai-mml-"))
@@ -59,6 +62,7 @@ class Base(unittest.TestCase):
         return os.path.join(self.repo, ".git", "info", "exclude")
 
 
+@needs_git
 class Install(Base):
     def test_preview_writes_nothing(self):
         self.commit()
@@ -217,6 +221,7 @@ class Install(Base):
         self.assertNotIn("CLAUDE.local.md", read(self.exclude) if os.path.exists(self.exclude) else "")
 
 
+@needs_git
 class Status(Base):
     def test_not_installed(self):
         self.commit()
@@ -261,6 +266,7 @@ class Status(Base):
         self.assertTrue(any("@AGENTS.md" in p for p in ml.status(self.repo, MANUAL)["problems"]))
 
 
+@needs_git
 class LaneSafety(Base):
     """R7-AGT-013: install the manual, give two lanes their L2 the way `pai round new --write` does (lane_l2),
     and prove the manual is in neither lane and git never sees the main clone's file."""
@@ -313,6 +319,7 @@ class LaneSafety(Base):
         self.assertEqual(ml.status(self.repo, MANUAL)["leaked"], [])
 
 
+@needs_git
 class CommandLine(Base):
     """R7-AGT-016: python3 -B -m pai.mastermind_local --status REPO"""
 

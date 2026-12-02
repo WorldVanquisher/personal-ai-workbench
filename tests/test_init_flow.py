@@ -70,6 +70,9 @@ def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as swarm/tests/test_round_new.py
+
+
 class Templates(unittest.TestCase):
     """R7-INIT-002: the files pai init writes are generated from these, never from code strings."""
 
@@ -130,6 +133,7 @@ class Templates(unittest.TestCase):
         for line in lines:
             self.assertRegex(line, r"^[A-Z][A-Z0-9_]*=$")
 
+    @needs_git
     def test_gitignore_fragment_ignores_env_but_not_the_example(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(git(t, "init", "-q").returncode, 0)
@@ -500,6 +504,7 @@ class Sandbox(unittest.TestCase):
 class RepoStep(Sandbox):
     """R7-INIT-006 (A1, A13): new repository, clone, the main clone of an existing one, a linked worktree refused."""
 
+    @needs_git
     def test_states(self):
         d = self.folder()
         self.assertEqual(initcfg.repo_state(d), ("none", d))
@@ -520,6 +525,7 @@ class RepoStep(Sandbox):
         Path(empty, "x").write_text("x")
         self.assertEqual(initcfg.clone_dest("git@example.invalid:o/proj.git", empty), os.path.join(empty, "proj"))
 
+    @needs_git
     def test_local_remote_and_first_commit(self):
         d = initcfg.create_repo(self.folder())
         bare = os.path.join(self.t, "remotes", "practice.git")
@@ -531,6 +537,7 @@ class RepoStep(Sandbox):
         with self.assertRaises(initcfg.InitStop):
             initcfg.make_local_remote(d, bare, "main")  # never over an existing folder
 
+    @needs_git
     def test_no_identity_no_commit(self):
         d = initcfg.create_repo(self.folder())
         Path(d, "README.md").write_text("# p\n")
@@ -551,6 +558,7 @@ class RepoStep(Sandbox):
 class Flow(Sandbox):
     """R7-INIT-007, 009, 010: one run writes the repository files, the three configurations and the vault."""
 
+    @needs_git
     def test_empty_folder_yes(self):
         d = self.folder()
         code, out = self.init(d)
@@ -582,6 +590,7 @@ class Flow(Sandbox):
         self.assertIn(core, [e["path"] for e in rec["entries"]])
         self.assertIn("Next: pai doctor practice", out)
 
+    @needs_git
     def test_second_run_changes_nothing(self):
         d = self.folder()
         self.assertEqual(self.init(d)[0], 0)
@@ -594,6 +603,7 @@ class Flow(Sandbox):
         self.assertEqual(changed, [])
         self.assertIn("exists", out)
 
+    @needs_git
     def test_existing_repository_is_filled_not_overwritten(self):
         d = initcfg.create_repo(self.folder())
         Path(d, "AGENTS.md").write_text("# mine\n")
@@ -610,6 +620,7 @@ class Flow(Sandbox):
         self.assertEqual(git(d, "rev-list", "--count", "HEAD").stdout.strip(), "1")  # never commits here
         self.assertIn("git add .env.example .gitignore", out)
 
+    @needs_git
     def test_linked_worktree_refused(self):
         d = initcfg.create_repo(self.folder())
         Path(d, "f").write_text("x")
@@ -621,6 +632,7 @@ class Flow(Sandbox):
             self.init(lane)
         self.assertIn("main clone (%s)" % d, str(cm.exception))
 
+    @needs_git
     def test_clone(self):
         src = initcfg.create_repo(self.folder("src"))
         Path(src, "README.md").write_text("# src\n")
@@ -636,6 +648,7 @@ class Flow(Sandbox):
         self.assertEqual((r["origin_url"], r["base_branch"]), (bare, "main"))
         self.assertEqual(git(d, "rev-list", "--count", "HEAD").stdout.strip(), "1")  # a clone is not a new repo
 
+    @needs_git
     def test_github_origin_writes_github_not_origin_url(self):
         d = initcfg.create_repo(self.folder())
         code, out = self.init(d, remote_url="git@github.com:Owner/practice.git")
@@ -643,6 +656,7 @@ class Flow(Sandbox):
         self.assertEqual((r.get("github"), r.get("origin_url")), ("Owner/practice", None))
         self.assertIn("git push -u origin main", out)  # init never pushes to a real remote
 
+    @needs_git
     def test_owner_vault_only_below_pai(self):
         vault = os.path.join(self.t, "Vault")
         os.makedirs(os.path.join(vault, "99 Templates"))
@@ -655,6 +669,7 @@ class Flow(Sandbox):
         self.assertTrue(all(p.split(os.sep)[0] == "PAI" or p.rstrip(os.sep) == "Agent Inbox" for p in new),
                         sorted(new))  # F23; PFX-014: plus the empty Agent Inbox/
 
+    @needs_git
     def test_manual_is_installed_through_the_agents_installer(self):
         calls = []
         made = []
@@ -701,6 +716,7 @@ class Flow(Sandbox):
             code, out = self.init(d3)
         self.assertIn("skipped  CLAUDE.local.md", out)  # an existing repository: the preview already says why
 
+    @needs_git
     def test_no_manual_without_the_installer(self):
         d = self.folder()
         with manual_module(None):
@@ -713,6 +729,7 @@ class Flow(Sandbox):
             initcfg.run(init_args(yes=False))
         self.assertEqual(cm.exception.code, 2)
 
+    @needs_git
     def test_questions_take_answers(self):
         d = self.folder()
         answers = iter(["", "demo", "", "", "", "test=true", "", "none", "y"])
@@ -739,6 +756,7 @@ class FlowEdges(Sandbox):
                                inp=lambda: next(it, ""))
         return code, out.getvalue()
 
+    @needs_git
     def test_no_to_the_preview_leaves_nothing(self):
         d = self.folder()
         before = snapshot(self.t)
@@ -748,6 +766,7 @@ class FlowEdges(Sandbox):
         self.assertIn(".git/", out)  # the new repository is in the preview ...
         self.assertEqual(snapshot(self.t), before)  # ... and was not made: no .git, no remote, no file
 
+    @needs_git
     def test_key_place_file_asks_for_the_key(self):
         d = self.folder()
         os.chdir(d)
@@ -762,6 +781,7 @@ class FlowEdges(Sandbox):
         code, text = self.init(self.folder("other"), jev="store")
         self.assertIn("JEV key: store; no key entered yet: run `pai init --api`", text)
 
+    @needs_git
     def test_refusals_before_anything_is_written(self):
         git(self.t, "init", "-q", "--bare", os.path.join(self.t, "bare.git"))
         with self.assertRaises(initcfg.InitStop) as cm:
@@ -829,6 +849,7 @@ class Discovery(Sandbox):
     """R7-INIT-011 (F19): the files are found without any variable, from the repository's Git configuration."""
     use_home = False
 
+    @needs_git
     def test_pointers_from_main_clone_and_linked_worktree(self):
         d = initcfg.create_repo(self.folder())
         git(d, "config", "--local", "pai.config", "/abs/My Config/config.toml")
@@ -857,6 +878,7 @@ class Discovery(Sandbox):
         self.assertNotIn("PAI_CONFIG", config.discover_env(self.t, env))
         self.assertEqual(config.round_config_path(self.t, {"PAI_ROUND_HOME": "/abs/r"}), ("/abs/r/round.toml", "$PAI_ROUND_HOME"))
 
+    @needs_git
     def test_fresh_home_defaults(self):
         d = self.folder()
         code, out = self.init(d)
@@ -877,6 +899,7 @@ class Discovery(Sandbox):
 class ApiKey(Sandbox):
     """A2: `pai init --api` records the place; the key goes only where the user chose and is never printed."""
 
+    @needs_git
     def test_file_place(self):
         self.assertEqual(self.init(self.folder())[0], 0)
         core = os.path.join(self.pai_home, "config.toml")
@@ -922,6 +945,7 @@ class CommandLine(Sandbox):
         self.assertEqual(code, 2)
         self.assertIn("--vault, --memory, --inbox", err)
 
+    @needs_git
     def test_one_step_from_the_command_line(self):
         os.chdir(self.folder())
         code, out, err = self.run_cli("init", "--yes", "--name", "cli-demo", "--check", "test=true")
@@ -932,6 +956,7 @@ class CommandLine(Sandbox):
         wb = tomllib.loads(Path(self.pai_home, "workbench", "projects", "cli-demo.toml").read_text())
         self.assertEqual(wb["review"]["checks"]["test"], ["make", "test"])
 
+    @needs_git
     def test_global_config_option_is_the_core_file(self):
         os.chdir(self.folder())
         cfg = os.path.join(self.t, "mine", "core.toml")
@@ -941,6 +966,7 @@ class CommandLine(Sandbox):
         self.assertFalse(os.path.exists(os.path.join(self.pai_home, "config.toml")))
         self.assertEqual(config.git_pointers()["pai.config"], cfg)
 
+    @needs_git
     def test_linked_worktree_exit_code(self):
         d = initcfg.create_repo(self.folder())
         Path(d, "f").write_text("x")
@@ -955,6 +981,7 @@ class CommandLine(Sandbox):
 
 
 
+@needs_git
 class Newbie(unittest.TestCase):
     """R7-INIT-012, R7-INIT-014: the newbie's path as real commands in a fresh HOME with no pai variable set:
     an empty folder -> `pai init --yes` -> `pai doctor PROJECT` passes -> `pai round new` previews from the generated
