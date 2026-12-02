@@ -996,7 +996,7 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     managed = vault_arg is None
     vault = p["vault"] if managed else os.path.abspath(os.path.expanduser(vault_arg))
     if not managed and not os.path.isdir(vault):
-        raise InitStop("vault %s does not exist" % vault, 2)
+        raise InitStop("vault %s %s" % (vault, "is a file, not a folder" if os.path.exists(vault) else "does not exist"), 2)
     inbox = os.path.join(vault, INBOX_DIR)
     if os.path.lexists(inbox) and not os.path.isdir(inbox):
         raise InitStop("%s exists and is not a folder; pai keeps handoffs and rounds in a folder of that name. Rename "

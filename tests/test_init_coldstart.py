@@ -237,3 +237,23 @@ class Detect(base.Sandbox):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VaultMustBeAFolder(base.Sandbox):
+    """PN-002: a vault path that is missing or is a file stops init before any write, saying which of the two it is."""
+
+    def test_a_missing_vault_is_named_and_nothing_is_written(self):
+        d = self.folder()
+        with self.assertRaises(initcfg.InitStop) as cm:
+            self.init(d, vault=os.path.join(self.t, "NoSuchVault"))
+        self.assertIn("does not exist", str(cm.exception))
+        self.assertEqual(os.listdir(d), [])
+
+    def test_a_file_is_not_called_missing(self):
+        f = os.path.join(self.t, "notafolder")
+        Path(f).write_text("x\n")
+        d = self.folder()
+        with self.assertRaises(initcfg.InitStop) as cm:
+            self.init(d, vault=f)
+        self.assertIn("is a file, not a folder", str(cm.exception))
+        self.assertEqual(os.listdir(d), [])
