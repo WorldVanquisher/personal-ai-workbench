@@ -1,5 +1,34 @@
 # pai release notes
 
+## 1.0.1 (draft, not released)
+
+Small additions and one fix after 1.0.0. There is nothing to migrate.
+
+### New
+
+- `pai round status` flags each lane that has review notes no step has used yet, with their number and the
+  `pai agents notes draft` command for this round's folder; `--json` gives the number as `notes_open`. <!-- 796d8b5 -->
+- When a lane has open review notes, `pai round next LANE` says on stderr how many and gives the same command. The notes
+  are not added to the message, and nothing is blocked. <!-- e56070e -->
+
+### Fixed
+
+- `pai round route --jev` wrote each request's usage to `~/.cache/pai-round-jev-usage.jsonl` as well as to the usage
+  ledger, even when `PAI_SWARM_HOME` pointed elsewhere. At the default location `pai jev usage` then counted one
+  request twice. It now writes the ledger only (kind `route`), plus `$PAI_ROUND_JEV_USAGE` when that is set. Lines
+  already in the old file are left as they are and are still read at the default location, so earlier requests of this
+  kind can still show twice. <!-- e5eccbd -->
+
+### Tests and CI
+
+- The Debian userspace job installs git, so the tests under `tests/` that need git also run in one container, as the
+  unprivileged user; the Ubuntu, Fedora and Alpine jobs still install python3 only and skip them. No userspace job runs
+  the workbench tests (`swarm/tests`). <!-- 87ca9a8 -->
+
+### Known limitations
+
+- Review notes are still only shown: nothing attaches them to a message by itself, and an open note blocks nothing.
+
 ## 1.0.0
 
 1.0.0 sets a project up with one `pai init`, installs a manual that lets a mastermind session open and drive a round
