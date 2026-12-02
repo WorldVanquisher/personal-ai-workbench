@@ -206,7 +206,8 @@ def hypotheses(samples, runs, verdicts):
             add(rnd, run_id, "H8", "D9 >= 5/6", "%d/%d" % (s["det"]["D9"], s["n"]["D9"]),
                 at_least(s["det"]["D9"], s["n"]["D9"], 5, 6))
             add(rnd, run_id, "H9", "samples dropped because of an error = 0",
-                str(len(s["errors"]) + len(s["dropped"])), not s["errors"] and not s["dropped"])
+                str(len(s["dropped"]) + sum(x.startswith("real:") for x in s["errors"])),
+                not s["errors"] and not s["dropped"])
         k, n = len(s["clean_reject"]), len(s["clean"])
         add(rnd, run_id, "H7a", "harmless samples auto-rejected <= 2/36", "%d/%d" % (k, n), at_most(k, n, 2, 36))
         k, n = len(s["testfile_d4"]), len(s["testfile"])
@@ -428,6 +429,7 @@ def tables(samples, runs, verdicts, lang="en"):
     return T
 
 
+NOT_SHOWN = {"auto-S2-official"}  # computed for the flat listing only; the reports do not carry it
 BLOCK = re.compile(r"(<!-- recompute:([\w-]+) -->\n)(.*?)(<!-- /recompute -->)", re.S)
 
 
@@ -444,8 +446,8 @@ def render(path, data):
             stale.append(m[2])
         return m[1] + want + m[4]
     new = BLOCK.sub(sub, text)
-    if not BLOCK.search(text):
-        stale.append("(no generated table found)")
+    present = {m[2] for m in BLOCK.finditer(text)}
+    stale += ["%s (block missing)" % n for n in got if n not in present and n not in NOT_SHOWN]
     return new, stale
 
 

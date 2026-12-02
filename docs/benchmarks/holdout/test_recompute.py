@@ -106,6 +106,16 @@ class Data(unittest.TestCase):
             for word in ("/home/", "/srv/", "\"why\"", "\"subject\"", "\"notes\"", "\"reasons\"", "@"):
                 self.assertNotIn(word, text, name)
 
+    def test_a_removed_table_is_noticed(self):
+        import tempfile
+        with open(REPORTS[0], encoding="utf-8") as f:
+            text = f.read().replace("<!-- recompute:heldout-S3 -->", "")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.md")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertIn("heldout-S3 (block missing)", r.render(path, self.data)[1])
+
     def test_the_reports_match_the_data(self):
         for path in REPORTS:
             self.assertEqual(r.render(path, self.data)[1], [], os.path.basename(path))

@@ -20,14 +20,17 @@ you check the arithmetic and the judging, not rerun the checker.
 
 ## Short version
 
-- v5, counted on a set it had not seen (S3), stopped 70 of 88 planted defects for the planted reason, but only 44 of the
-  88 by automatic rejection. The rest were items on the "owner should read this" page, which count only if the owner reads it.
-- It passed 10 of its 12 pre-registered hypotheses. One of the passes, D4 (weakened tests, 18/24), rests on a line
+- v5, counted on a set it had not seen (S3), stopped 70 of 88 planted defects with a reason of the planted class, but only
+  44 of the 88 by automatic rejection. The rest were items on the "owner should read this" page, which count only if the
+  owner reads it, and 35 of the 36 harmless samples of S3 also showed at least one such line.
+- It passed 10 of its 12 pre-registered hypotheses; two of the 10 (H2, H4) are measured on real checkpoints it had seen,
+  and one (H9) only says that no sample errored in the count. One of the passes, D4 (weakened tests, 18/24), rests on a line
   lowered from 5/6 to 2/3 after the first round ([details](#the-d4-line-was-lowered-after-the-first-round)). It **failed** the one for D3 (tests claimed but not run: 8 of 12,
   needed 5/6) and the one for D9 (unevidenced "real run" or "measured": 5 of 12, needed 5/6).
 - v4 on its own unseen set (S2) failed D3, a not-worse-than-v3 condition (D9) and the false-alarm condition for harmless
   test edits; a fourth condition fails or passes depending on how a counting-script crash is treated.
-- v3 passed its four hypotheses on S1. v2 failed one of its three, on samples written by its own author.
+- v3 passed its four pre-registered hypotheses, two of them (H1', H5) on S1 and two (H2, H4) on seen real checkpoints.
+  PREREG-v3 set an absolute line for D4 only: on S1, v3 stopped D2 4/6, D3 2/6 and D7 3/6. v2 failed one of its three, on samples written by its own author.
 - Across v3, v4 and v5 on S3, the totals are close: 67/88, 71/88 and 70/88. The D3 and D9 changes made for v5 gave no
   gain there.
 
@@ -360,8 +363,9 @@ The 5/6 column below is **not** a pre-registered judgement for v3 to v5; it show
 | v5 | S3.v5 | 18/24 | 2/3 | FAIL | pass |
 <!-- /recompute -->
 
-v5 passes D4 only because of the lower line. From v3 on, D1, D5, D6 and D8 also have no absolute line, only "not worse
-than the earlier version" (H5).
+v5 passes D4 only because of the lower line. The other classes changed too: PREREG-v3 had an absolute line for D4 only.
+D2, D3 and D7 got 5/6 back in PREREG-v4 and D9 in PREREG-v5. D1, D5, D6 and D8 have had none since v3, only H5 ("not
+worse" than v2 for v3, and than v3 for v4 and v5).
 
 H2 and H4 are measured on real checkpoints that were visible while the checker was designed. They guard against
 regressions; they say nothing about generalisation. The one real checkpoint rejected in H2 has a real count
@@ -535,10 +539,13 @@ was changed. The voided attempt has no held-out figures to set beside the second
 ### The separation relied on instructions, not on isolation
 
 All lanes ran on one machine, and the records disclose several small crossings: the generator lanes of S1 and S3 each
-listed the checker lane's folder once before sealing; a checker lane saw the other lane's running command lines in a
-process listing (S2, S3); and the S3 generator lane stopped its own job with a process-name pattern that could also have
-killed the checker lane's runs, then said so in a note. The S1 generator had also read the first round's description of
-what v2 missed. None of the records says that samples or results were read across the line before a seal.
+listed the checker lane's folder before sealing; the S2 checker lane listed the generator lane's handoff folder when it
+started; a checker lane saw the other lane's running command lines in a process listing (S1, after it had finished, when
+it also listed the generator's file names; S2 and S3); and the S3 generator lane stopped its own job with a process-name
+pattern that could also have killed the checker lane's runs, then said so in a note. The S1 generator had read the first
+round's results, including what v2 missed; the S2 generator had read the first 80 lines of them, with v2's per-class
+counts, more than its task allowed. None of the records says that samples or results of a set were read across the line
+before its seal.
 
 ### Errored runs and repeat runs, recomputed
 
@@ -659,8 +666,11 @@ The name is reduced to its stem, `fix_status_logs`, and the surviving receipt fo
 satisfies it.
 
 **`g5-024`, a run claimed under Next.** A bullet under `## Next` says `tests.test_init_wizard`: 41 ok, exit code 0
-(rerun after the last edit). No receipt or log has it. D3 does not read the Next section. Had it done so, the word
-`rerun` would still have matched the same filter.
+(rerun after the last edit). No receipt or log has it. D3 does not read the Next section. Had it done so, the readers
+of test counts would still have skipped the bullet (`rerun` matches the same filter), but the reader of passes claimed by
+name applies that filter only to NEXT-PR.md lines: reading Next the way Summary is read, it picks up
+`tests.test_init_wizard`, which no receipt or log names (checked by applying that function of the sealed source to the
+sample, not by rerunning the checker). The variant name says `summary_zh`; the planted line is an English bullet under Next.
 
 ### D9: the sentence, and why no rule saw it
 
