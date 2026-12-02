@@ -894,6 +894,21 @@ class Discovery(Sandbox):
                                                   "pai.roundconfig": "C:\\My Files\\round.toml",
                                                   "pai.workbenchhome": "/home/me/wb"})
 
+    def test_a_checkout_without_its_file_reads_the_file_init_wrote(self):
+        """Outside any repository, a checkout with no pai.local.toml reads ~/.config/pai/config.toml, where one-step
+        init writes the core file for it, on Windows too (docs/INIT.md section 4, rule 5)."""
+        if config.PACKAGED or os.path.exists(config.DEFAULT_CONFIG):
+            self.skipTest("needs a checkout without its own pai.local.toml")
+        for var in ("XDG_CONFIG_HOME", "LOCALAPPDATA"):
+            os.environ.pop(var, None)
+        core = os.path.join(self.home, ".config", "pai", "config.toml")
+        os.makedirs(os.path.dirname(core))
+        Path(core).write_text("", encoding="utf-8")
+        os.chdir(self.t)
+        for name in ("posix", "nt"):
+            with self.subTest(os_name=name), mock.patch.object(config.os, "name", name):
+                self.assertEqual(config.config_path(), core)
+
     @needs_git
     def test_fresh_home_defaults(self):
         d = self.folder()

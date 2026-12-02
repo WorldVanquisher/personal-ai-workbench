@@ -42,6 +42,13 @@ def user_config():
 
 DEFAULT_CONFIG = user_config() if PACKAGED else os.path.join(WORKBENCH, "pai.local.toml")
 
+
+def checkout_user_config():
+    """~/.config/pai/config.toml (XDG_CONFIG_HOME) on every platform: where one-step init puts the core file for a
+    checkout that has no pai.local.toml (initcfg.paths), so where config_path() looks for it (docs/INIT.md section 4)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "pai", "config.toml")
+
 # Never read, whatever the configuration says.
 DENY_PATTERNS = (".*", "*.env", "*secret*", "*credential*", "*password*", "*token*",
                  "*.key", "*.pem", "id_rsa*", "id_ed25519*")
@@ -98,8 +105,8 @@ def config_path(explicit=None):
     found = discover_env().get("PAI_CONFIG")
     if found:
         return found[0]
-    if not PACKAGED and not os.path.exists(DEFAULT_CONFIG) and os.path.isfile(user_config()):
-        return user_config()  # a checkout without pai.local.toml: the one-step init's file in the user folder
+    if not PACKAGED and not os.path.exists(DEFAULT_CONFIG) and os.path.isfile(checkout_user_config()):
+        return checkout_user_config()  # a checkout without pai.local.toml: the one-step init's file in the user folder
     return DEFAULT_CONFIG
 
 
