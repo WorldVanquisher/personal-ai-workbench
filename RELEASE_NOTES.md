@@ -24,6 +24,13 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
 - The Debian userspace job installs git, so the tests under `tests/` that need git also run in one container, as the
   unprivileged user; the Ubuntu, Fedora and Alpine jobs still install python3 only and skip them. No userspace job runs
   the workbench tests (`swarm/tests`). <!-- 87ca9a8 -->
+- `tools/verify.py` gives every step one flat log file name, so a step for a nested test folder no longer stops the
+  run when its log is opened. <!-- 5ca082b -->
+
+### Documentation
+
+- A held-out evaluation of the `pai round` acceptance checker, in English and Chinese, with its derived data and a
+  script that recomputes its numbers from that data: `docs/benchmarks/acceptance-checker-holdout.md`. <!-- 21c93d8 -->
 
 ### Known limitations
 
