@@ -6,7 +6,7 @@ $FAKE_ROUND_DIR/behavior.json: {"trust": true} shows a 2.1-style folder-trust di
 line "1" trusts, anything else exits); {"busy_after_submit": seconds} keeps the footer at
 "esc to interrupt" that long after a prompt is submitted; {"dialog": true} shows a "Teach auto
 mode about your environment?" dialog first (a line "2" closes it); {"draft": TEXT} shows TEXT typed
-(not dim) in the input box; {"ignore_exit": true} keeps running after /exit; {"busy": true} stays working: a submitted prompt is queued (logged
+(not dim) in the input box ({"keep_draft": true}: Ctrl-U does not clear it); {"ignore_exit": true} keeps running after /exit; {"busy": true} stays working: a submitted prompt is queued (logged
 with "queued": true) and the screen shows "Press up to edit queued messages".
 
 Logs, one JSON line each, in $FAKE_ROUND_DIR:
@@ -65,6 +65,11 @@ try:
             line += os.read(fd, 1)
         if line.strip() != b"1":
             sys.exit(0)
+        while behavior.get("trust") == "stuck":  # {"trust": "stuck"}: takes the answer and shows the dialog again
+            out(TRUST)
+            line = b""
+            while not line.endswith(b"\r"):
+                line += os.read(fd, 1)
     if behavior.get("dialog"):
         out(TEACH)
         line = b""
@@ -80,7 +85,7 @@ try:
         buf += b
         if b"\x15" in buf:  # Ctrl-U: kill the typed line
             buf = buf.replace(b"\x15", b"")
-            if behavior.get("draft"):
+            if behavior.get("draft") and not behavior.get("keep_draft"):
                 IDLE, BUSY = IDLE0, IDLE0.replace("(shift+tab to cycle)", "(shift+tab to cycle) · esc to interrupt")
                 out(BUSY if behavior.get("busy") else IDLE)
         while True:

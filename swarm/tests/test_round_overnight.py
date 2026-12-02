@@ -94,6 +94,14 @@ class Answer(unittest.TestCase):  # R7-RUL-035
         ev = rnd.load_round(self.r["_path"])["lanes"][0]["events"][-1]
         self.assertEqual((ev["kind"], ev["trust"], ev["state"]), ("answer", "yes", "accepted"))
 
+    def test_a_dialog_that_stays_is_reported_unknown_not_accepted(self):  # PN-004
+        self.start(trust="stuck")
+        self.assertEqual(self.answer("yes", write=True, wait=1.5), 1, self.said())
+        self.assertIn("UNKNOWN: the keys went in, but the dialog is still on the screen", self.said())
+        ev = rnd.load_round(self.r["_path"])["lanes"][0]["events"][-1]
+        self.assertEqual((ev["kind"], ev["state"]), ("answer", "unknown"))
+        self.assertEqual(self.row()["dialog"], "trust")
+
     def test_no_makes_claude_exit(self):
         self.start(trust=True)
         self.assertEqual(self.answer("no", write=True), 0, self.said())
@@ -214,6 +222,14 @@ class ClearDraft(unittest.TestCase):  # man's request: the mastermind clears lef
         self.assertEqual(self.clear(write=True), 0, self.said())
         self.assertEqual(self.row()["draft_chars"], 0)
         self.assertEqual(rnd.load_round(self.r["_path"])["lanes"][0]["events"][-1]["state"], "cleared")
+
+    def test_a_draft_that_survives_ctrl_u_is_reported_and_recorded_not_looped(self):  # PN-004
+        self.start(draft="还没发的话", keep_draft=True)
+        self.assertEqual(self.clear(write=True), 1, self.said())
+        self.assertIn("NOT CLEARED: 5 character(s) are still in the box after Ctrl-U", self.said())
+        self.assertEqual(self.row()["state"], "owner-draft")
+        self.assertEqual(rnd.load_round(self.r["_path"])["lanes"][0]["events"][-1]["state"], "unconfirmed")
+        self.assertEqual(self.jsonl("received.jsonl"), [])  # nothing was submitted on the way
 
     def test_only_a_draft_is_cleared(self):
         self.start()

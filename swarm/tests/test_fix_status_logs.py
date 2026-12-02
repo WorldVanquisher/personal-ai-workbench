@@ -391,6 +391,21 @@ class RunFlow(WB):
         self.assertEqual(d["lanes"][0]["guard"]["state"], "on")
         self.assertIn("guard     on:", self.pai("status").stdout)
 
+    def test_the_hook_a_remote_control_lane_was_started_with_blocks_a_git_commit(self):  # PN-004 (F5)
+        self.assertEqual(self.start().returncode, 0)
+        (settings,) = self.values(self.argv(), "--settings")
+        with open(settings) as f:
+            hooks = [h["hooks"][0]["command"] for h in json.load(f)["hooks"]["PreToolUse"]]
+        wt = os.path.join(self.root, "a")
+
+        def run(cmd, tool_input):
+            return subprocess.run(cmd, shell=True, input=json.dumps({"tool_name": "x", "tool_input": tool_input, "cwd": wt}),
+                                  capture_output=True, text=True, timeout=30).returncode
+        self.assertEqual(run(hooks[0], {"command": "git commit -m x"}), 2)
+        self.assertEqual(run(hooks[0], {"command": "git status"}), 0)
+        self.assertEqual(run(hooks[1], {"file_path": os.path.join(wt, "src", "x.py")}), 0)
+        self.assertEqual(run(hooks[1], {"file_path": os.path.join(wt, ".git", "config")}), 2)
+
     def test_no_guard_is_visible_in_status(self):
         p = self.start("--no-guard")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
