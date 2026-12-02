@@ -1009,7 +1009,8 @@ class Newbie(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "USERPROFILE": self.home,
                "PYTHONPATH": str(ROOT),
                "LANG": "C.UTF-8", **GIT_ENV}
-        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",  # pai writes
+                              timeout=300)  # UTF-8 to a pipe on Windows (pai/__main__.py), not the locale code page
 
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
