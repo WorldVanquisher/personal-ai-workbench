@@ -1054,6 +1054,8 @@ class Newbie(unittest.TestCase):
         round_py = (ROOT / "swarm" / "round.py").read_text(encoding="utf-8")
         if 'pc.get("origin_url")' not in round_py:
             self.skipTest("pai round new here has no origin_url (F4, rules lane); the preview runs once it does")
+        if os.name == "nt":  # pai round is a workbench command: native Windows answers with WINDOWS_NOTE (use WSL)
+            self.skipTest("pai round needs the workbench, which native Windows does not run; the steps above ran")
         p = self.run_pai(self.dir, "round", "new", "practice", "R1-TEST", "--lane", "a", module=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("[projects.practice]: present", p.stdout)
