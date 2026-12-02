@@ -136,7 +136,7 @@ def used_map(state_dir, lane):
     out = {}
     path = os.path.join(state_dir, "_notes", lane, "USED.jsonl")
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:  # a stray byte spoils its line, not the file
             for raw in f:
                 try:
                     d = json.loads(raw)

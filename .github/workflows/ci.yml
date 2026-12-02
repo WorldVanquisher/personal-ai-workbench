@@ -285,8 +285,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # debian also gets git, so the tests that need it run once in a container as the unprivileged
-          # user; the other images stay python3-only (those tests skip there, as on a machine without git)
+          # debian also gets git, so the tests under tests/ that need it run once in a container as the
+          # unprivileged user (swarm/tests is not run here); the other images stay python3-only (those tests skip there, as on a machine without git)
           - image: debian:stable-slim
             setup: apt-get update -qq && apt-get install -y -qq python3 git > /dev/null
           - image: ubuntu:24.04

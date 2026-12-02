@@ -413,7 +413,7 @@ def notes_open(r):
     try:
         import review_notes
         out = {}
-        for n in review_notes.open_notes(os.path.dirname(path)):
+        for n in review_notes.open_notes(r.get("state_dir") or os.path.dirname(path)):
             out[n["lane"]] = out.get(n["lane"], 0) + 1
         return out
     except Exception:  # noqa: BLE001

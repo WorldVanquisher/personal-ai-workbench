@@ -478,7 +478,7 @@ def main(a, r, cfg, out):
         return inject(r, ln, text, a.queue_ok, a.dry_run, a.again, not a.no_enter, a.wait, log,
                       allow_unbracketed=a.allow_unbracketed)
     msg, nid, path = next_message(r, ln)
-    print(msg, file=out)
+    print(msg, file=out, flush=True)  # before the stderr line, also in a merged capture
     n = rs.notes_open(r).get(ln["name"], 0)
     if n:  # A7: said beside the message, never added to it: the mastermind reads the draft and sends it
         print("pai round next: %d open review note(s) for lane %s are not in this message: %s" % (
