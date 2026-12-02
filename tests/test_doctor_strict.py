@@ -42,7 +42,7 @@ class StrictDoctor(unittest.TestCase):
                               trusted_root=self.paths["trusted_root"], work_root=self.paths["work_root"],
                               origin_url="/abs/practice.git", core_config=self.paths["core"], write=True)
         os.makedirs(os.path.dirname(self.paths["workbench"]))
-        Path(self.paths["workbench"]).write_text('[project]\nname = "practice"\nrepo = "%s"\n' % self.repo)
+        Path(self.paths["workbench"]).write_text('[project]\nname = "practice"\nrepo = %s\n' % initcfg._q(self.repo))  # TOML-quoted: backslashes on Windows
 
     def doctor(self, *args):
         out = io.StringIO()
@@ -86,8 +86,8 @@ class StrictDoctor(unittest.TestCase):
     def test_files_must_agree(self):
         other = os.path.join(self.t, "other-vault")
         os.makedirs(os.path.join(other, "Agent Inbox"))
-        self.edit(self.paths["round"], 'vault = "%s"' % self.vault, 'vault = "%s"' % other)
-        Path(self.paths["workbench"]).write_text('[project]\nname = "practice"\nrepo = "%s"\n' % self.t)
+        self.edit(self.paths["round"], 'vault = %s' % initcfg._q(self.vault), 'vault = %s' % initcfg._q(other))
+        Path(self.paths["workbench"]).write_text('[project]\nname = "practice"\nrepo = %s\n' % initcfg._q(self.t))
         code, out = self.doctor("practice")
         self.assertEqual(code, 1)
         self.assertIn("round.toml vault %s is not the core configuration's vault" % other, out)

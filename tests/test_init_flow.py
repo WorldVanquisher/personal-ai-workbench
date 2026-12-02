@@ -71,6 +71,8 @@ def git(cwd, *args):
 
 
 needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as swarm/tests/test_round_new.py
+# an absolute path in a fixture: "/abs/x" is not absolute on Windows, where it needs a drive (config.is_absolute)
+ABS = "C:/abs" if os.name == "nt" else "/abs"
 
 
 class Templates(unittest.TestCase):
@@ -182,7 +184,7 @@ vault = "/abs/vault"
 memory = "PAI/memory"
 inbox = "Agent Inbox"
 budget_chars = 24000
-"""
+""".replace("/abs", ABS)
 GOOD_ROUND = """vault = "~/vault"
 search = ["~/code"]
 
@@ -235,12 +237,12 @@ class StrictConfig(unittest.TestCase):
                 'instructions = ["README.md"]\nrepo_docs = []\ninstruction_always = []\n'
                 'vault = "/abs/vault/PAI-dogfood"\nmemory = "Agent Inbox/DF1-20261123"\ninbox = "Agent Inbox"\n'
                 'markdown_roots = []\nproject_notes = []\nproposal_files = ["knowledge-proposals.md"]\nexclude = []\n'
-                'budget_chars = 24000\nmax_section_chars = 2500\nrequired_section_chars = 1500\n')
+                'budget_chars = 24000\nmax_section_chars = 2500\nrequired_section_chars = 1500\n').replace("/abs", ABS)
         self.assertEqual(config.check_core(core), [])
         rnd = ('vault = "/abs/vault/PAI-dogfood"\nsearch = ["/abs/home/pai-dogfood"]\nsearch_depth = 2\n\n'
                '[project.practice]\ngithub = "dogfood/practice"\nbase_branch = "main"\n'
                'trusted_root = "/abs/home/pai-dogfood/workers/{round}"\n'
-               'work_root = "/abs/home/pai-dogfood/cache/{project}-{round}"\ntmux_session = "practice-DF1"\n')
+               'work_root = "/abs/home/pai-dogfood/cache/{project}-{round}"\ntmux_session = "practice-DF1"\n').replace("/abs", ABS)
         self.assertEqual(config.check_round(rnd), [])
 
     def test_syntax_error_names_its_line(self):
@@ -260,12 +262,12 @@ class StrictConfig(unittest.TestCase):
         self.assertEqual(self.round_("serch = []\n" + GOOD_ROUND), (1, "serch", "unknown field (did you mean search?)"))
 
     def test_missing_required_field(self):
-        line, field, msg = self.core(GOOD_CORE.replace('repo = "/abs/repo"\n', ""))
+        line, field, msg = self.core(GOOD_CORE.replace('repo = "%s/repo"\n' % ABS, ""))
         self.assertEqual((line, field, msg), (7, "projects.practice", "repo is missing; it is required"))
 
     def test_wrong_types(self):
         cases = [
-            (GOOD_CORE.replace('"/abs/vault"', "3"), "projects.practice.vault", "must be a string (got an integer)"),
+            (GOOD_CORE.replace('"%s/vault"' % ABS, "3"), "projects.practice.vault", "must be a string (got an integer)"),
             (GOOD_CORE.replace("24000", '"24000"'), "projects.practice.budget_chars", "must be a whole number (got a string)"),
             (GOOD_CORE.replace("24000", "true"), "projects.practice.budget_chars", "must be a whole number (got true/false)"),
             (GOOD_CORE + 'instructions = "AGENTS.md"\n', "projects.practice.instructions", "must be a list (got a string)"),
@@ -275,12 +277,12 @@ class StrictConfig(unittest.TestCase):
                 self.assertEqual(self.core(text)[1:], (field, msg))
 
     def test_paths(self):
-        self.assertEqual(self.core(GOOD_CORE.replace('"/abs/repo"', '"repo"'))[1:],
+        self.assertEqual(self.core(GOOD_CORE.replace('"%s/repo"' % ABS, '"repo"'))[1:],
                          ("projects.practice.repo", "must be an absolute path (got 'repo')"))
         self.assertEqual(self.core(GOOD_CORE.replace('"PAI/memory"', '"../memory"'))[1:],
                          ("projects.practice.memory", "must be a path relative to its root, without '..' (got '../memory')"))
-        self.assertEqual(self.core(GOOD_CORE.replace('"Agent Inbox"', '"/abs/inbox"'))[2],
-                         "must be a path relative to its root, without '..' (got '/abs/inbox')")
+        self.assertEqual(self.core(GOOD_CORE.replace('"Agent Inbox"', '"%s/inbox"' % ABS))[2],
+                         "must be a path relative to its root, without '..' (got '%s/inbox')" % ABS)
         self.assertEqual(self.round_(GOOD_ROUND.replace('"~/vault"', '"vault"'))[1:],
                          ("vault", "must be an absolute path or start with ~/ (got 'vault')"))
         self.assertEqual(self.round_(GOOD_ROUND.replace('["~/code"]', '["~/code", "code"]'))[2],
@@ -397,7 +399,7 @@ class Preview(unittest.TestCase):
         items = self.plan(git_pointers={"pai.config": self.configs["core"]})
         self.assertEqual(snapshot(self._t.name), before)
         self.assertEqual([i.group for i in items], ["repository"] * 6 + ["configuration"] * 3 + ["vault"] * 2)
-        self.assertEqual(set(i.state for i in items if i.rel != ".git/config"), {"new"})
+        self.assertEqual(set(i.state for i in items if i.rel != os.path.join(".git", "config")), {"new"})
         self.assertEqual(self.states(items, "configuration"),
                          {"config.toml": "new", "round.toml": "new", os.path.join("workbench", "projects", "practice.toml"): "new"})
         text = initcfg.format_plan(items)
@@ -479,7 +481,7 @@ class Sandbox(unittest.TestCase):
         for d in (self.home, self.work):
             os.makedirs(d)
         env = {k: v for k, v in os.environ.items() if k not in PAI_VARS}
-        env.update(GIT_ENV, HOME=self.home)
+        env.update(GIT_ENV, HOME=self.home, USERPROFILE=self.home)  # Windows' expanduser reads USERPROFILE, not HOME
         if self.use_home:
             env["PAI_HOME"] = self.pai_home
         patcher = mock.patch.dict(os.environ, env, clear=True)
@@ -574,7 +576,8 @@ class Flow(Sandbox):
         self.assertEqual(config.check_file("core", core), [])
         self.assertEqual(config.check_file("round", rnd), [])
         self.assertEqual(config.check_file("workbench", wbp), [])
-        self.assertEqual(stat.S_IMODE(os.stat(core).st_mode), 0o600)
+        if os.name != "nt":  # no 0o600 on Windows
+            self.assertEqual(stat.S_IMODE(os.stat(core).st_mode), 0o600)
         r = tomllib.loads(Path(rnd).read_text())["project"]["practice"]
         self.assertEqual(r["origin_url"], os.path.join(self.pai_home, "remotes", "practice.git"))  # F4
         self.assertEqual(r["trusted_root"], os.path.join(self.pai_home, "workers", "{round}"))  # F13
@@ -798,7 +801,7 @@ class FlowEdges(Sandbox):
     def test_api_key_file_goes_to_the_configuration_folder(self):
         cfg = os.path.join(self.t, "elsewhere", "c.toml")
         os.makedirs(os.path.dirname(cfg))
-        Path(cfg).write_text('[projects.a]\nrepo = "/abs/r"\nvault = "/abs/v"\nmemory = "m"\ninbox = "i"\n')
+        Path(cfg).write_text('[projects.a]\nrepo = "%s/r"\nvault = "%s/v"\nmemory = "m"\ninbox = "i"\n' % (ABS, ABS))
         with mock.patch.dict(os.environ, {"PAI_CONFIG": cfg}):
             os.environ.pop("PAI_HOME")
             initcfg.api(argparse.Namespace(jev="file", config=None), out=lambda s: None, getkey=lambda: "sk-FAKE-2")
@@ -830,8 +833,8 @@ class SharedWriters(Sandbox):
 
     def test_round_project_states(self):
         path = os.path.join(self.t, "round.toml")
-        kw = dict(vault="/abs/vault", search="/abs/code", base_branch="main", trusted_root="/abs/w/{round}",
-                  work_root="/abs/c/{project}-{round}")
+        kw = dict(vault=ABS + "/vault", search=ABS + "/code", base_branch="main", trusted_root=ABS + "/w/{round}",
+                  work_root=ABS + "/c/{project}-{round}")
         r = initcfg.round_project(path, "a", origin_url="/abs/a.git", write=True, **kw)
         self.assertEqual(r["state"], "create")
         self.assertNotIn("core_config", Path(path).read_text().split("[project")[0].split("[pai]")[1])
@@ -870,13 +873,15 @@ class Discovery(Sandbox):
         self.assertEqual(config.git_pointers(), {})
 
     def test_pai_home_and_explicit_variables(self):
-        env = {"PAI_HOME": "/abs/h"}
+        h, r = os.path.join(self.t, "abs", "h"), os.path.join(self.t, "abs", "r")  # discover_env makes them absolute
+        env = {"PAI_HOME": h}
         self.assertEqual(config.discover_env(self.t, env), {
-            "PAI_CONFIG": ("/abs/h/config.toml", "PAI_HOME"), "PAI_ROUND_HOME": ("/abs/h", "PAI_HOME"),
-            "PAI_WORKBENCH_HOME": ("/abs/h/workbench", "PAI_HOME")})
-        env = {"PAI_HOME": "/abs/h", "PAI_CONFIG": "/abs/c.toml"}
+            "PAI_CONFIG": (os.path.join(h, "config.toml"), "PAI_HOME"), "PAI_ROUND_HOME": (h, "PAI_HOME"),
+            "PAI_WORKBENCH_HOME": (os.path.join(h, "workbench"), "PAI_HOME")})
+        env = {"PAI_HOME": h, "PAI_CONFIG": os.path.join(self.t, "abs", "c.toml")}
         self.assertNotIn("PAI_CONFIG", config.discover_env(self.t, env))
-        self.assertEqual(config.round_config_path(self.t, {"PAI_ROUND_HOME": "/abs/r"}), ("/abs/r/round.toml", "$PAI_ROUND_HOME"))
+        self.assertEqual(config.round_config_path(self.t, {"PAI_ROUND_HOME": r}),
+                         (os.path.join(r, "round.toml"), "$PAI_ROUND_HOME"))
 
     @needs_git
     def test_fresh_home_defaults(self):
@@ -908,7 +913,8 @@ class ApiKey(Sandbox):
         self.assertEqual(code, 0)
         key_file = os.path.join(self.pai_home, "jev.env")
         self.assertIn("TYPESAFE_API_KEY=sk-FAKE-123", Path(key_file).read_text())
-        self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
+        if os.name != "nt":  # no 0o600 on Windows
+            self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
         self.assertNotIn("sk-FAKE", "\n".join(lines))
         self.assertEqual(tomllib.loads(Path(core).read_text())["secrets"]["jev"], "file")
         self.assertNotIn("sk-FAKE", Path(core).read_text())
@@ -919,7 +925,7 @@ class ApiKey(Sandbox):
 
     def test_secrets_table_added_when_missing(self):
         path = os.path.join(self.t, "c.toml")
-        Path(path).write_text('[projects.a]\nrepo = "/abs/r"\nvault = "/abs/v"\nmemory = "m"\ninbox = "i"\n')
+        Path(path).write_text('[projects.a]\nrepo = "%s/r"\nvault = "%s/v"\nmemory = "m"\ninbox = "i"\n' % (ABS, ABS))
         initcfg.set_secret_place(path, "env")
         self.assertEqual(tomllib.loads(Path(path).read_text())["secrets"]["jev"], "env")
 
@@ -989,7 +995,8 @@ class Newbie(unittest.TestCase):
 
     def run_pai(self, cwd, *args, module=True):
         cmd = [sys.executable, "-B"] + (["-m", "pai"] if module else [str(ROOT / "bin" / "pai.py")]) + list(args)
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "PYTHONPATH": str(ROOT),
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "USERPROFILE": self.home,
+               "PYTHONPATH": str(ROOT),
                "LANG": "C.UTF-8", **GIT_ENV}
         return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
 
@@ -1070,8 +1077,8 @@ class CoreRefusesAWrongField(unittest.TestCase):
             os.makedirs(os.path.join(t, "repo"))
             os.makedirs(os.path.join(t, "vault", "Agent Inbox"))
             path = os.path.join(t, "c.toml")
-            base = ('[projects.a]\nrepo = "%s/repo"\nvault = "%s/vault"\nmemory = "PAI/memory"\ninbox = "Agent Inbox"\n'
-                    % (t, t))
+            base = ('[projects.a]\nrepo = %s\nvault = %s\nmemory = "PAI/memory"\ninbox = "Agent Inbox"\n'
+                    % (initcfg._q(os.path.join(t, "repo")), initcfg._q(os.path.join(t, "vault"))))  # TOML-quoted: a Windows path has backslashes
             Path(path).write_text(base + "budget_char = 3\n[projects.b]\nrepo = \"rel\"\n")
             with self.assertRaises(config.ConfigError) as cm:
                 config.load("a", path)

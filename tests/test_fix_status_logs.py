@@ -54,6 +54,7 @@ class Bundle(unittest.TestCase):
         build_bundle.check_pointed_at(build_bundle.read_allowlist(str(ROOT)))
 
 
+@unittest.skipIf(os.name == "nt", "native Windows prints a short note, not the workbench command list")
 class Help(unittest.TestCase):
     @staticmethod
     def listed(text):
@@ -144,6 +145,7 @@ class Links(unittest.TestCase):
         (self.root / "docs" / "B.md").write_text("# B\n")
         self.assertEqual(self.check("docs/A.md"), [])
 
+    @unittest.skipIf(os.name == "nt", "doc_check runs on Linux in CI: the workbench commands it checks are not on native Windows")
     def test_the_real_manuals_link_only_what_ships(self):
         p = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / "doc_check.py")], capture_output=True, text=True,
                            cwd=str(ROOT), timeout=300)

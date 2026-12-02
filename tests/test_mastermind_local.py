@@ -28,7 +28,7 @@ def read(p):
 
 
 def write(p, t):
-    with open(p, "w", encoding="utf-8") as f:
+    with open(p, "w", encoding="utf-8", newline="") as f:  # as given: text mode would write CRLF on Windows
         f.write(t)
 
 

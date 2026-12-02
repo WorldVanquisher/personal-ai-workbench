@@ -143,7 +143,7 @@ class Kit(unittest.TestCase):
                 f.write("x\n")
         prompt = os.path.join(self.base, "round-home", "cache", rid, prompt_name)
         os.makedirs(os.path.dirname(prompt), exist_ok=True)
-        with open(prompt, "w") as f:
+        with open(prompt, "w", newline="") as f:  # byte for byte: the sha256 below is of these bytes
             f.write("the worker prompt\n")
         with open(os.path.join(self.base, "round-home", "round.toml"), "w") as f:
             f.write("")
@@ -197,13 +197,13 @@ class Kit(unittest.TestCase):
         state, _ = self.round_folder(os.path.join(self.base, "vault"), files=("INTAKE.md",))
         self.assertFalse(self.rows()["decision sheet"][0])  # an INTAKE without the section is not a decision sheet
         for body in ("## 决策单\n\n- [ ] **D1 which**\n  - 推荐：A\n", "## 决策单\n\nnone\n", "## 决策单\n无\n"):
-            with open(os.path.join(state, "INTAKE.md"), "w") as f:
+            with open(os.path.join(state, "INTAKE.md"), "w", encoding="utf-8") as f:
                 f.write("# intake\n\n## docs\n\n" + body + "\n## 没读到\n\nnone\n")
             ok, detail = self.rows()["decision sheet"]
             self.assertTrue(ok, (body, detail))
             self.assertIn("INTAKE.md", detail)
         for body in ("## 决策单\n\n## 没读到\n- [ ] **D1 not in the section**\n", "text that says 决策单 only\n"):
-            with open(os.path.join(state, "INTAKE.md"), "w") as f:
+            with open(os.path.join(state, "INTAKE.md"), "w", encoding="utf-8") as f:
                 f.write("# intake\n\n" + body)
             self.assertFalse(self.rows()["decision sheet"][0], body)
 
@@ -215,7 +215,7 @@ class Kit(unittest.TestCase):
         os.makedirs(os.path.join(self.base, "round-home"), exist_ok=True)
         with open(os.path.join(self.base, "round-home", "round.toml"), "w") as f:
             f.write("")
-        with open(os.path.join(state, "INTAKE.md"), "w") as f:
+        with open(os.path.join(state, "INTAKE.md"), "w", encoding="utf-8") as f:
             f.write("---\ntype: pai-intake\n%s\n---\n# intake\n\n## 决策单\nnone\n" % front)
 
     @needs_git

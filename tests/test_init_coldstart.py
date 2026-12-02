@@ -101,6 +101,7 @@ class WorkbenchOptionsAreNotDropped(ProjectFlag):
 
 
 @needs_git
+@unittest.skipIf(os.name == "nt", "the workbench (pai status) runs in WSL, not on native Windows")
 class LauncherFindsTheConfiguration(base.Sandbox):
     """F19: a workbench command started by `pai` sees the files this repository's git config names."""
 
