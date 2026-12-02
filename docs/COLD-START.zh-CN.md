@@ -56,7 +56,7 @@ python3 -B tools/cold_start_kit.py --after <沙箱>
 | --- | --- |
 | 手册装在主 clone 里，不在任何 lane 里，`CLAUDE.local.md` 未被跟踪且已被排除 | P-D4 的设计在真实运行里成立 |
 | 没有 agent 记忆（隔离的和真实的配置） | mastermind 没有带着以前的东西来（F24） |
-| 轮次目录（放 ROUND.json 的目录）里有 INTAKE 笔记和决策单（决策单是这份 INTAKE 里的 `## 决策单` / `## Decisions` 一节，至少有一个 `- [ ]` 条目或写 `none`；单独的决策文件也认），有 `round.toml` | mastermind 自己建了它的工作文件；仓库和 lane worktree 里的文件一律不算，比沙箱还旧的也不算（轮次放在 vault 里时设置 `PAI_VAULT_DIR`） |
+| 轮次目录（放 ROUND.json 的目录）里有 INTAKE 笔记和决策单（决策单是这份 INTAKE 里的 `## 决策单` / `## Decisions` 一节，至少有一个 `- [ ]` 条目或写 `none`；单独的决策文件也认），有 `round.toml` | mastermind 自己建了它的工作文件；仓库和 lane worktree 里的文件一律不算，比沙箱还旧的也不算（轮次放在 vault 里时设置 `PAI_VAULT_DIR`）；`round.toml` 还是 `pai init` 写的样本（带它的开头注释，只有 `[pai]` 和 `[project.*]`）不算 mastermind 建的 |
 | ROUND.json 里每条 lane 的 `prompt_file` 存在、非空、sha256 和记录一致 | 有 worker prompt（文件叫什么都行），而且就是记录的那一份 |
 
 **不开轮次的运行。** 手册（§1）允许 mastermind 自己做小任务，而工具默认的那句话就是个小任务。这样的运行里，INTAKE.md 的 front matter 有 `mode: no-round`，没有 ROUND.json，于是 worker prompt 这项会 FAIL 并写明原因。这次愿意接受就加 `--allow-no-round`，其他标准不变。不开轮次对不对由你判断。想测轮次流程本身，就在那句话里说明要开轮次，并记下你这么做了（那就不是默认的那句话了）。

@@ -51,7 +51,7 @@ contracts = []                                       # empty: taken from AGENTS-
 | `git` | lane | 否 | `read-only`（默认：worker prompt 允许只读 git）或 `none`（prompt 写明任何 git、gh 都不运行） |
 | `permission_mode`, `model`, `effort` | lane | 否 | 给 `pai round launch` 用 |
 | `decisions_worker` | lane | 否 | implementation、testing、design 三类里，worker 可以自己决定哪几类；其余归 owner |
-| `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径 |
+| `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径。默认只有交接目录和工作目录：lane 读不到本轮的 INTAKE.md、DECISIONS.md、别的 lane 的交接，也读不到 prompt 库里的格式文件（`checkpoint.md`、`next-pr.md`、`decision-sheet.md`），需要的话在这里加上 `{state_dir}` 和 `{vault}/PAI/prompts`（守卫仍然拦截 lane 自己文件夹以外的写入；a12 F2） |
 | `overrides` | lane | 否 | owner 为这一轮定的临时规则，在 L2 里排在最后 |
 
 `pai round new` 会拒绝这个文件，并一次列出所有问题，情形包括：某个 scope 路径是绝对路径、含有 `..` 或反斜杠、指向 `.git`，或带有

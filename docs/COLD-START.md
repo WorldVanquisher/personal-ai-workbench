@@ -66,7 +66,7 @@ Checked by the kit (exit 0 only if all pass):
 | --- | --- |
 | manual installed in the main clone, not in any lane, `CLAUDE.local.md` untracked and excluded | the P-D4 design held in a real run |
 | no agent memory, isolated and real config | the mastermind did not carry anything over (F24) |
-| an INTAKE note and a decision sheet (a `## 决策单` / `## Decisions` section of that INTAKE with at least one `- [ ]` item or `none`, or a separate decision file) in a round folder (the folder of a ROUND.json), `round.toml` | the mastermind built its own working files; files of the repository or a lane worktree never count, nor does anything older than the sandbox (set `PAI_VAULT_DIR` if the rounds live in a vault) |
+| an INTAKE note and a decision sheet (a `## 决策单` / `## Decisions` section of that INTAKE with at least one `- [ ]` item or `none`, or a separate decision file) in a round folder (the folder of a ROUND.json), `round.toml` | the mastermind built its own working files; files of the repository or a lane worktree never count, nor does anything older than the sandbox (set `PAI_VAULT_DIR` if the rounds live in a vault); a `round.toml` that is still the sample `pai init` wrote (its header, only `[pai]` and `[project.*]`) is not the mastermind's |
 | every lane's `prompt_file` in ROUND.json exists, is not empty and has the recorded sha256 | there is a worker prompt, whatever its file is called, and it is the one on record |
 
 **A run without a round.** The manual (section 1) lets the mastermind do a small task itself, and the kit's default

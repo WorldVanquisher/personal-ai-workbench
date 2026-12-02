@@ -191,7 +191,7 @@ pai round status [ROUND.json | STATE_DIR] [--json] [--board]
 | checkpoint | lane 的 handoff 文件夹里最新的 `cp-*`；有 RESTART.md 时加 `+R` |
 | queue | 这条 lane 的 `queue`（ROUND.json；否则 `<work_dir>/queue`）的合计和下一项 |
 
-这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
+这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json（没设 `$VAULT` 时，用 `round.toml` 里的 `vault`，`pai init` 会写它）。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
 `name_ok` 和 `why`，以及 `l2` 和 `l2_problems`（`[{level, code, message}]`，来自 `pai round l2 LANE --check`）。
 带 `--write-vault` 时，lane 笔记会显示 L2 的状态，缺失、过期或 dirty 的 L2 算作需要 owner。
 

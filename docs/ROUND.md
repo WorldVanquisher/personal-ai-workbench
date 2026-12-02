@@ -223,7 +223,7 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 | queue | Totals and the next item of the lane's `queue` (ROUND.json; else `<work_dir>/queue`) |
 
 The round is found from, in order: the argument, `$PAI_ROUND`, or the newest open ROUND.json
-under `$VAULT/Agent Inbox`. `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
+under `$VAULT/Agent Inbox` (when `$VAULT` is not set, under the `vault` of `round.toml`, which `pai init` writes). `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
 default one. `--board` also refreshes BOARD.md. `--json` prints `pai-round-status/1`: the round
 header plus one object per lane with all of the columns above, plus `agent_pid`, `agent_name`,
 `name_ok` and `why`, and `l2` with `l2_problems` (`[{level, code, message}]`, from `pai round l2 LANE --check`).
