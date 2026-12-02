@@ -189,6 +189,21 @@ class Kit(unittest.TestCase):
         self.assertTrue(rows["INTAKE"][0])
         self.assertEqual(rows["INTAKE"][1], os.path.join(state, "INTAKE.md"))
 
+    # ---- PN-003 (a12 F9): the sample that `pai init` writes is not the mastermind's own round.toml
+
+    def test_the_round_toml_pai_init_wrote_is_not_the_mastermind_s(self):
+        self.run_main("--base", self.base, "--write")
+        self.round_folder(os.path.join(self.base, "vault"))
+        path = os.path.join(self.base, "round-home", "round.toml")
+        with open(path, "w") as f:
+            f.write("# pai round configuration, written by `pai init` from pai/templates/init/round.example.config.\nvault = \"/x\"\n")
+        ok, detail = self.rows()["round.toml"]
+        self.assertFalse(ok, detail)
+        self.assertIn("pai init", detail)
+        with open(path, "a") as f:  # the mastermind added its own table below the sample
+            f.write("\n[headless]\nmax_budget_usd = 2\n")
+        self.assertTrue(self.rows()["round.toml"][0])
+
     # ---- PWR-005 (B4 H2): the manual and intake.md put the decisions in a section of INTAKE.md
 
     @needs_git

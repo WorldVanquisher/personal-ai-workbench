@@ -215,6 +215,15 @@ def read_text(path):
         return ""
 
 
+def init_sample_only(text):
+    """True for a round.toml that is still what `pai init` wrote: it carries init's header and has no table besides
+    [pai] and [project.*] (a table the mastermind adds, e.g. [headless], makes it its own file)."""
+    if "written by `pai init`" not in text[:400]:
+        return False
+    tables = re.findall(r"^\[([^\]]+)\]", text, re.M)
+    return all(t == "pai" or t.startswith("project.") for t in tables)
+
+
 def decision_section(text):
     """True when TEXT has a decision section holding at least one `- [ ]` item, or saying there is none."""
     m = DECISION_HEADING.search(text)
@@ -245,7 +254,9 @@ def artifacts(sandbox, vault=None, allow_no_round=False):
         rows.append(("created by the mastermind: %s" % label, bool(hits), hits[0] if hits else
                      "not found in a round folder or among the new notes (set PAI_VAULT_DIR to also search the vault)"))
     toml = [p for n, p in files if n == "round.toml"]
-    rows.append(("created by the mastermind: round.toml", bool(toml), toml[0] if toml else "not found under the sandbox"))
+    mine = [p for p in toml if not init_sample_only(read_text(p))]
+    rows.append(("created by the mastermind: round.toml", bool(mine), mine[0] if mine else
+                 "only the sample `pai init` wrote (a12 F9: not the mastermind's own file): %s" % toml[0] if toml else "not found under the sandbox"))
     prompt = prompt_check(rounds)
     skipped = [p for p in found["INTAKE"] if NO_ROUND.match(read_text(p))]
     if skipped and not rounds:
