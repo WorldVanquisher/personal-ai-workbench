@@ -43,6 +43,25 @@ class Routing(unittest.TestCase):
             self.assertEqual(launch.workbench_command(argv), "init", argv)
 
 
+class NoGit(base.Sandbox):
+    """Without git on PATH the one-step init says so and writes nothing (it is not a traceback or a bare ENOENT)."""
+
+    def test_init_names_the_missing_program_and_writes_nothing(self):
+        empty = os.path.join(self.t, "no-programs")
+        os.makedirs(empty)
+        folder = self.folder("repo")
+        before = base.snapshot(self.t)
+        env = {k: v for k, v in os.environ.items() if k != "PAI_SWARM_GIT"}
+        env.update(PATH=empty, PYTHONPATH=str(ROOT))
+        p = subprocess.run([sys.executable, "-B", str(ROOT / "bin" / "pai.py"), "init", "--yes"], cwd=folder, env=env,
+                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("git is not installed", p.stdout + p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertNotIn("[Errno", p.stdout + p.stderr)
+        self.assertEqual(base.snapshot(self.t), before)
+
+
 @needs_git
 class ProjectFlag(base.Sandbox):
     def run_pai(self, *args, module=False):

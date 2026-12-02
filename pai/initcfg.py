@@ -309,7 +309,7 @@ def _gitprep():
     if d not in sys.path:
         sys.path.insert(0, d)
     import gitprep
-    if not gitprep.git_bin():
+    if not shutil.which(gitprep.git_bin()):  # git_bin() always names something ("git" at worst), so look it up
         raise InitStop("git is not installed: install it first (pai doctor shows how)", 2)
     return gitprep
 
