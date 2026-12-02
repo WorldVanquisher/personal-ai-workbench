@@ -239,6 +239,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@needs_git
 class VaultMustBeAFolder(base.Sandbox):
     """PN-002: a vault path that is missing or is a file stops init before any write, saying which of the two it is."""
 

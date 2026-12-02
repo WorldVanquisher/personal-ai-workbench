@@ -191,6 +191,7 @@ class Kit(unittest.TestCase):
 
     # ---- PN-003 (a12 F9): the sample that `pai init` writes is not the mastermind's own round.toml
 
+    @needs_git
     def test_the_round_toml_pai_init_wrote_is_not_the_mastermind_s(self):
         self.run_main("--base", self.base, "--write")
         self.round_folder(os.path.join(self.base, "vault"))
