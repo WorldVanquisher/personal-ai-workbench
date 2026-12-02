@@ -289,7 +289,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("is inside the inbox", out)
 
     def test_default_does_not_discover(self):
-        with mock.patch.object(handoff, "discover", side_effect=AssertionError("must not scan")):
+        # The header carries the build time to the second; pin it so the two builds compare equal
+        # even when they straddle a second (they did once on a slow macOS runner).
+        pinned = mock.patch.object(context, "_now", return_value="2031-01-01T00:00:00Z")
+        with pinned, mock.patch.object(handoff, "discover", side_effect=AssertionError("must not scan")):
             first = context.build(self.p, "release")
             second = context.build(self.p, "release", handoffs=0)
         self.assertEqual(first, second)
