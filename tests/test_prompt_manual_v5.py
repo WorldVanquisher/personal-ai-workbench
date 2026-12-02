@@ -36,7 +36,9 @@ class Base(unittest.TestCase):
         self.coord = self.dest / "COORDINATOR.md"
 
     def text(self, p=None):
-        return (p or self.coord).read_text(encoding="utf-8", newline="")
+        # newline="" keeps CRLF as written; Path.read_text(newline=) is 3.13+, open() works on 3.11
+        with open(p or self.coord, encoding="utf-8", newline="") as f:
+            return f.read()
 
 
 class Manual(Base):
