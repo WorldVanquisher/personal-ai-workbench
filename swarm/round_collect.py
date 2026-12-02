@@ -33,7 +33,8 @@ budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-wri
 
 route KIND [--text TEXT --jev]
   The model and effort for a kind of work, from [routing] in round.toml (defaults follow the
-  mastermind's routing table). --jev adds JEV's tier for TEXT as a suggestion only.
+  mastermind's routing table). --jev adds JEV's tier for TEXT as a suggestion only; its usage goes to
+  the one ledger (kind route) and, when set, to $PAI_ROUND_JEV_USAGE.
 """
 import json
 import os
@@ -76,8 +77,9 @@ def usage_path(r):
     return os.environ.get("PAI_ROUND_JEV_USAGE") or os.path.join(r["work_root"], "jev-usage.jsonl")
 
 
-def jev_ask(state, questions, usage_file, what, timeout=None):
-    """(answers, usage dict). One request, never retried; the usage line is appended either way."""
+def jev_ask(state, questions, usage_file, what, timeout=None, kind="collect"):
+    """(answers, usage dict). One request, never retried; the usage line is appended either way: to the one ledger
+    as KIND, and to USAGE_FILE when there is one."""
     import jev
     key = jev.api_key()[0]
     if not key:
@@ -103,11 +105,12 @@ def jev_ask(state, questions, usage_file, what, timeout=None):
     rec.update({k: v for k, v in usage.items() if isinstance(v, (int, float))})
     # F28: also the one ledger (PAI_JEV_USAGE_LOG, else $PAI_SWARM_HOME/jev-usage.jsonl) that `pai jev usage` reads.
     # This file's own lines stay: the per-lane and round totals read them.
-    jev.record_usage("collect", usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
+    jev.record_usage(kind, usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
                      ("timeout" if rec.get("error") in ("timeout", "TimeoutError") else "error"))
-    os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
-    with open(usage_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    if usage_file:
+        os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
+        with open(usage_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
     if data is None:
         raise rnd.RoundError("JEV request failed: %s" % rec.get("error"))
     return data.get("answers") or {}, usage
@@ -458,8 +461,7 @@ def route_main(a, cfg, out):
             raise rnd.RoundError("--jev needs --text (the item to judge)")
         import jev
         ans, _ = jev_ask("TITLE: %s\n\n%s" % (a.text[:120], a.text), {"tier": jev.TRIAGE_QUESTIONS["tier"]},
-                         os.environ.get("PAI_ROUND_JEV_USAGE") or os.path.join(os.path.expanduser("~"), ".cache", "pai-round-jev-usage.jsonl"),
-                         "route %s" % a.kind)
+                         os.environ.get("PAI_ROUND_JEV_USAGE"), "route %s" % a.kind, kind="route")  # no round, so no round file
         t = ans.get("tier") or {}
         print("  JEV suggests %s (confidence %s); the table above stays the rule" % (t.get("choice"), t.get("confidence")), file=out)
     return 0

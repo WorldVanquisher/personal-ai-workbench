@@ -588,6 +588,8 @@ docs    = { who = "worker", model = "haiku", effort = "low" }
 
 `--jev` asks JEV for its tier for `--text`. The answer is printed as a suggestion only; the
 table stays the rule, matching how JEV is used elsewhere in PAI (a second opinion, never a gate).
+The request's usage goes to the one ledger (`pai jev usage`, kind `route`), and also to
+`$PAI_ROUND_JEV_USAGE` when that is set.
 
 ## pai decide
 

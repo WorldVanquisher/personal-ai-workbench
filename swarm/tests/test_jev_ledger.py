@@ -179,5 +179,37 @@ class DefaultPlace(unittest.TestCase):
             self.assertEqual(jev.usage_summary()["requests"], 0)
 
 
+class RouteLedger(Base):
+    """pai-101 (F15, F28): `pai round route --jev` writes the one ledger only, under the isolated home, as kind route;
+    the older file in the home folder is never written, so a request is not summed twice."""
+
+    def route(self, **extra):
+        import io
+        import round_collect
+        home = os.path.join(self.tmp, "h")
+        env = dict({k: os.environ[k] for k in ("TYPESAFE_API_KEY", "TYPESAFE_BASE_URL", "PAI_JEV_CREDENTIAL_STORE")},
+                   HOME=home, **extra)
+        ns = type("A", (), {"kind": "design", "jev": True, "text": "Rename a helper in one file"})()
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(round_collect.route_main(ns, {}, io.StringIO()), 0)
+            return os.path.join(home, ".cache", "pai-round-jev-usage.jsonl"), jev.usage_summary()
+
+    def test_at_the_default_place_one_request_is_counted_once(self):
+        old, s = self.route()
+        self.assertEqual((s["requests"], s["input_tokens"], list(s["by_kind"])), (1, 100, ["route"]))
+        self.assertFalse(os.path.exists(old), "the old file is read only")
+
+    def test_an_isolated_home_keeps_every_line_inside_it(self):
+        old, s = self.route(PAI_SWARM_HOME=os.path.join(self.tmp, "swarm"))
+        self.assertFalse(os.path.exists(os.path.dirname(old)), "nothing written under the home folder")
+        self.assertEqual(s["requests"], 1)
+
+    def test_an_explicit_round_usage_file_is_still_written(self):
+        path = os.path.join(self.tmp, "u.jsonl")
+        old, s = self.route(PAI_ROUND_JEV_USAGE=path)
+        self.assertIn('"what": "route design"', slurp(path))
+        self.assertFalse(os.path.exists(old))
+
+
 if __name__ == "__main__":
     unittest.main()

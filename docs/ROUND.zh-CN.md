@@ -514,7 +514,7 @@ feature = { model = "sonnet", effort = "medium" }
 docs    = { who = "worker", model = "haiku", effort = "low" }
 ```
 
-`--jev` 让 JEV 给出它对 `--text` 的 tier。这个回答只作为建议打印；表格仍然是规则，这和 JEV 在 PAI 其他地方的用法一致（第二意见，绝不是关卡）。
+`--jev` 让 JEV 给出它对 `--text` 的 tier。这个回答只作为建议打印；表格仍然是规则，这和 JEV 在 PAI 其他地方的用法一致（第二意见，绝不是关卡）。这个请求的用量记进唯一的总账（`pai jev usage`，kind 为 `route`），设了 `$PAI_ROUND_JEV_USAGE` 时也写进那个文件。
 
 ## pai decide
 
