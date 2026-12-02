@@ -90,6 +90,24 @@ class CiCoverage(unittest.TestCase):
         self.assertEqual(verify.ci_covers("package", runs), "no")
 
 
+class LogNames(unittest.TestCase):
+    """A test folder below the top level gives a step name with slashes; its log must still be one file."""
+
+    def test_a_nested_test_folder_gets_a_flat_log_name(self):
+        name = verify.log_name("tests:docs/benchmarks/holdout")
+        self.assertNotIn("/", name)
+        self.assertNotIn("\\", name)
+        self.assertNotIn(":", name)
+        self.assertTrue(name.endswith(".log"))
+
+    def test_plain_step_names_keep_their_name(self):
+        self.assertEqual(verify.log_name("core"), "core.log")
+        self.assertEqual(verify.log_name("doc-check"), "doc-check.log")
+
+    def test_different_folders_get_different_logs(self):
+        self.assertNotEqual(verify.log_name("tests:a/b"), verify.log_name("tests:a_b"))
+
+
 class TmuxSocketLength(unittest.TestCase):
     """R6-FIN-007 (round NOTES-FOR-core cp-K): a long --work makes tmux's socket path too long."""
 

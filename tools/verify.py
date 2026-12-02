@@ -53,6 +53,11 @@ from strict_unittest import default_sigint, drop_caller_env  # noqa: E402
 SKIP_RE = re.compile(r"""^(test\S+) \((\S+)\)(?: \S+)? \.\.\. skipped (?:'(.*)'|"(.*)")$""")
 
 
+def log_name(step_name):
+    """The log file name for a step: one flat, portable name even for tests:<nested/folder> steps."""
+    return re.sub(r"[^A-Za-z0-9._-]", lambda m: "~%02x" % ord(m.group(0)), step_name) + ".log"
+
+
 def groups():
     """{folder relative to the checkout: [test module, ...]} for every folder with test_*.py."""
     found = {}
@@ -213,7 +218,7 @@ def main(argv=None):
         lacking = [x for x in missing(*needs)] + [x for x in needs_extra(name)]
         failed_before = [d for d in after if state.get(d) != "PASS"]
         t0 = time.time()
-        log = os.path.join(logs, name + ".log")
+        log = os.path.join(logs, log_name(name))
         if lacking:
             res, why = "SKIPPED", "not installed: %s" % ", ".join(lacking)
         elif failed_before:
