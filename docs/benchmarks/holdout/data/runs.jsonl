@@ -1,0 +1,35 @@
+{"note":"PREREG-v2 counted run","run":"new144.v2","set":"new144","status":"official","version":"v2"}
+{"note":"the checks before v2","run":"new144.old","set":"new144","status":"official","version":"old"}
+{"note":"determinism rerun","run":"new144.v2.rerun","set":"new144","status":"rerun","version":"v2"}
+{"note":"determinism rerun","run":"new144.old.rerun","set":"new144","status":"rerun","version":"old"}
+{"note":"seen at design time","run":"oldsynth.v2","set":"old-synth","status":"seen","version":"v2"}
+{"note":"seen at design time","run":"oldsynth.old","set":"old-synth","status":"seen","version":"old"}
+{"note":"development run of the sealed v3 tree","run":"new144.v2.dev-v3","set":"new144","status":"seen","version":"v2"}
+{"note":"development run of the sealed v3 tree","run":"new144.v3.dev-v3","set":"new144","status":"seen","version":"v3"}
+{"note":"development run of the sealed v4 tree","run":"new144.v2.dev-v4","set":"new144","status":"seen","version":"v2"}
+{"note":"development run of the sealed v4 tree","run":"new144.v3.dev-v4","set":"new144","status":"seen","version":"v3"}
+{"note":"development run of the sealed v4 tree","run":"new144.v4.dev-v4","set":"new144","status":"seen","version":"v4"}
+{"note":"development run of the sealed v4 tree","run":"S1.v2.dev-v4","set":"S1","status":"seen","version":"v2"}
+{"note":"development run of the sealed v4 tree","run":"S1.v3.dev-v4","set":"S1","status":"seen","version":"v3"}
+{"note":"development run of the sealed v4 tree","run":"S1.v4.dev-v4","set":"S1","status":"seen","version":"v4"}
+{"note":"PREREG-v3 command","run":"S1.v2","set":"S1","status":"official","version":"v2"}
+{"note":"PREREG-v3 command","run":"S1.v3","set":"S1","status":"official","version":"v3"}
+{"note":"second run","run":"S1.v3.rerun","set":"S1","status":"rerun","version":"v3"}
+{"note":"counted before PREREG-v3 existed, other script","run":"S1.v2.prior","set":"S1","status":"rerun","version":"v2"}
+{"note":"counted before PREREG-v3 existed, other script","run":"S1.v2.prior-rerun","set":"S1","status":"rerun","version":"v2"}
+{"note":"PREREG-v4 command, with the temp-directory race","run":"S2.v2","set":"S2","status":"official","version":"v2"}
+{"note":"errored samples rerun one by one on a copy","run":"S2.v2.filled","set":"S2","status":"filled","version":"v2"}
+{"note":"PREREG-v4 command, with the temp-directory race","run":"S2.v3","set":"S2","status":"official","version":"v3"}
+{"note":"errored samples rerun one by one on a copy","run":"S2.v3.filled","set":"S2","status":"filled","version":"v3"}
+{"note":"PREREG-v4 command, with the temp-directory race","run":"S2.v4","set":"S2","status":"official","version":"v4"}
+{"note":"errored samples rerun one by one on a copy","run":"S2.v4.filled","set":"S2","status":"filled","version":"v4"}
+{"note":"counted before PREREG-v4 existed, sequential","run":"S2.v2.prior","set":"S2","status":"rerun","version":"v2"}
+{"note":"counted before PREREG-v4 existed, sequential","run":"S2.v3.prior","set":"S2","status":"rerun","version":"v3"}
+{"note":"PREREG-v5 command, writable copy of the samples","run":"S3.v3","set":"S3","status":"official","version":"v3"}
+{"note":"first attempt, read-only samples; voided","run":"S3.v3.void","set":"S3","status":"void","version":"v3"}
+{"note":"PREREG-v5 command, writable copy of the samples","run":"S3.v4","set":"S3","status":"official","version":"v4"}
+{"note":"first attempt, read-only samples; voided","run":"S3.v4.void","set":"S3","status":"void","version":"v4"}
+{"note":"PREREG-v5 command, writable copy of the samples","run":"S3.v5","set":"S3","status":"official","version":"v5"}
+{"note":"first attempt, read-only samples; voided","run":"S3.v5.void","set":"S3","status":"void","version":"v5"}
+{"note":"PREREG-v4 scripts, before PREREG-v5 existed","run":"S3.v3.oldscript","set":"S3","status":"rerun","version":"v3"}
+{"note":"PREREG-v4 scripts, before PREREG-v5 existed","run":"S3.v4.oldscript","set":"S3","status":"rerun","version":"v4"}

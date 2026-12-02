@@ -22,6 +22,7 @@ Which document answers which question. Chinese versions sit beside the English o
 | How AGENTS.md is split into layers (constitution, contracts, lane, proposals), and what PAI does with each | [AGENTS-LAYERS.md](AGENTS-LAYERS.md) ([中文](AGENTS-LAYERS.zh-CN.md)) |
 | What PAI is, what it is not, how it differs from orchestration frameworks | [WHY-PAI.md](WHY-PAI.md) |
 | Which platforms really ran, and on what evidence | [FIRST-USE-PLATFORMS.md](FIRST-USE-PLATFORMS.md) |
+| How the acceptance checks did on held-out samples, failures included | `docs/benchmarks/acceptance-checker-holdout.md` and its `.zh-CN.md` twin (in a Git clone) |
 | How a lane's state is named and what evidence each status needs | `swarm/RUN-STATE.md` (in the archive and in a checkout) |
 | What each agent backend (Claude Code, Codex) exposes | `swarm/BACKENDS.md` |
 
