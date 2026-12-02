@@ -76,6 +76,7 @@ lane gains `"def"` (its merged definition), `"def_sha256"` and `"l2"` (`null` un
 | `prompt` | the round prompt note and the sha256 of its text before rendering |
 | `decision_sheets` | optional: further Markdown decision sheets (absolute, or relative to the vault) |
 | `status` | `open`, or `closed` once `pai round close --write` archived it |
+| `pause` | optional: the record of `pai round pause` (see below); `paused` is false after `resume` |
 | `lanes[].name` | lane name: letters, digits, `_`, `-` |
 | `lanes[].worktree`, `branch` | `<trusted_root>/<lane>` on `worker/<round>/<lane>` |
 | `lanes[].session_name` | the `--name` of the lane's Claude Code session: `<PROJECT> <round> <lane>` |
@@ -458,6 +459,50 @@ input box (not working, no dialog, no owner draft). Then it sends `/exit` throug
 `pai round inject`, waits until no Claude process runs under the pane, closes the tmux window, and logs the stop (the lane's `events`
 and COORDINATOR-LOG.md). A lane whose Claude already exited just has its window closed. It never signals a running Claude: if it
 does not leave within `--exit-wait` the window stays and the exit code is 1.
+
+## pai round pause, pai round resume
+
+```
+pai round pause [ROUND.json] [--now] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json] [--write]
+```
+
+Pauses a whole round so that what is running can finish and nothing new starts, for example when the owner wants to
+keep the rest of a usage allowance for something else. Without `--write` both only print what they would do.
+
+`pause --write` adds `pause` to ROUND.json (`paused`, `paused_at`, `mode`: `finish-block` or `now`, `pending`: the lanes
+still working at that moment, `done`: the lanes not working whose newest checkpoint is sealed and whose queue has nothing
+in progress, `resume_plan`, `stopped`) and logs one line (COORDINATOR-LOG.md). It ends with a short summary. While the
+round is paused:
+
+- refused, with nothing sent or started (exit 1, `REFUSED: round R is paused ...`): `launch --write` (also
+  `--headless`, also `--paste-prompt`), `inject` (also `--no-enter`), `next --send`, and `new --write` into this round.
+  A send that was already waiting for its lane when the pause was written sends nothing either;
+- still working: previews and dry runs (those of `launch` and `inject` add a `paused` line), `next` without `--send`,
+  `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's), and everything that reads or collects: `status`, `collect`, `report`, `brief`,
+  `metrics`, `budget`, `integrate`, `prplan`, `web`, `log`, `close`;
+- nothing is sent to a lane that is working. It finishes its block, seals and is collected as usual (`pai queue` and
+  `pai handoff seal` do not look at the pause);
+- `status`, `report`, `brief`, BOARD.md and the round's vault note say the round is paused;
+- `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the notes
+  once more and holds until the round is resumed. While it holds, the notes' `updated` stamps get old. PAI installs no
+  timer: a cron job, a systemd unit running something else, or a keep-awake of your own is yours to stop and restart.
+
+`status --json` always has `paused` and `paused_at`, and `pending`, `done` and `resume_plan` (empty when the round is
+not paused). While paused, `pending` and `done` are read from the lanes as they are now; `resume_plan` is the order
+recorded at the pause (`order`, `lane`, `action`: `accept`, `wait`, `send`, `restart` or `start`, `why`, `commands`).
+`pause` is the record as stored, including the lists from the moment of the pause.
+
+`--now` additionally runs [`pai round stop`](#pai-round-stop), with all its checks, for every lane whose Claude is
+running. So it ends sessions that are sealed and idle, and nothing else: **it does not interrupt or kill a working
+lane**. Such a lane (and one with a headless run going, a dialog, an unsent draft or no sealed checkpoint) is listed as
+`NOT STOPPED`, the round stays paused, and the exit code is 1; run `pause --now --write` again when it has sealed.
+
+`resume --write` ends the pause and prints, in the recorded order, the command for each lane as it is now. It starts and
+sends nothing itself: run the commands you want. A held `status --watch` refreshes again on its next tick.
+
+Both can be repeated: pausing a paused round (without something new for `--now` to stop) and resuming a round that is
+not paused write nothing. Pausing on a usage threshold from `budget` is not implemented.
 
 ## pai round answer
 

@@ -202,7 +202,7 @@ class Upgrade(Base):
     def test_diff_does_not_report_the_chosen_level_as_a_change(self):
         pai("prompt", "ask", "--dest", str(self.dest), "--level", "every", "--write")
         r = pai("prompt", "diff", "COORDINATOR", "--dest", str(self.dest))
-        self.assertIn("COORDINATOR: project v10, library v10, same", r.stdout)
+        self.assertIn("COORDINATOR: project v11, library v11, same", r.stdout)
 
 
 class Edges(Base):

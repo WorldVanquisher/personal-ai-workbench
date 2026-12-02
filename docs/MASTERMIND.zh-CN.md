@@ -47,6 +47,8 @@ Version 7（NIGHT-20261130，来自第一次冷启动 A12；worker-base 5，deci
 | P12 | 汇报用 `pai round report --short`；开局 prompt 用 `render --print` 整段贴 | 收尾远超 10 行，prompt 只给了路径 |
 | F22 | seal 和 collect 报告没封存的草稿（`--strict` 拒绝） | |
 
+Version 11（批注 A18，2026-12-02）：§9：owner 说暂停时用 `pai round pause --write`，不临时拼步骤；owner 说继续之前不开新 job；自己在 PAI 之外开的东西由 mastermind 停掉；继续时用 `pai round resume`（[ROUND.zh-CN.md](ROUND.zh-CN.md#pai-round-pausepai-round-resume)）。没有用真 agent 试过。
+
 Version 10（来自 2026-12-01 的 A12 重跑）：放到后台的无头运行要设比运行更长的超时。
 
 Version 9（checkpoint 7；配合 gates 线）：checkpoint 带测试回执（`pai round receipt`），mastermind 汇报"可以验收"前跑 `pai round collect --accept`。
