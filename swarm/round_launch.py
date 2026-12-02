@@ -40,6 +40,7 @@ import time
 
 import panes
 import round as rnd
+import round_pause
 import round_status as rs
 
 READY_POLL = 0.2
@@ -222,6 +223,11 @@ def deliver(tmux, ln, text, kind, enter=True, wait=60.0, log=print, queue_ok=Fal
     if not ok:
         log("  NOT SENT: %s; nothing was pasted" % why)
         return 1
+    if r and kind != "stop" and not dry_run:  # A18: also a send that was already waiting when the round was paused
+        rec = round_pause.current(r)
+        if rec:
+            log("  NOT SENT: %s; nothing was pasted" % round_pause.why_refused(r, rec, "sending this %s" % kind))
+            return 1
     unbr, how = bracketing(tmux, w["pane_id"], row, allow_unbracketed)
     if not unbr and how != "reported by tmux":
         log("  NOT SENT: %s; nothing was pasted" % how)
@@ -297,6 +303,8 @@ def l2_gate(r, ln, log, allow_stale_l2=False):
 
 def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False, cfg=None,
            guard=True):
+    if write:
+        round_pause.refuse(r, "pai round launch --write")
     tmux = tmux or tmux_for()
     if not tmux.bin:
         raise rnd.RoundError("tmux is not installed")
@@ -306,6 +314,7 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
     sess, _, win = ln["tmux_target"].partition(":")
     row, w = lane_state(tmux, ln)
     log("pai round launch %s%s" % (ln["name"], "" if write else "  (preview: add --write)"))
+    round_pause.preview_note(r, "launch --write", log)
     add_dirs, l2_refused = l2_gate(r, ln, log, allow_stale_l2)
     st = launch_settings(r, ln, cfg)
     import round_guard
@@ -324,7 +333,7 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
             log("  %s: a dialog is waiting in %s; answer it yourself" % ("TRUST" if row.get("dialog") == "trust" else "DIALOG", row["window"]))
             return 1
         if paste_prompt and write:
-            return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed)
+            return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed, r=r)
         return 0
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
@@ -361,11 +370,11 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
             % (row["window"], sess, ln["name"]))
         return 1
     if paste_prompt:
-        return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed)
+        return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed, r=r)
     return 0
 
 
-def paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed=False):
+def paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed=False, r=None):
     if not ln.get("prompt_file") or not os.path.isfile(ln["prompt_file"]):
         log("  NOT SENT: the lane has no rendered prompt file")
         return 1
@@ -374,7 +383,7 @@ def paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed=False):
     if ln.get("prompt_sha256") and hashlib.sha256(text.encode("utf-8")).hexdigest() != ln["prompt_sha256"]:
         log("  NOT SENT: %s changed since pai round new rendered it (sha256 differs from ROUND.json)" % ln["prompt_file"])
         return 1
-    return deliver(tmux, ln, text, "prompt", enter=True, wait=wait, log=log, allow_unbracketed=allow_unbracketed)
+    return deliver(tmux, ln, text, "prompt", enter=True, wait=wait, log=log, allow_unbracketed=allow_unbracketed, r=r)
 
 
 # -- next ------------------------------------------------------------------------------------
@@ -411,8 +420,11 @@ def inject(r, ln, text, queue_ok=False, dry_run=False, again=False, enter=True, 
     """pai round inject: one message into a lane, only when it is safe (see gate())."""
     if not text.strip():
         raise rnd.RoundError("nothing to inject: the text is empty")
+    if not dry_run:
+        round_pause.refuse(r, "sending a message to a lane")
     log("pai round inject %s: %d characters, sha256 %s%s" % (ln["name"], len(text), hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
                                                           " (dry run)" if dry_run else ""))
+    round_pause.preview_note(r, "sending it", log)
     return deliver(tmux or tmux_for(), ln, text, kind, enter=enter, wait=wait, log=log, queue_ok=queue_ok,
                    dry_run=dry_run, r=r, again=again, allow_unbracketed=allow_unbracketed)
 

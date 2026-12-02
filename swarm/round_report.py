@@ -14,6 +14,7 @@ import os
 import decide
 import round as rnd
 import round_collect
+import round_pause
 import round_status as rs
 
 LIMIT = 10
@@ -88,6 +89,9 @@ def lines(r):
         r["project"], r["round"], "%d lane(s)" % len(rows), (r.get("base_sha") or "?")[:12],
         "all lanes sealed final" if finished else "not finished" if started else "prepared, nothing started")
     out = [head]
+    paused = round_pause.record(r)  # A18: second line, so the cut to LIMIT never drops it
+    if paused:
+        out.append("PAUSED since %s: nothing new is dispatched" % paused.get("paused_at"))
     if len(rows) <= 3:
         out += [lane_line(x) for x in rows]
     else:
@@ -118,6 +122,8 @@ def lines(r):
         out.append("open decisions: %s%s" % (_some(i for i, _ in decisions),
                                              "; only you can tick %s" % _some(mine) if mine else ""))
     todo = []
+    if paused:
+        todo.append("when you want it to go on: pai round resume --write")
     if not started and any(ln.get("prompt_file") for ln in r["lanes"]):
         todo.append("confirm the prompt text (pai round prompt render LANE --print)")
     if decisions:

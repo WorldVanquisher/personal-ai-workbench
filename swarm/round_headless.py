@@ -35,6 +35,7 @@ import time
 import round as rnd
 import round_guard
 import round_launch as rl
+import round_pause
 
 DEFAULT_TIMEOUT = 7200.0
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
@@ -202,6 +203,8 @@ def record(r, name, entry, session, reported):
 
 
 def launch(r, ln, a, cfg, log):
+    if a.write:
+        round_pause.refuse(r, "pai round launch --headless --write")
     if a.no_guard:
         raise rnd.RoundError("REFUSED: a headless run always has the guard; --no-guard is for a session you watch")
     if a.paste_prompt:
@@ -213,6 +216,7 @@ def launch(r, ln, a, cfg, log):
             ln["worktree"], r["project"], r["round"]))
     budget, budget_from = budget_of(a, cfg)
     log("pai round launch %s --headless%s" % (ln["name"], "" if a.write else "  (preview: add --write)"))
+    round_pause.preview_note(r, "launch --headless --write", log)
     add_dirs, l2_refused = rl.l2_gate(r, ln, log, a.allow_stale_l2)
     st = rl.launch_settings(r, ln, cfg)
     session, text = prompt_text(r, ln, a.resume)

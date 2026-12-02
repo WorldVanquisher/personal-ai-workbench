@@ -438,12 +438,17 @@ def status(r, tmux=None, proc="/proc"):
 
 
 def as_json(r, rows):
-    return {"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
-            "base_sha": r["base_sha"], "lanes": rows}
+    import round_pause  # A18: paused, paused_at, pending, done, resume_plan
+    return dict({"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
+                 "base_sha": r["base_sha"], "lanes": rows}, **round_pause.status_fields(r, rows))
 
 
 def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
+    import round_pause
+    paused = round_pause.status_line(r, rows)
+    if paused:
+        out.append(paused)
     for x in rows:
         cp = x["checkpoint"]
         out.append("  %-10s %-13s %-16s %-11s l2 %-7s guard %-3s cp %-8s queue %s" % (

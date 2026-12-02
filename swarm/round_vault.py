@@ -33,6 +33,7 @@ import time
 
 import decide
 import round as rnd
+import round_pause
 
 BEGIN, END = "<!-- pai:managed:begin pai-vault/1 -->", "<!-- pai:managed:end -->"
 OWNER_FIELDS = {"decision/1": ("choice", "choice_note")}
@@ -249,9 +250,15 @@ def round_note(r, facts):
     fm = {"round": r["round"], "project": r["project"], "status": r.get("status", "open"), "base": r["base_sha"],
           "lanes": len(r["lanes"]), "needs_owner": sum(1 for f in facts if f["needs_owner"]),
           "round_json": r.get("_path")}
+    paused = round_pause.record(r)  # A18: these keys and the line exist only while paused
+    if paused:
+        fm.update(paused=True, paused_at=paused.get("paused_at"))
     body = ["", BEGIN, "# %s %s" % (r["project"].upper(), r["round"]), "",
             "base `%s` · ROUND.json `%s`" % (r["base_sha"][:12], r.get("_path")), "",
-            "| lane | 状态 | 当前条目 | checkpoint | done / todo | 需要 owner |", "|---|---|---|---|---|---|"]
+            ]
+    if paused:
+        body += ["**已暂停**（%s，pai round pause）：继续用 pai round resume --write。" % paused.get("paused_at"), ""]
+    body += ["| lane | 状态 | 当前条目 | checkpoint | done / todo | 需要 owner |", "|---|---|---|---|---|---|"]
     for f in facts:
         t = f["totals"]
         body.append("| %s | %s | %s | %s | %s | %s |" % (

@@ -9,6 +9,8 @@
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
+    pai round pause [--now] [--write]            finish what runs, open nothing new; --now also stops sealed, idle lanes
+    pai round resume [--write]                   end the pause and print the order to continue in
     pai round answer LANE --trust yes|no [--write]  the owner answers a lane's folder-trust dialog (no tmux needed)
     pai round metrics [LANE] [--json]            deterministic behaviour metrics of each sealed checkpoint (no JEV)
     pai round brief                              a 1-2k token handover package for a fresh mastermind
@@ -25,7 +27,7 @@
 
 A round is described by one file, ROUND.json (format pai-round/1, see docs/ROUND.md), kept with
 the round's other state in the vault: <vault>/Agent Inbox/<ROUND>/. Every command reads that file;
-only `new --write`, `log`, `collect` (the board) and `close --write` write anything, and none of
+only `new --write`, `log`, `collect` (the board), `pause --write`, `resume --write` and `close --write` write anything, and none of
 them commits, pushes, deletes a branch or answers a folder-trust prompt.
 
 Standard library only (tomllib: Python 3.11+, as the workbench itself).
@@ -537,7 +539,9 @@ def status_watch(a, out, sleep=None, count=None, cfg=None):
     import time
     import round_status
     import round_vault
+    import round_pause
     sleep = sleep or time.sleep
+    held = None  # A18: the paused_at of the pause the watch is holding for
     if a.watch <= 0:
         raise RoundError("--watch SECONDS: a positive number")
     n = 0
@@ -545,12 +549,21 @@ def status_watch(a, out, sleep=None, count=None, cfg=None):
         while True:
             r = _round(a, cfg=cfg)
             rows = round_status.status(r)
-            res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
-            tally = {}
-            for v in res.values():
-                tally[v.split()[0]] = tally.get(v.split()[0], 0) + 1
-            print("%s  refreshed %d note(s): %s; lanes: %s" % (now(), len(res), ", ".join("%s %d" % kv for kv in sorted(tally.items())),
-                  ", ".join("%s %s" % (x["lane"], x["state"]) for x in rows)), file=out, flush=True)
+            rec = round_pause.record(r)
+            idle = bool(rec) and not round_pause.pending_and_done(r, rows)[0]  # paused and no lane works any more
+            if not (idle and held == rec.get("paused_at")):
+                if held and not rec:
+                    print("%s  resumed: refreshing again" % now(), file=out, flush=True)
+                res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
+                tally = {}
+                for v in res.values():
+                    tally[v.split()[0]] = tally.get(v.split()[0], 0) + 1
+                print("%s  refreshed %d note(s): %s; lanes: %s" % (now(), len(res), ", ".join("%s %d" % kv for kv in sorted(tally.items())),
+                      ", ".join("%s %s" % (x["lane"], x["state"]) for x in rows)), file=out, flush=True)
+                held = rec.get("paused_at") if idle else None
+                if held:
+                    print("%s  round paused since %s and no lane is working: holding, no refresh until pai round resume --write"
+                          % (now(), held), file=out, flush=True)
             n += 1
             if count and n >= count:
                 return 0
@@ -644,6 +657,9 @@ def apply_new(p, log):
     if p.get("conflicts") and not p.get("allow_conflicts"):
         raise RoundError("CONFLICT: the worker prompt states a rule two ways: %s; nothing was written (fix LANES.toml or "
                          "the lane text; --allow-conflicts when the check is wrong)" % "; ".join(p["conflicts"]))
+    if os.path.exists(round_path(r["vault"], r["round"])):  # A18: a paused round gets no new lanes, and keeps its record
+        import round_pause
+        round_pause.refuse(load_round(round_path(r["vault"], r["round"])), "pai round new --write")
     if p.get("core"):  # before any worktree: a project the core config cannot take refuses the whole write
         core_apply(p["core"], log)
     path = round_path(r["vault"], r["round"])
@@ -937,6 +953,16 @@ def parser():
     sp.add_argument("--write", action="store_true", help="do it (the default only previews)")
     sp.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready for /exit")
     sp.add_argument("--exit-wait", type=float, default=30.0, help="seconds to wait for Claude to exit after /exit")
+    pz = sub.add_parser("pause", help="finish the running work, open nothing new, until resume (preview unless --write)")
+    pz.add_argument("round_file", nargs="?")
+    pz.add_argument("--now", action="store_true", help="also run pai round stop for every lane whose Claude runs (it ends "
+                    "sealed, idle sessions; a working lane is never interrupted)")
+    pz.add_argument("--write", action="store_true", help="record the pause (the default only previews)")
+    pz.add_argument("--wait", type=float, default=10.0, help="with --now: seconds to wait for a lane to become ready for /exit")
+    pz.add_argument("--exit-wait", type=float, default=30.0, help="with --now: seconds to wait for Claude to exit after /exit")
+    rm = sub.add_parser("resume", help="end a pause and print the order to continue in (preview unless --write)")
+    rm.add_argument("round_file", nargs="?")
+    rm.add_argument("--write", action="store_true", help="end the pause (the default only previews)")
     an = sub.add_parser("answer", help="the owner's answer to a lane's folder-trust dialog (preview unless --write)")
     an.add_argument("lane")
     an.add_argument("--trust", required=True, choices=("yes", "no"))
@@ -1070,6 +1096,9 @@ def main(argv=None):
             import round_stop
             r = load_round(find_round(a.round_file, cfg=cfg))
             return round_stop.main(a, r, cfg, out)
+        if a.cmd in ("pause", "resume"):
+            import round_pause
+            return round_pause.main(a, _round(a, cfg=cfg), out)
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
             r = load_round(find_round(a.round_file, cfg=cfg))
