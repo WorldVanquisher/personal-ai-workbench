@@ -11,13 +11,14 @@ recorded, and the run exits 1 when there was any, after printing where each came
 Leaks in child processes (the CLIs the tests start) are not seen; this covers the test process.
 
 The caller's agent and pai variables are dropped, and the run gets an isolation guard: HOME and PAI_SWARM_HOME are empty
-temporary folders (the XDG_*, CLAUDE_CONFIG_DIR and CODEX_HOME variables are unset, so their defaults land there too), and
-the first `claude`, `codex` and `gh` on PATH only record that they were called and exit 97. A file or link left in either
-folder, or such a call, fails the run (with --jobs, that module), naming the test, the path or the command, never its
-arguments. A test therefore names its own folder and puts its own fake first on PATH. Known leaks that cannot be fixed
-yet are listed in KNOWN_LEAKS, per module and path or command, each with its reason; there is no switch that turns the
-guard off. Not seen: a program started by its full path, a process that drops HOME or PATH, a write made after the run
-ended, and an empty folder. The sentinel commands are POSIX shell scripts (not made on native Windows).
+temporary folders (the XDG_*, CLAUDE_CONFIG_DIR and CODEX_HOME variables are unset, so their defaults land there too),
+and the first `claude`, `codex` and `gh` on PATH only record that they were called and exit 97. A file or link left in
+either folder, or such a call, fails the run (with --jobs, that module), naming the test, the path or the command, never
+its arguments. A test therefore names its own folder and puts its own fake first on PATH. Known leaks that cannot be
+fixed yet are listed in KNOWN_LEAKS, per module and path or command, each with its reason; there is no switch that turns
+the guard off. Not seen: a program started by its full path, a process that drops HOME or PATH, a write made after the
+run ended, a file removed again before its test ended, anything under a folder made unreadable, and an empty folder. The
+sentinel commands are POSIX shell scripts (not made on native Windows).
 
 --jobs N runs each test module of DIR in its own process, N at a time (longest first), with the
 same strict checks in every process, and prints each module's output whole when it ends. The run
@@ -104,7 +105,8 @@ def parallel(folder, jobs, verbose, pattern):
 # one) and pai's configuration variables (a test that wants one sets it itself).
 CALLER_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CODEX_SANDBOX", "PAI_CONFIG",
               "PAI_HOME", "PAI_WORKBENCH_HOME", "PAI_ROUND_HOME", "PAI_ROUND_CONFIG", "PAI_VAULT_DIR", "PAI_ROUND_CLAUDE",
-              "PAI_ROUND_TMUX_SOCKET", "PAI_SWARM_HOME", "PAI_JEV_USAGE_LOG")
+              "PAI_ROUND_TMUX_SOCKET", "PAI_SWARM_HOME", "PAI_JEV_USAGE_LOG", "PAI_WORKBENCH_DATA", "PAI_ROUND_JEV_USAGE",
+              "PAI_CLAUDE_BIN", "PAI_SWARM_GH")
 
 
 def drop_caller_env(environ=os.environ):
