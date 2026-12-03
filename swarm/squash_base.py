@@ -134,7 +134,25 @@ class Repo:
                 cur["branch"] = line[len("branch refs/heads/"):]
             elif cur is not None and line == "bare":
                 cur["bare"] = True
+        for w in res:
+            if not w["branch"] and not w["bare"] and os.path.isdir(w["path"]):
+                w["branch"] = self.rebasing(w["path"])
         return res
+
+    def rebasing(self, path):
+        """The branch a worktree is in the middle of rebasing: git still counts it as used there."""
+        p = self.run("rev-parse", "--absolute-git-dir", cwd=path)
+        if p.returncode == 0:
+            for d in ("rebase-merge", "rebase-apply"):
+                try:
+                    with open(os.path.join(p.stdout.rstrip("\n"), d, "head-name"), encoding="utf-8",
+                              errors="surrogateescape") as f:
+                        name = f.read().strip()
+                except OSError:
+                    continue
+                if name.startswith("refs/heads/"):
+                    return name[len("refs/heads/"):]
+        return None
 
     def worktree_problems(self, path):
         """Why `git rebase` would refuse in this worktree."""
@@ -291,6 +309,11 @@ def candidate(repo, onto, branch_sha, local, main_chain, index, upstream, simula
     if merges:
         warnings.insert(0, "%d merge commit(s) after the matched commit: the rebase drops them and replays the other "
                            "commits one by one, so conflicts resolved inside a merge can come back" % merges)
+    already = len(commits) - len(repo.listing("--no-merges", span, "^" + onto))
+    if already:
+        warnings.insert(0, "%d of the commits to replay are already contained in the target (the branch merged it "
+                           "after the matched commit): the command replays them again and can stop on them. Compare "
+                           "with a plain `git rebase %s %s` before running it" % (already, onto, local or branch_sha))
     return {"upstream": upstream, "upstream_subject": repo.subject(upstream),
             "main_commit": main_commit, "main_subject": main_subject, "tree": tree,
             "replay_count": len(commits), "merge_count": merges,
@@ -302,12 +325,17 @@ def candidate(repo, onto, branch_sha, local, main_chain, index, upstream, simula
              "stop": None, "conflict_files": [], "whole_range_files": [], "dropped_empty": 0, "result_tree": None}}
 
 
+def replayed(repo, upstream, branch_sha):
+    """Commits a rebase from `upstream` picks: like git, without those whose patch upstream already has."""
+    return len(repo.listing("--no-merges", "--cherry-pick", "--right-only", "%s...%s" % (upstream, branch_sha)))
+
+
 def check_upstream(repo, name, branch_sha, found):
     sha = repo.commit(name)
     if not sha:
         raise SquashError("--upstream %r is not a commit in %s" % (name, repo.path))
     return {"given": name, "sha": sha, "in_branch": repo.is_ancestor(sha, branch_sha),
-            "replay_count": len(repo.listing("--no-merges", "%s..%s" % (sha, branch_sha))),
+            "replay_count": replayed(repo, sha, branch_sha),
             "matches_candidate": any(c["upstream"] == sha for c in found)}
 
 
@@ -346,7 +374,7 @@ def plan(path, branch, onto, upstream=None):
             p = repo.run("merge-base", onto_sha, branch_sha)
             base = p.stdout.strip() if p.returncode == 0 else None
             info["merge_base"] = base
-            info["plain_rebase_count"] = len(repo.listing("--no-merges", "%s..%s" % (onto_sha, branch_sha)))
+            info["plain_rebase_count"] = replayed(repo, onto_sha, branch_sha)
     if upstream:
         info["upstream_check"] = check_upstream(repo, upstream, branch_sha, info["candidates"])
     return info
@@ -452,7 +480,10 @@ def render(info):
                        "replay %s, everything on the branch that it does not contain."
                        % (up["sha"][:12], name, o["sha"][:12], up["sha"][:12], count(up["replay_count"])))
     if info["status"] == "rebase":
-        out += ["", "Nothing was changed. Run the command yourself; it was predicted for exactly the commits above."]
+        unpredicted = any(not c["prediction"]["available"] for c in info["candidates"])
+        out += ["", "Nothing was changed. Run the command yourself%s." % (
+            "; where it says NOT PREDICTED, nothing is claimed about conflicts" if unpredicted
+            else "; it was predicted for exactly the commits above")]
     return "\n".join(out)
 
 

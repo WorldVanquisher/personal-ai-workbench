@@ -233,6 +233,41 @@ class SquashBase(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "feat^"), top)
         self.assertEqual(self.git("rev-parse", "feat^{tree}"), best["prediction"]["result_tree"])
 
+    def test_main_commits_brought_in_by_a_merge_are_warned_about(self):
+        self.stacked()
+        self.switch("main")
+        self.commit("m.txt", "x\n", "main: x")
+        self.commit("m.txt", "y\n", "main: y")
+        self.switch("feat")
+        self.git("merge", "-q", "--no-ff", "-m", "merge main", "main")
+        self.switch("main")
+        self.commit("z.txt", "z\n", "main moves on")
+        best = self.plan()["candidates"][0]
+        self.assertTrue(any("already contained" in w for w in best["warnings"]), best["warnings"])
+
+    def test_a_branch_mid_rebase_in_another_worktree_is_found_there(self):
+        self.switch("feat", "main")
+        b = self.commit("a.txt", "a\n", "feat: a")
+        self.commit("NOTES.md", NOTES + "- branch\n", "feat: notes")
+        self.squash(b)
+        self.commit("NOTES.md", NOTES + "- main\n", "main: notes")
+        wt = os.path.join(self.tmp, "wt")
+        self.git("worktree", "add", "-q", wt, "feat")
+        subprocess.run(["git", "-C", wt, "rebase", "--onto", "main", b], capture_output=True, env=self.env)
+        best = self.plan()["candidates"][0]
+        self.assertEqual(best["argv"][2], wt)
+        self.assertTrue(any("in progress" in w for w in best["warnings"]), best["warnings"])
+
+    def test_a_cherry_picked_commit_is_not_counted_as_replayed(self):
+        self.switch("feat", "main")
+        a = self.commit("a.txt", "a\n", "feat: a")
+        self.commit("b.txt", "b\n", "feat: b")
+        self.switch("main")
+        self.commit("m.txt", "m\n", "main moves")
+        self.git("cherry-pick", a)
+        info = self.plan("--upstream", "main", code=1)
+        self.assertEqual((info["plain_rebase_count"], info["upstream_check"]["replay_count"]), (1, 1))
+
     def test_no_identical_tree_is_reported_and_no_command_is_offered(self):
         self.switch("feat", "main")
         self.commit("a.txt", "a\n", "feat: a")
