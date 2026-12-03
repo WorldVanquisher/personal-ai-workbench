@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -17,6 +18,7 @@ import helpers  # noqa: E402
 from helpers import git, commit  # noqa: E402
 
 sys.path.insert(0, helpers.SWARM)
+import gitprep  # noqa: E402
 import publish_check  # noqa: E402
 import rc  # noqa: E402
 import wtlock  # noqa: E402
@@ -93,7 +95,11 @@ class F2ConcurrentUp(helpers.Fixture):
                                  stdin=subprocess.DEVNULL)
         tasks, end = os.path.join(self.home, "tasks"), time.time() + 20
         while time.time() < end:
-            recs = [json.loads(read(os.path.join(tasks, f))) for f in os.listdir(tasks)] if os.path.isdir(tasks) else []
+            try:
+                recs = [json.loads(read(os.path.join(tasks, f))) for f in os.listdir(tasks)
+                        if f.endswith(".json")] if os.path.isdir(tasks) else []
+            except (ValueError, FileNotFoundError):  # C12: caught the record while it was being written: look again
+                recs = []
             if recs and all(l["state"] != "planned" and l["state"] != "preparing" for l in recs[0]["lanes"].values()):
                 break
             time.sleep(0.05)
@@ -127,6 +133,134 @@ def running(pid):
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, IndexError):
         return False
+
+
+class C12TaskRecordCreate(unittest.TestCase):
+    """gitprep.save_record(create=True) made an empty file with O_EXCL and wrote it afterwards, so a reader in
+    between got JSONDecodeError (the F2ConcurrentUp flake)."""
+
+    CDIR, TASK = "/nowhere/repo/.git", "c12"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"PAI_SWARM_HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = gitprep.record_path(self.CDIR, self.TASK)
+        self.rec = {"schema": gitprep.SCHEMA, "task_id": self.TASK, "repo": {"common_dir": self.CDIR},
+                    "base_sha": "0" * 40, "lanes": {}}
+
+    def files(self):
+        return sorted(os.listdir(os.path.dirname(self.path)))
+
+    def before_each_write(self, hook):
+        """Run hook() after a file has been opened for writing and before anything is written to it."""
+        real = os.fdopen
+
+        def fdopen(*args, **kw):
+            f = real(*args, **kw)
+            hook()
+            return f
+        return mock.patch.object(gitprep.os, "fdopen", fdopen)
+
+    def no_hard_links(self):
+        return mock.patch.object(gitprep.os, "link", side_effect=PermissionError(errno.EPERM, "no hard links here"))
+
+    def load_in_thread(self, results):
+        def load():
+            try:
+                results.append(gitprep.load_record(self.CDIR, self.TASK))
+            except BaseException as e:  # noqa: B036  handed to the test thread
+                results.append(e)
+        t = threading.Thread(target=load, daemon=True)
+        t.start()
+        return t
+
+    def test_a_reader_never_sees_a_record_that_is_still_being_written(self):
+        seen = []
+
+        def hook():
+            t = self.load_in_thread(seen)
+            t.join(10)
+        with self.before_each_write(hook):
+            gitprep.save_record(self.rec, create=True)
+        self.assertEqual(seen, [None], "before the write finished there is no record at all")
+        self.assertEqual(gitprep.load_record(self.CDIR, self.TASK), self.rec)
+        self.assertEqual(self.files(), [os.path.basename(self.path)], "no temporary file is left")
+        self.assertEqual(os.stat(self.path).st_mode & 0o077, 0)
+
+    def check_second_create(self):
+        gitprep.save_record(self.rec, create=True)
+        with self.assertRaises(FileExistsError):
+            gitprep.save_record(dict(self.rec, base_sha="1" * 40), create=True)
+        self.assertEqual(gitprep.load_record(self.CDIR, self.TASK), self.rec, "the first record is unchanged")
+        self.assertEqual(self.files(), [os.path.basename(self.path)], "no temporary file is left")
+
+    def test_creating_the_same_task_twice_is_refused(self):
+        self.check_second_create()
+
+    def test_without_hard_links_a_record_is_still_created_once(self):
+        with self.no_hard_links() as link:
+            self.check_second_create()
+        self.assertTrue(link.called)
+        self.assertEqual(os.stat(self.path).st_mode & 0o077, 0)
+
+    def test_an_interrupted_create_leaves_no_temporary_file(self):
+        with mock.patch.object(gitprep.os, "link", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                gitprep.save_record(self.rec, create=True)
+        self.assertEqual(self.files(), [])
+
+    def test_without_hard_links_a_reader_waits_for_the_writer(self):
+        seen, caught, written, readers = [], threading.Event(), threading.Event(), []
+        real_sleep = time.sleep
+
+        def reader_sleep(seconds):  # the reader found the file unfinished: let the writer finish first
+            caught.set()
+            written.wait(10)
+
+        def hook():
+            if os.path.exists(self.path) and not readers:  # the in-place write, not the temporary file
+                readers.append(self.load_in_thread(seen))
+                end = time.time() + 10
+                while not caught.is_set() and not seen and time.time() < end:
+                    real_sleep(0.01)
+        with self.no_hard_links(), self.before_each_write(hook), mock.patch.object(gitprep.time, "sleep", reader_sleep):
+            gitprep.save_record(self.rec, create=True)
+            written.set()
+            self.assertEqual(len(readers), 1, "the record was written in place")
+            readers[0].join(10)
+        self.assertEqual(seen, [self.rec])
+
+    def half_written(self):
+        """A record file cut off in the middle, and a sleep() that finishes it."""
+        full = json.dumps(self.rec)
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+
+        def write(text):
+            with open(self.path, "w") as f:
+                f.write(text)
+        write(full[:len(full) // 2])
+        return mock.patch.object(gitprep.time, "sleep", side_effect=lambda s: write(full))
+
+    def test_a_half_written_record_is_read_again(self):
+        with self.half_written():
+            self.assertEqual(gitprep.load_record(self.CDIR, self.TASK), self.rec)
+
+    def test_the_list_of_records_does_not_drop_a_half_written_one(self):
+        with self.half_written():
+            self.assertEqual(gitprep.all_records(), [self.rec])
+
+    def test_a_record_that_stays_broken_is_still_an_error(self):
+        os.makedirs(os.path.dirname(self.path))
+        open(self.path, "w").close()
+        with mock.patch.object(gitprep.time, "sleep") as sleep:
+            with self.assertRaises(ValueError):
+                gitprep.load_record(self.CDIR, self.TASK)
+            self.assertEqual(gitprep.all_records(), [])
+        waited = sum(c.args[0] for c in sleep.call_args_list)
+        self.assertTrue(0 < waited < 4, "a short, bounded wait: %s s" % waited)
 
 
 @helpers.needs_tmux
