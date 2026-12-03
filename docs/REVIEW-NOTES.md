@@ -52,13 +52,15 @@ The body is free Markdown, at most 4000 characters in the prototype (a note is a
 
 ### 1.2 How a note becomes the next step's input
 
-A note is never read by an agent on its own. Two routes, both started by a person or the mastermind:
+A note is never read by an agent on its own, except when round.toml sets `[run] add_round_docs = true` (or a lane's
+`add_dirs` has `{state_dir}`): then a lane can read `_notes/`, so it may see a note before anyone passes it on. Two
+routes pass a note on, both started by a person or the mastermind:
 
 1. **The resume message.** `pai queue restart` (and the mastermind's "continue" message) gets a block built from the
    unused notes of that lane:
    `Review notes since cp-B (3): N1 ... N2 ...`, each with its id (the file name) and its `target_ref`. The worker
    answers every note in the next handoff (Decisions within authority, one line per note id) or says why not. This is
-   the only way a note reaches a running session, so the mastermind sees it first.
+   the only way a note is sent to a running session; apart from the exception above, the mastermind sees it first.
 2. **The next Block.** A note whose answer is "do this" is turned into an item of the next Block
    (`pai queue add`), with `Source: note <id>` in the item text. The mastermind does that, not the worker.
 

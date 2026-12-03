@@ -47,9 +47,9 @@ via: web                     # web | file
 
 ### 1.2 批注怎么变成下一步的输入
 
-agent 从不自己去读批注。有两条路，都由人或 mastermind 发起：
+agent 从不自己去读批注。例外：round.toml 里设了 `[run] add_round_docs = true`（或某条 lane 的 `add_dirs` 里写了 `{state_dir}`）时，lane 能读 `_notes/`，所以可能在有人转给它之前就看到批注。把批注转给 worker 有两条路，都由人或 mastermind 发起：
 
-1. **续跑消息。** `pai queue restart`（以及 mastermind 的"继续"消息）会带上一段由这条 lane 未处理的批注拼成的内容：`Review notes since cp-B (3): N1 ... N2 ...`，每条带 id（文件名）和 `target_ref`。worker 在下一份交接里逐条回答（"Decisions within authority"里每个批注 id 一行），或者说明为什么不做。这是批注到达运行中会话的唯一途径，所以 mastermind 一定先看到。
+1. **续跑消息。** `pai queue restart`（以及 mastermind 的"继续"消息）会带上一段由这条 lane 未处理的批注拼成的内容：`Review notes since cp-B (3): N1 ... N2 ...`，每条带 id（文件名）和 `target_ref`。worker 在下一份交接里逐条回答（"Decisions within authority"里每个批注 id 一行），或者说明为什么不做。这是批注发到运行中会话的唯一途径；除上面的例外，mastermind 一定先看到。
 2. **下一个 Block。** 回答是"去做"的批注，变成下一个 Block 的一个条目（`pai queue add`），条目文字里写 `Source: note <id>`。这件事由 mastermind 做，不是 worker。
 
 某一步用掉一条批注后，会往 `USED.jsonl` 追加 `{"note": "<文件名>", "in": "cp-C", "at": "<UTC>"}`。在那里有一行之前，这条批注就是"未处理"。什么都不删除、不修改，所以页面始终能显示"写了、在 cp-C 里读了、回答了"。这一行还记下批注所在的 `checkpoint`，因为两个 checkpoint 里可能有同名的批注文件（以前没有这个字段的行，对所有同名批注都算数）。
