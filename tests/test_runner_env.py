@@ -67,7 +67,8 @@ class CallersVariables(unittest.TestCase):
 
     def test_strict_unittest_keeps_usage_out_of_the_users_ledger(self):
         """PT-JEV: the runner drops the caller's PAI_SWARM_HOME, so without one of its own a test that records usage
-        writes the real ~/.cache/pai-swarm/jev-usage.jsonl. HOME here is a temporary folder."""
+        writes the real ~/.cache/pai-swarm/jev-usage.jsonl. HOME here is a temporary folder. C14: such a test now
+        also fails the run, which names the ledger."""
         with tempfile.TemporaryDirectory(prefix="pai-led-") as d:
             suite, home, out = os.path.join(d, "suite"), os.path.join(d, "home"), os.path.join(d, "out")
             os.makedirs(suite)
@@ -79,7 +80,9 @@ class CallersVariables(unittest.TestCase):
             for argv in ([suite], [suite, "--jobs", "2"]):
                 p = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / "strict_unittest.py")] + argv, cwd=ROOT,
                                    env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn("wrote $PAI_SWARM_HOME/jev-usage.jsonl", p.stdout + p.stderr)
+                self.assertNotIn("FAIL:", p.stdout + p.stderr, "the probe's own assertion passed: only the guard fails it")
                 self.assertFalse(os.path.exists(os.path.join(home, ".cache")), "the default ledger was written")
                 with open(out) as f:
                     self.assertFalse(os.path.exists(f.read()), "the runner's temporary folder is removed afterwards")

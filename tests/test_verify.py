@@ -135,5 +135,36 @@ class TmuxSocketLength(unittest.TestCase):
         self.assertFalse(os.path.exists(work))
 
 
+@unittest.skipIf(os.name == "nt", "the sentinel commands are POSIX shell scripts")
+class GuardedSteps(unittest.TestCase):
+    """C14: every verify step runs behind the same isolation guard as the suites, so the steps that are plain scripts
+    (headless, onboarding, console, ...) cannot write the user's HOME or reach a real claude, codex or gh either."""
+
+    def run_step(self, code):
+        with tempfile.TemporaryDirectory(prefix="pai-verify-guard-") as d:
+            home, log = os.path.join(d, "home"), os.path.join(d, "log")
+            os.makedirs(home)
+            env = dict(os.environ, HOME=home)
+            with open(log, "w") as f:
+                rc = verify.run_guarded([sys.executable, "-B", "-c", code], ROOT, env, f, 60)
+            with open(log) as f:
+                out = f.read()
+            self.assertEqual(os.listdir(home), [])
+        return rc, out
+
+    def test_a_clean_step_keeps_its_exit_code(self):
+        self.assertEqual(self.run_step("pass")[0], 0)
+        self.assertEqual(self.run_step("raise SystemExit(3)")[0], 3)
+
+    def test_a_step_that_leaks_fails_even_when_it_exits_zero(self):
+        rc, out = self.run_step("import os, subprocess; open(os.path.expanduser('~/leak'), 'w').close(); "
+                                "subprocess.run(['gh', 'auth', 'status'], capture_output=True)")
+        self.assertNotEqual(rc, 0, out)
+        report = out.split("isolation guard", 1)[1]
+        self.assertIn("leak", report)
+        self.assertIn("gh", report)
+        self.assertNotIn("auth", report)
+
+
 if __name__ == "__main__":
     unittest.main()

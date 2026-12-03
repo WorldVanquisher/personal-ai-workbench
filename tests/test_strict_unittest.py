@@ -74,5 +74,134 @@ class StrictRunner(unittest.TestCase):
         self.assertIn("OK (1 modules in 3 processes", p.stderr)
 
 
+# One seeded leak each. SECRET stands for an argument value, which the report must not print.
+SECRET = "argument-value-not-to-be-printed"
+GUARDED = {
+    "home": ("def test_x(self):\n        import os\n        d = os.path.expanduser('~/.cache/pai-swarm')\n"
+             "        os.makedirs(d, exist_ok=True)\n        with open(os.path.join(d, 'x'), 'w') as f:\n"
+             "            f.write('1')\n"),
+    "swarm": ("def test_x(self):\n        import os\n"
+              "        with open(os.path.join(os.environ['PAI_SWARM_HOME'], 'jev-usage.jsonl'), 'w') as f:\n"
+              "            f.write('{}')\n"),
+    "xdg": ("def test_x(self):\n        import os\n"
+            "        base = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')\n"
+            "        os.makedirs(base, exist_ok=True)\n"
+            "        with open(os.path.join(base, 'leak.toml'), 'w') as f:\n            f.write('1')\n"),
+    "claude": ("def test_x(self):\n        import subprocess\n"
+               "        subprocess.run(['claude', '-p', %r], capture_output=True)\n" % SECRET),
+    "codex": ("def test_x(self):\n        import subprocess\n"
+              "        subprocess.run(['codex', 'exec', %r], capture_output=True)\n" % SECRET),
+    "gh": ("def test_x(self):\n        import subprocess\n"
+           "        subprocess.run(['gh', 'auth', 'status'], capture_output=True)\n"),
+    # outside any test: found by the last look, after tearDownClass
+    "teardown": ("@classmethod\n    def tearDownClass(cls):\n        import os\n"
+                 "        with open(os.path.expanduser('~/late'), 'w') as f:\n            f.write('1')\n\n"
+                 "    def test_x(self):\n        pass\n"),
+    # while the module is imported, before any test
+    "import": "pass\n\nimport os\nopen(os.path.expanduser('~/at-import'), 'w').close()\n",
+    # a test that names its own folder and its own fake is what the suites should do
+    "own": ("def test_x(self):\n        import os, subprocess, tempfile\n"
+            "        with tempfile.TemporaryDirectory() as d:\n"
+            "            fake = os.path.join(d, 'gh')\n"
+            "            with open(fake, 'w') as f:\n                f.write('#!/bin/sh\\nexit 0\\n')\n"
+            "            os.chmod(fake, 0o755)\n"
+            "            env = dict(os.environ, HOME=d, PATH=d + os.pathsep + os.environ['PATH'])\n"
+            "            self.assertEqual(subprocess.run(['gh'], env=env).returncode, 0)\n"),
+}
+NAMED = {"home": ".cache/pai-swarm/x", "swarm": "jev-usage.jsonl", "xdg": ".config/leak.toml", "claude": "claude",
+         "codex": "codex", "gh": "gh", "teardown": "late", "import": "at-import"}
+
+
+@unittest.skipIf(os.name == "nt", "the sentinel commands are POSIX shell scripts")
+class IsolationGuard(unittest.TestCase):
+    """C14: the run gets an empty HOME and PAI_SWARM_HOME and sentinel claude, codex and gh; a module that writes into
+    either folder or calls one of the commands fails. The caller's HOME and commands here are disposable fakes, so
+    that a runner without the guard cannot touch the real ones either."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="pai-guard-test-")
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        self.home, self.bin, self.suite = (os.path.join(self.d, n) for n in ("home", "bin", "suite"))
+        for p in (self.home, self.bin, self.suite):
+            os.makedirs(p)
+        self.reached = os.path.join(self.d, "reached")
+        for name in ("claude", "codex", "gh"):
+            with open(os.path.join(self.bin, name), "w") as f:
+                f.write("#!/bin/sh\necho %s >> '%s'\n" % (name, self.reached))
+            os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def module(self, name, body):
+        with open(os.path.join(self.suite, "test_%s.py" % name), "w") as f:
+            f.write("import unittest\n\n\nclass T(unittest.TestCase):\n    %s" % body)
+
+    def run_strict(self, *extra):
+        env = dict(os.environ, HOME=self.home, PATH=self.bin + os.pathsep + os.environ.get("PATH", os.defpath),
+                   XDG_CONFIG_HOME=os.path.join(self.home, "callers-xdg"))
+        return subprocess.run([sys.executable, "-B", str(STRICT), self.suite] + list(extra), capture_output=True,
+                              text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+
+    def untouched(self):
+        self.assertEqual(os.listdir(self.home), [], "the caller's HOME")
+        self.assertFalse(os.path.exists(self.reached), "the caller's claude, codex or gh was run")
+
+    def test_each_leak_fails_and_is_named(self):
+        for name, needle in NAMED.items():
+            with self.subTest(name):
+                self.module("seed", GUARDED[name])
+                p = self.run_strict()
+                out = p.stdout + p.stderr
+                self.assertEqual(p.returncode, 1, out)
+                self.assertIn("isolation guard", out)
+                report = out.split("isolation guard", 1)[1]
+                self.assertIn(needle, report)
+                self.assertIn("importing the test modules" if name == "import" else "test_seed", report)
+                self.assertNotIn(SECRET, out)
+                self.untouched()
+
+    def test_a_clean_module_and_one_with_its_own_fakes_pass(self):
+        self.module("clean", CASES["clean"])
+        self.module("own", GUARDED["own"])
+        for extra in ((), ("--jobs", "2")):
+            p = self.run_strict(*extra)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotIn("isolation guard", p.stdout + p.stderr)
+            self.untouched()
+
+    def test_with_jobs_only_the_leaking_module_fails(self):
+        self.module("clean", CASES["clean"])
+        self.module("gh", GUARDED["gh"])
+        self.module("home", GUARDED["home"])
+        p = self.run_strict("--jobs", "3")
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 1, out)
+        failed = p.stderr.split("FAILED (modules: ")[1]
+        self.assertIn("test_gh.py", failed)
+        self.assertIn("test_home.py", failed)
+        self.assertNotIn("test_clean.py", failed)
+        self.untouched()
+
+    def test_one_leak_is_reported_once_against_the_test_that_made_it(self):
+        self.module("a", GUARDED["gh"])
+        self.module("b", CASES["clean"])
+        p = self.run_strict()
+        report = p.stderr.split("isolation guard", 1)[1]
+        self.assertIn("test_a.T.test_x", report)
+        self.assertNotIn("test_b", report)
+
+    def test_an_exception_covers_only_what_it_names(self):
+        """The list of known leaks is per module and per path or command; it never switches the guard off."""
+        sys.path.insert(0, str(ROOT / "tools"))
+        import strict_unittest
+        known = {"test_a": {"files": ("swarm/locks/*",), "commands": ("gh",), "why": "x"}}
+        found = [("test_a.T.test_x", "file", "swarm/locks/k.json"), ("test_a.T.test_x", "command", "gh"),
+                 ("test_a.T.test_x", "file", "home/.cache/x"), ("test_a.T.test_x", "command", "claude"),
+                 ("test_b.T.test_x", "command", "gh")]
+        self.assertEqual(strict_unittest.unexcused(found, known), found[2:])
+        for entry in strict_unittest.KNOWN_LEAKS.values():
+            self.assertTrue(entry["why"].strip())
+            for pattern in entry.get("files", ()):
+                self.assertTrue(pattern.split("/")[1:] and pattern.split("/")[1] not in ("*", "**"), pattern)
+
+
 if __name__ == "__main__":
     unittest.main()

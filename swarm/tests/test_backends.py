@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from test_workbench import WB, needs_311  # noqa: E402
+from test_workbench import WB, needs_311, wrapper  # noqa: E402
 
 sys.path.insert(0, helpers.SWARM)
 import agents  # noqa: E402
@@ -122,6 +122,7 @@ class Fixtures(WB):
         self.assertEqual(self.received("a"), [], "nothing typed into an input box pai cannot recognise")
 
     def test_doctor_json_carries_capabilities_and_gaps(self):
+        wrapper(self.bin, "gh", "fake_gh.py")  # doctor runs `gh auth status`: never the host's gh and its login
         p = self.pai("doctor", "--json", "--agent", "codex", "--agent", "claude")
         rows = {r["tool"]: r for r in json.loads(p.stdout)}
         self.assertEqual(rows["backend codex"]["gaps"], agents.get("codex").gaps())

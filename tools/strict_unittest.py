@@ -10,8 +10,14 @@ ResourceWarning is an error, every exception ignored in a finalizer (sys.unraisa
 recorded, and the run exits 1 when there was any, after printing where each came from.
 Leaks in child processes (the CLIs the tests start) are not seen; this covers the test process.
 
-The caller's agent and pai variables are dropped, and PAI_SWARM_HOME is then a temporary folder of this run, so no test
-can add to the user's usage ledger under ~/.cache/pai-swarm by leaving it unset.
+The caller's agent and pai variables are dropped, and the run gets an isolation guard: HOME and PAI_SWARM_HOME are empty
+temporary folders (the XDG_*, CLAUDE_CONFIG_DIR and CODEX_HOME variables are unset, so their defaults land there too), and
+the first `claude`, `codex` and `gh` on PATH only record that they were called and exit 97. A file or link left in either
+folder, or such a call, fails the run (with --jobs, that module), naming the test, the path or the command, never its
+arguments. A test therefore names its own folder and puts its own fake first on PATH. Known leaks that cannot be fixed
+yet are listed in KNOWN_LEAKS, per module and path or command, each with its reason; there is no switch that turns the
+guard off. Not seen: a program started by its full path, a process that drops HOME or PATH, a write made after the run
+ended, and an empty folder. The sentinel commands are POSIX shell scripts (not made on native Windows).
 
 --jobs N runs each test module of DIR in its own process, N at a time (longest first), with the
 same strict checks in every process, and prints each module's output whole when it ends. The run
@@ -19,12 +25,15 @@ fails if any module fails or leaks. Modules share nothing: every fixture works i
 temporary folder, tmux socket and pai home. --pattern limits discovery (default test*.py).
 """
 import atexit
+import fnmatch
 import gc
 import glob
 import os
 import re
+import shlex
 import shutil
 import signal
+import site
 import subprocess
 import sys
 import tempfile
@@ -103,12 +112,111 @@ def drop_caller_env(environ=os.environ):
         environ.pop(k, None)
 
 
-def own_swarm_home(environ=os.environ):
-    """Dropping PAI_SWARM_HOME leaves its default, the user's ~/.cache/pai-swarm: a test that forgets to name its own would
-    add its mock usage lines to the user's JEV ledger. Give the run a temporary one, removed when this process ends."""
-    path = tempfile.mkdtemp(prefix="pai-test-swarm-")
-    atexit.register(shutil.rmtree, path, True)
-    environ["PAI_SWARM_HOME"] = path
+GUARD_COMMANDS = ("claude", "codex", "gh")  # real ones cost money, use the user's login or reach the network
+# Unset in a guarded run: each names a folder of the user's that would be written past the sentinel HOME.
+HOME_VARS = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
+# Leaks that are known and cannot be fixed yet: {module: {"files": (patterns such as "swarm/locks/*",),
+# "commands": (names,), "why": reason}}. An entry excuses only what it names, in that module. Keep it empty if you can.
+KNOWN_LEAKS = {}
+
+
+class Guard:
+    """An empty HOME and PAI_SWARM_HOME and sentinel commands for one run; take() says what reached them."""
+
+    def __init__(self):
+        self.root = tempfile.mkdtemp(prefix="pai-guard-")
+        self.dirs = {"home": os.path.join(self.root, "home"), "swarm": os.path.join(self.root, "swarm")}
+        self.bin, self.calls = os.path.join(self.root, "bin"), os.path.join(self.root, "calls")
+        for d in list(self.dirs.values()) + [self.bin]:
+            os.makedirs(d)
+        if os.name != "nt":
+            for name in GUARD_COMMANDS:
+                path = os.path.join(self.bin, name)
+                with open(path, "w") as f:  # the name only: arguments may hold prompts or secrets
+                    f.write("#!/bin/sh\necho %s >> %s\necho 'pai isolation: %s is a sentinel here; a test must put its "
+                            "own fake first on PATH' >&2\nexit 97\n" % (name, shlex.quote(self.calls), name))
+                os.chmod(path, 0o755)
+
+    def apply(self, environ):
+        """Point ENVIRON (os.environ, or the environment of a child) at the sentinels."""
+        if "PYTHONUSERBASE" not in environ and os.path.isdir(site.getusersitepackages()):
+            environ["PYTHONUSERBASE"] = site.getuserbase()  # packages installed with --user stay importable
+        for k in HOME_VARS:
+            environ.pop(k, None)
+        environ["HOME"] = environ["USERPROFILE"] = self.dirs["home"]
+        environ["PAI_SWARM_HOME"] = self.dirs["swarm"]
+        environ["PATH"] = self.bin + os.pathsep + environ.get("PATH", os.defpath)
+
+    def take(self):
+        """[(kind, value)] since the last call: ("file", "home/..." or "swarm/...") and ("command", name). Each is
+        reported once: the files are removed and the record of calls is emptied."""
+        found = []
+        for label, top in sorted(self.dirs.items()):
+            for root, dirs, files in os.walk(top):
+                dirs.sort()
+                for name in sorted(files + [d for d in dirs if os.path.islink(os.path.join(root, d))]):
+                    path = os.path.join(root, name)
+                    found.append(("file", "%s/%s" % (label, os.path.relpath(path, top).replace(os.sep, "/"))))
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+        try:
+            with open(self.calls) as f:
+                names = f.read().split()
+            os.remove(self.calls)
+        except OSError:
+            names = []
+        return found + [("command", n) for n in dict.fromkeys(names)]
+
+    def close(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def unexcused(found, known):
+    """The (where, kind, value) of FOUND that no entry of KNOWN covers; WHERE starts with the module's name."""
+    def covered(where, kind, value):
+        entry = known.get(where.split(".")[0].split(" ")[0], {})
+        if kind == "command":
+            return value in entry.get("commands", ())
+        return any(fnmatch.fnmatchcase(value, p) for p in entry.get("files", ()))
+    return [f for f in found if not covered(*f)]
+
+
+def describe_leaks(guard, found):
+    """The report lines for (where, kind, value) rows."""
+    lines = []
+    for where, kind, value in found:
+        if kind == "command":
+            what = "called the command %s (the sentinel; arguments are not recorded)" % value
+        else:
+            label, rel = value.split("/", 1)
+            what = "wrote %s/%s (sentinel %s)" % ({"home": "$HOME", "swarm": "$PAI_SWARM_HOME"}[label], rel,
+                                                 os.path.join(guard.dirs[label], rel))
+        lines.append("  %s: %s" % (where, what))
+    return lines
+
+
+class GuardedResult(unittest.TextTestResult):
+    """Looks at the guard around every test, so that a leak is reported against the test that made it."""
+    guard = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.leaks, self.last = [], None
+
+    def look(self, where):
+        self.leaks.extend((where, kind, value) for kind, value in self.guard.take())
+
+    def startTest(self, test):
+        # anything already there was made between tests, by a class or module setup or teardown
+        self.look("%s (between it and %s)" % (self.last, test.id()) if self.last else "%s (setup before it)" % test.id())
+        super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        self.last = test.id()
+        self.look(self.last)
 
 
 def default_sigint():
@@ -121,7 +229,6 @@ def default_sigint():
 def main(argv=None):
     default_sigint()
     drop_caller_env()
-    own_swarm_home()
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = 2 if any(a in ("-v", "--verbose") for a in argv) else 1
     jobs, pattern, dirs, i = 1, "test*.py", [], 0
@@ -145,14 +252,21 @@ def main(argv=None):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
     if jobs > 1:
-        return parallel(dirs[0], jobs, verbose, pattern)
+        return parallel(dirs[0], jobs, verbose, pattern)  # every module's own process guards itself
+    guard = Guard()
+    atexit.register(guard.close)
+    guard.apply(os.environ)
+    GuardedResult.guard = guard
     sys.unraisablehook = record
     warnings.simplefilter("error", ResourceWarning)
     # unittest.main() would install its own warning filter for the run (replacing the one above),
     # so the loader and the runner are used directly; warnings=None leaves the filters as set.
     suite = unittest.defaultTestLoader.discover(dirs[0], pattern=pattern)
-    result = unittest.TextTestRunner(verbosity=verbose, warnings=None).run(suite)
+    imported = [("importing the test modules (--jobs or --pattern says which)", kind, value) for kind, value in guard.take()]
+    result = unittest.TextTestRunner(verbosity=verbose, warnings=None, resultclass=GuardedResult).run(suite)
     gc.collect()
+    result.look("%s (teardown after it)" % result.last if result.last else "setup or teardown, with no test run")
+    leaks = unexcused(imported + result.leaks, KNOWN_LEAKS)
     # A TemporaryDirectory nobody cleaned up is only reported at interpreter exit ("Implicitly cleaning
     # up"), after this summary: count every one still waiting for its finalizer (R6-COR-047).
     for fin, info in list(getattr(weakref.finalize, "_registry", {}).items()):
@@ -166,10 +280,14 @@ def main(argv=None):
             print("  %s: %s%s" % (kind, msg[:200], "  (%s)" % where if where else ""), file=sys.stderr)
         if not os.environ.get("PYTHONTRACEMALLOC"):
             print("  (PYTHONTRACEMALLOC=5 shows where each leaked object was allocated)", file=sys.stderr)
-    ok = result.wasSuccessful() and not IGNORED
+    if leaks:
+        print("\nstrict_unittest: isolation guard: %d leak(s) past a test's own folders and fakes:\n%s"
+              % (len(leaks), "\n".join(describe_leaks(guard, leaks))), file=sys.stderr)
+    ok = result.wasSuccessful() and not IGNORED and not leaks
     print("strict_unittest: %s" % ("OK (no failed test, no leaked resource)" if ok else
-                                   "FAILED (%d failed or errored test(s), %d leaked resource(s))"
-                                   % (len(result.failures) + len(result.errors), len(IGNORED))), file=sys.stderr)
+                                   "FAILED (%d failed or errored test(s), %d leaked resource(s), %d isolation leak(s))"
+                                   % (len(result.failures) + len(result.errors), len(IGNORED), len(leaks))),
+          file=sys.stderr)
     return 0 if ok else 1
 
 
