@@ -101,6 +101,10 @@ way, `github` may then be left out, and ROUND.json records `origin_url`.
 Model and effort per lane (R7-RUL-028): `[routing.lanes.NAME] model = "...", effort = "..."`, or `default_model` / `default_effort`
 under `[routing]`; a lane's `model` / `effort` in LANES.toml wins over both.
 
+A worker prompt names the project and, as `{{REPO_URL}}`, its remote without any user name or password. For an `origin_url` that is a
+folder on this machine it names only the folder's name and says `git remote get-url origin`, so the prompt's first line carries no
+home-folder path.
+
 ```toml
 vault = "<vault>"   # host path; not a Syncthing container path
 search = ["~", "/srv"]                    # where to look for main clones (depth 5)

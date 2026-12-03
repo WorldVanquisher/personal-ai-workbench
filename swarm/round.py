@@ -59,6 +59,7 @@ INBOX = "Agent Inbox"
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 LANE_LINE_RE = re.compile(r"^线名：([A-Za-z0-9_-]+)。")
 LANE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+SCP_RE = re.compile(r"(?:[^/@\s]+@)?[^/:\s]{2,}:")  # git's host:path form of a remote (a one-letter "host" is a drive)
 ROUND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 SKIP_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".cache", ".npm", ".local", ".cargo", ".rustup"}
@@ -228,6 +229,20 @@ def read_base(repo, branch="main", explicit=None, timeout=30):
     if not sha:
         raise RoundError("cannot read origin/%s with git ls-remote: %s" % (branch, why))
     return sha, "git ls-remote origin refs/heads/%s" % branch
+
+
+def repo_label(origin_url, github):
+    """What {{REPO_URL}} shows in a lane's prompt (a12 F11): the GitHub or other remote address, without a user name or
+    password; for an origin that is a folder on this machine, its name only, since the full path says who the user is and
+    the worktree can print it itself."""
+    if not origin_url:
+        return "https://github.com/%s" % github
+    local = origin_url.startswith("file://") or ("://" not in origin_url and not SCP_RE.match(origin_url))
+    if local:
+        name = os.path.basename(origin_url.rstrip("/")) or "origin"
+        return "本地仓库 %s，完整地址：git remote get-url origin" % name
+    url = gitprep.redact_url(origin_url)
+    return url.split("@", 1)[1] if "://" not in url and "@" in url.split(":", 1)[0] else url
 
 
 # -- the vault -------------------------------------------------------------------------------
@@ -440,7 +455,7 @@ def plan_new(a, cfg):
                 raise RoundError("--set %r: NAME=VALUE with NAME in upper case" % kv)
             values[k] = v
         # R7-RUL-027 (F9): the per-lane placeholders worker-base uses are filled lane by lane, after the split
-        repo_url = origin_url or "https://github.com/%s" % github
+        repo_url = repo_label(origin_url, github)
         miss = set()
         for ln, text in lane_prompts(raw, a.project).items():
             lane_values = {"LANE": ln, "WORKTREE": os.path.join(trusted, ln), "BRANCH": "worker/%s/%s" % (a.round, ln),

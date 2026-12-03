@@ -609,6 +609,37 @@ class NewRepairs(_tn.RoundFixture):
         subprocess.run(["git", "clone", "-q", self.bare, path], check=True, capture_output=True)
         return path
 
+    def test_a_local_origin_is_named_not_printed_as_a_path(self):  # a12 F11
+        local = self.local_clone()
+        with open(self.prompt, "w", encoding="utf-8") as f:
+            f.write(WORKER_PROMPT)
+        code, out, err = self.run_round(
+            "new", "practice", "R9-TEST", "--origin-url", self.bare, "--search", os.path.join(self.tmp, "code2"),
+            "--trusted-root", os.path.join(self.tmp, "workers", "{round}"), "--prompt", self.prompt,
+            "--work-root", os.path.join(self.tmp, "work", "{round}"), "--tmux-session", "r9", "--write")
+        self.assertEqual(code, 0, out + err)
+        r = rnd.load_round(os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json"))
+        self.assertEqual(r["repo"], os.path.realpath(local))
+        with open(r["lanes"][0]["prompt_file"], encoding="utf-8") as f:
+            head = f.read().splitlines()[0]
+        self.assertIn("你是 practice（本地仓库 origin.git，完整地址：git remote get-url origin）", head)
+        self.assertNotIn(self.tmp, head)
+        import round_prompt
+        self.assertEqual(round_prompt.lane_values(r, r["lanes"][0])["REPO_URL"],
+                         "本地仓库 origin.git，完整地址：git remote get-url origin")
+
+    def test_repo_label(self):  # a12 F11: a remote origin is shown, without any user name or password in it
+        for url, want in (("https://git.example.invalid/acme/widget.git", "https://git.example.invalid/acme/widget.git"),
+                          ("https://u:secret@git.example.invalid/w.git", "https://git.example.invalid/w.git"),
+                          ("ssh://git@git.example.invalid/w.git", "ssh://git.example.invalid/w.git"),
+                          ("git@git.example.invalid:acme/widget.git", "git.example.invalid:acme/widget.git"),
+                          ("nas:repos/widget.git", "nas:repos/widget.git")):
+            self.assertEqual(rnd.repo_label(url, None), want, url)
+        for url in ("/home/someone/repos/widget.git", "/home/someone/repos/widget.git/", "~/repos/widget.git",
+                    "../repos/widget.git", "file:///home/someone/repos/widget.git", "./a:b/widget.git"):
+            self.assertEqual(rnd.repo_label(url, None), "本地仓库 widget.git，完整地址：git remote get-url origin", url)
+        self.assertEqual(rnd.repo_label(None, "acme/widget"), "https://github.com/acme/widget")
+
     def test_origin_url_runs_a_round_on_a_local_remote(self):  # F4
         local = self.local_clone()
         args = ["new", "practice", "R9-TEST", "--origin-url", self.bare, "--search", os.path.join(self.tmp, "code2"),

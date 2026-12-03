@@ -96,6 +96,8 @@
 每条 lane 的 model 和 effort（R7-RUL-028）：`[routing.lanes.NAME] model = "...", effort = "..."`，或者 `[routing]` 下的 `default_model` / `default_effort`；
 LANES.toml 里 lane 自己的 `model` / `effort` 优先于这两者。
 
+worker prompt 写项目名，`{{REPO_URL}}` 处写远端地址（去掉用户名和密码）。`origin_url` 是本机目录时，只写目录名并提示用 `git remote get-url origin` 查，所以 prompt 第一行不带家目录路径。
+
 ```toml
 vault = "<vault>"   # host path; not a Syncthing container path
 search = ["~", "/srv"]                    # where to look for main clones (depth 5)

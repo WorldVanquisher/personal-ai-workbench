@@ -138,7 +138,7 @@ def fill(text, values, missing):
 
 
 def lane_values(r, ln):
-    repo_url = r.get("origin_url") or "https://github.com/%s" % r.get("github")
+    repo_url = rnd.repo_label(r.get("origin_url"), r.get("github"))
     values = {"PROJECT": r["project"], "RUN_ID": r["round"], "BASE_SHA": r["base_sha"], "VAULT": r["vault"],
               "WORKTREE_ROOT": r["trusted_root"], "WORK": r["work_root"],
               "HANDOFF_ROOT": os.path.join(r["vault"], rnd.INBOX), "REPO_URL": repo_url, "LANE": ln["name"],
