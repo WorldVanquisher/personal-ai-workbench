@@ -4,6 +4,8 @@
     publish_check.py --repo PATH --range BASE..HEAD [--range ...] [--commit SHA ...]
                      [--pr-title TEXT ...] [--pr-body-file FILE ...]
                      [--squash-message-file FILE|-] [--allow-ai-attribution] [--json]
+    publish_check.py --repo PATH --range BASE..HEAD --release-notes FILE [--release-notes FILE ...]
+                     [--fix] [--json]
 
 It reads the commits themselves (`git cat-file commit`, so no log format, mailmap, notes or
 replace ref stands between you and the bytes that would be pushed), the exact PR body
@@ -27,13 +29,30 @@ stand in for it.
 
 Exit: 0 nothing found (or allowed by the opt-in); 1 rejected; 2 usage;
 3 could not inspect (bad range, unreadable file, nothing to check): treat as rejected.
+
+--release-notes is a different check, run on its own (no attribution check is made): the
+commit numbers written in FILE, which a rebase leaves behind. A commit number is a word of
+7 to 40 hex digits that this repository knows as a commit. It is stale when it is not in
+the history of HEAD (the right end of the one --range given). For a stale number the new
+one is offered only when exactly one commit in BASE..HEAD has the same subject. --fix
+writes those replacements into FILE and changes nothing else; without it FILE is only
+read. A word with letters a-f that no commit here starts with is listed as a possible typo
+and is not counted as stale: an old commit that this clone does not hold looks like that
+too, so run it in the clone where the rebase was done. Words of digits only that are not
+commits (dates, ticket numbers) are ignored. A subject match does not show that the two
+commits have the same content.
+
+Exit with --release-notes: 0 no stale number is left; 1 stale numbers remain; 2 usage;
+3 could not inspect (bad range, unreadable file, shallow repository).
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 SESSION_LINK = re.compile(
     r"(?:https?://)?(?:www\.)?claude\.ai/(?:code/)?(?:session[_/-]|chat/|share/)[\w-]+[^\s)>\]]*", re.I)
@@ -52,6 +71,9 @@ AI_NAME = re.compile(
 AI_EMAIL = re.compile(
     r"^(?:.*@(?:[\w-]+\.)*anthropic\.com|(?:\d+\+)?claude(?:-code)?(?:\[bot\])?@users\.noreply\.github\.com)$", re.I)
 REDACTED = "<Claude session link redacted>"
+# A word that could be a commit number. ASCII letters, digits and "_" make up a word, so a
+# number written straight against Chinese text or punctuation is still found.
+HEXWORD = re.compile(r"(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])")
 
 
 def redact(text):
@@ -169,6 +191,166 @@ def report(found, inspected, allowed, stream=sys.stdout):
               file=stream)
 
 
+# -- commit numbers in release notes
+
+def objects_with_prefix(repo, word):
+    """[(full id, type)] of the objects whose id starts with `word`. Never a ref lookup: a
+    branch or tag named like a number does not make the word a commit number."""
+    ids = _git(repo, "rev-parse", "--disambiguate=" + word.lower()).decode().split()
+    return [(i, _git(repo, "cat-file", "-t", i).decode().strip()) for i in ids]
+
+
+def _resolve(repo, rev):
+    if not rev or rev.startswith("-"):
+        raise CannotInspect("bad revision %r" % rev)
+    try:
+        return _git(repo, "rev-parse", "--verify", "--quiet", rev + "^{commit}").decode().strip()
+    except CannotInspect:
+        raise CannotInspect("%r names no commit in %s" % (rev, repo))
+
+
+def _subjects(repo, *revs):
+    out = _git(repo, "log", "--no-show-signature", "--encoding=UTF-8", "--format=%H%x00%s", *revs, "--")
+    return dict(l.split("\0", 1) for l in out.decode("utf-8", "replace").split("\n") if l)
+
+
+def _same_case(word, new):
+    letters = [c for c in word if c.isalpha()]
+    return new.upper() if letters and all(c.isupper() for c in letters) else new
+
+
+def check_release_notes(repo, rng, paths):
+    """Look at every commit number in `paths`. Writes nothing. Returns {"tip", "current",
+    "stale", "unknown", "texts"}; a stale entry has "replacement" (or None and "why") and
+    "start", its offset in texts[file]. Raises CannotInspect."""
+    base, sep, head = rng.partition("..")
+    if not sep or head.startswith(".") or rng.startswith("-"):
+        raise CannotInspect("range %r must look like BASE..HEAD" % rng)
+    if _git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise CannotInspect("%s is a shallow repository: its history is incomplete, so no number can be judged" % repo)
+    base_id, tip = _resolve(repo, base or "HEAD"), _resolve(repo, head or "HEAD")
+    history = set(_git(repo, "rev-list", tip, "--").decode().split())
+    published = _subjects(repo, "%s..%s" % (base_id, tip))
+    if not published:
+        raise CannotInspect("range %s contains no commit" % rng)
+    by_subject = {}
+    for sha, subject in published.items():
+        by_subject.setdefault(subject, []).append(sha)
+    texts = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as f:  # surrogateescape: --fix must give back every other byte
+                texts[path] = f.read().decode("utf-8", "surrogateescape")
+        except OSError as e:
+            raise CannotInspect("cannot read release notes %s: %s" % (path, e.strerror))
+    result = {"tip": tip, "current": 0, "stale": [], "unknown": [], "texts": texts}
+    seen = {}
+    for path, text in texts.items():
+        hidden = [m.span() for rx in (SESSION_LINK, SESSION_ID) for m in rx.finditer(text)]
+        for m in HEXWORD.finditer(text):
+            if any(a <= m.start() < b for a, b in hidden):
+                continue  # part of a session link: never printed, never rewritten
+            word = m.group(0)
+            if word not in seen:
+                seen[word] = _judge(repo, word, history, published, by_subject, rng)
+            kind, fields = seen[word]
+            entry = dict(file=path, line=text.count("\n", 0, m.start()) + 1, word=word, **fields)
+            if kind == "current":
+                result["current"] += 1
+            elif kind == "stale":
+                result["stale"].append(dict(entry, start=m.start()))
+            elif kind == "unknown":
+                result["unknown"].append(entry)
+    return result
+
+
+def _judge(repo, word, history, published, by_subject, rng):
+    """(kind, fields): "current", "stale", "unknown" (possible typo) or "ignored"."""
+    objects = objects_with_prefix(repo, word)
+    commits = [i for i, kind in objects if kind == "commit"]
+    if not commits:
+        if word.isdigit():
+            return "ignored", {}
+        what = "is a %s, not a commit" % objects[0][1] if objects else "no commit here starts with it"
+        return "unknown", {"why": what}
+    if len(commits) > 1:
+        return "stale", {"replacement": None, "subject": None,
+                         "why": "%d commits start with it; write more digits" % len(commits)}
+    old = commits[0]
+    if old in history:
+        return "current", {}
+    subject = _subjects(repo, "--no-walk", old)[old]
+    same = by_subject.get(subject, []) if subject else []
+    if len(same) != 1:
+        why = ("no commit in %s has this subject" % rng if not same
+               else "%d commits in %s have this subject" % (len(same), rng))
+        return "stale", {"replacement": None, "subject": redact(subject), "why": why}
+    # as many digits as were written; git gives more when those no longer name one object
+    new = _git(repo, "rev-parse", "--verify", "--short=%d" % len(word), same[0]).decode().strip()
+    return "stale", {"replacement": _same_case(word, new), "subject": redact(subject)}
+
+
+def fix_release_notes(result):
+    """Write the unambiguous replacements into the files and mark those entries "fixed"."""
+    for path, text in result["texts"].items():
+        todo = [f for f in result["stale"] if f["file"] == path and f["replacement"]]
+        if not todo:
+            continue
+        for f in sorted(todo, key=lambda f: f["start"], reverse=True):
+            text = text[:f["start"]] + f["replacement"] + text[f["start"] + len(f["word"]):]
+        real, tmp = os.path.realpath(path), None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".publish-check-", dir=os.path.dirname(real))
+            with os.fdopen(fd, "wb") as out:
+                out.write(text.encode("utf-8", "surrogateescape"))
+            shutil.copymode(real, tmp)
+            os.replace(tmp, real)
+        except OSError as e:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+            raise CannotInspect("cannot write %s: %s" % (path, e.strerror))
+        for f in todo:
+            f["fixed"] = True
+
+
+def report_release_notes(result, ok, stream):
+    for f in result["stale"]:
+        where = "%s:%d  %s" % (f["file"], f["line"], f["word"])
+        subject = " (%s)" % f["subject"] if f["subject"] else ""
+        if f["replacement"]:
+            print("%s  %s%s -> %s" % ("FIXED" if f.get("fixed") else "STALE", where, subject, f["replacement"]),
+                  file=stream)
+        else:
+            print("STALE  %s%s: no replacement, %s" % (where, subject, f["why"]), file=stream)
+    for f in result["unknown"]:
+        print("note   %s:%d  %s: possible typo, %s" % (f["file"], f["line"], f["word"], f["why"]), file=stream)
+    fixed = sum(1 for f in result["stale"] if f.get("fixed"))
+    left = len(result["stale"]) - fixed
+    print("release notes check: %s, %d stale commit number(s) left, %d fixed, %d current, %d unknown to git "
+          "(not counted as stale); history of %s. AI attribution was not checked."
+          % ("OK" if ok else "STALE", left, fixed, result["current"], len(result["unknown"]), result["tip"][:12]),
+          file=stream)
+
+
+def release_notes_main(a):
+    try:
+        result = check_release_notes(a.repo, a.range[0], a.release_notes)
+        if a.fix:
+            fix_release_notes(result)
+    except CannotInspect as e:
+        print("release notes check: CANNOT INSPECT: %s" % e, file=sys.stderr)
+        return 3
+    ok = all(f.get("fixed") for f in result["stale"])
+    if a.json:
+        stale = [{k: v for k, v in f.items() if k != "start"} for f in result["stale"]]
+        json.dump({"ok": ok, "head": result["tip"], "current": result["current"], "stale": stale,
+                   "unknown": result["unknown"]}, sys.stdout, indent=1)
+        print()
+    else:
+        report_release_notes(result, ok, sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="publish_check.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -182,8 +364,21 @@ def main(argv=None):
                     help="the squash commit message you are about to use ('-' reads stdin)")
     ap.add_argument("--allow-ai-attribution", action="store_true",
                     help="deliberate opt-in for this run: list the findings but exit 0")
+    ap.add_argument("--release-notes", action="append", default=[], metavar="FILE",
+                    help="instead of the attribution check: find commit numbers in FILE that are not in the "
+                         "history of the end of --range (repeatable)")
+    ap.add_argument("--fix", action="store_true",
+                    help="with --release-notes: replace each stale number that has exactly one successor")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.release_notes:
+        if not a.repo or len(a.range) != 1:
+            ap.error("--release-notes needs --repo and exactly one --range BASE..HEAD")
+        if a.commit or a.pr_title or a.pr_body_file or a.squash_message_file or a.allow_ai_attribution:
+            ap.error("--release-notes is run on its own: check commits, titles and bodies in a separate run")
+        return release_notes_main(a)
+    if a.fix:
+        ap.error("--fix belongs to --release-notes")
     try:
         found, inspected = check(a.repo, a.range, a.commit, a.pr_title, a.pr_body_file, a.squash_message_file)
     except CannotInspect as e:
