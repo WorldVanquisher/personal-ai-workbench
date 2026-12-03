@@ -512,7 +512,12 @@ after the Block, has **not been tried**; the tests use a stand-in. Look at `pai 
 
 - Due to each lane that is working (running, a queued message, a dialog, a headless run). Not due to an idle lane, nor to
   a lane with no Block ahead of it: newest checkpoint sealed and, with a queue, nothing in progress or todo; without a
-  queue, a checkpoint named `final...`.
+  queue, a checkpoint named `final...`. One exception: such a lane that is working and was sent a message (`inject`,
+  `next --send`) after that checkpoint was sealed is on rework, and is asked too. A message sent before the seal and
+  still queued at it does not count.
+- A lane that is idle when the pause is written is not asked. If something of its own wakes it later (such as a command
+  it left running in the background ending), it goes on as its prompt says; not tried with a real Claude. Look at
+  `pai round status` again.
 - A lane that cannot take it gets nothing: unsent text in its input box (never overwritten), a dialog, an input box that
   is not on screen within `--wait`, or a headless run (it takes no message; it ends at its budget cap or `--timeout`).
   The pause holds all the same, the output and the record say which lane and why, and the exit code is 1.

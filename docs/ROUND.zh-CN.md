@@ -422,7 +422,8 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 **这是请求。** 没有任何东西强制执行：正在跑的 lane 不会被打断，`pai queue` 和 `pai handoff seal` 也不看暂停状态。`worker-base` 模板（版本 6）要求 worker 照做；用旧模板或你自己的模板渲染出来的 prompt，只有消息本身。真的 Claude 什么时候读到排队的消息、读到后是否在这个 Block 之后停下，**没有试过**；测试用的是替身。lane 实际怎么做，看 `pai round status`。
 
-- 应发给每条正在干活的 lane（运行中、有排队消息、停在弹窗上、正在无头运行）。空闲的 lane 不发；后面没有 Block 的 lane 也不发：最新 checkpoint 已封存，并且有 queue 时没有进行中和 todo 的条目，没有 queue 时 checkpoint 名为 `final...`。
+- 应发给每条正在干活的 lane（运行中、有排队消息、停在弹窗上、正在无头运行）。空闲的 lane 不发；后面没有 Block 的 lane 也不发：最新 checkpoint 已封存，并且有 queue 时没有进行中和 todo 的条目，没有 queue 时 checkpoint 名为 `final...`。一个例外：这样的 lane 如果正在干活，并且在那个 checkpoint 封存之后又收到过消息（`inject`、`next --send`），就是在返工，照样发。封存之前发出、封存时还排着队的消息不算。
+- 写入暂停时空闲的 lane 不发。如果之后被它自己的东西唤醒（例如放在后台的命令结束），它按自己的 prompt 继续；没有用真 Claude 试过。过后再看一次 `pai round status`。
 - 收不下的 lane 什么都收不到：输入框里有没发出的文字（绝不覆盖）、停在弹窗上、`--wait` 时间内输入框没出现、或正在无头运行（它不收消息，到预算上限或 `--timeout` 才结束）。暂停照样生效，输出和记录里写明是哪条 lane、为什么，退出码 1。
 - 记录里的 `stop_message`：`requested`、`text`，以及每条被要求停下的 lane 一项：`lane`、`state`（`sent`：已粘贴并按了回车；`not-sent`；`unknown`：可能到了也可能没到，去看那条 lane）、`queued`、`detail`、`at`。
 - 每次暂停只发一次。暂停一个已经暂停的轮次什么都不发，发送失败的 lane 也不重发（先 resume 再 pause，或自己去看那条 lane）。

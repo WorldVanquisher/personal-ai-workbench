@@ -380,6 +380,46 @@ class Live(unittest.TestCase):
         self.assertEqual(self.pause()[0], 0)
         self.assertTrue(self.wait_until(lambda: self.stops()), self.texts())
 
+    def rework_after_final(self, kind):
+        _tp.seal_fixture(self.ln, "cp-final")
+        self.start(busy_after_submit=60)
+        self.assertEqual(self.send("rework: three review findings, one Block each", kind=kind), 0, self.lines)
+        self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
+        code, out, err = self.pause()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("stop request sent to alpha", out)
+        self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["stop_message"]["lanes"]],
+                         [("alpha", "sent")])
+
+    def test_a_busy_lane_given_rework_after_its_final_is_asked(self):
+        self.rework_after_final("inject")
+
+    def test_a_busy_lane_given_next_after_its_final_is_asked(self):
+        self.rework_after_final("next")
+
+    def test_a_message_from_before_the_final_checkpoint_does_not_count(self):
+        _tp.seal_fixture(self.ln, "cp-final")
+        seal = os.path.join(self.ln["handoff_dir"], "cp-final", "SEAL.json")
+        with open(seal, encoding="utf-8") as f:
+            d = json.load(f)
+        d["sealed_at"] = "2099-01-01T00:00:00Z"  # sealed after the message below
+        with open(seal, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        self.start(busy_after_submit=60)
+        self.assertEqual(self.send("write the final checkpoint"), 0, self.lines)
+        self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
+        self.assertEqual(self.pause()[0], 0)
+        self.assertEqual(self.load()["pause"]["stop_message"]["lanes"], [])
+        self.assertEqual(self.stops(), [])
+
+    def test_an_idle_lane_given_rework_after_its_final_is_sent_nothing(self):
+        _tp.seal_fixture(self.ln, "cp-final")
+        self.start(busy_after_submit=0)
+        self.assertEqual(self.send("one more look"), 0, self.lines)
+        self.assertTrue(self.wait_until(lambda: len(self.texts()) == 1 and self.row()["state"] == "idle"), self.row())
+        self.assertEqual(self.pause()[0], 0)
+        self.assertEqual(self.load()["pause"]["stop_message"]["lanes"], [])
+
     def test_only_the_working_one_of_two_lanes_is_asked(self):
         self.start(busy=True)
         work = os.path.join(self.tmp, "work", "beta")

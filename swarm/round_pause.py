@@ -7,7 +7,8 @@ Preview unless --write. `pause --write` records the pause in ROUND.json (`pause`
 done, resume_plan, stopped, stop_message) and logs one line. While it is recorded:
   - `launch --write` (also --headless), `inject` (not --dry-run, not --clear-draft), `next --send` and `new --write`
     into this round are refused. Previews and read-only commands work and say that the round is paused;
-  - each lane that is working when the pause is written is sent STOP_TEXT once, through the same guarded paste as
+  - each lane that is working when the pause is written, with a Block still ahead of it or a message sent to it since
+    its newest checkpoint, is sent STOP_TEXT once, through the same guarded paste as
     `pai round inject` (queued by a busy Claude): finish the current Block, seal, stop and wait. It is a request: nothing
     makes the worker obey it. A lane that cannot take it (a draft in the box, a dialog, a headless run) is recorded as
     such; the pause holds anyway and the exit code is 1. --no-stop-message sends nothing. A repeated pause sends nothing;
@@ -157,7 +158,8 @@ def counts(row):
 
 def nothing_left(ln, row):
     """A lane whose newest checkpoint is sealed with nothing after it: no item in progress, none todo (without a queue:
-    a final checkpoint). It has no next Block, so it is not asked to stop, even while its Claude still writes."""
+    a final checkpoint). Unless it was sent a message since (new_work_since_checkpoint), it has no next Block, so it is
+    not asked to stop, even while its Claude still writes."""
     import round_stop
     if (row.get("queue") or {}).get("doing"):
         return False
@@ -165,9 +167,26 @@ def nothing_left(ln, row):
     return bool(cp) and round_stop.sealed(ln)[0] and not _more({"checkpoint": cp}, row)
 
 
+def new_work_since_checkpoint(ln):
+    """Was this lane handed a message (`inject`, `next --send`) since its newest checkpoint was sealed? Rework sent
+    after a final checkpoint is on record only here. A message from before the seal does not count."""
+    cp = rs.latest_checkpoint(ln.get("handoff_dir") or "")
+    if not cp:
+        return False
+    seal = os.path.join(cp["path"], "SEAL.json")
+    try:
+        with open(seal, encoding="utf-8") as f:
+            at = json.load(f).get("sealed_at")
+        at = str(at) if at else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(seal)))
+    except (OSError, ValueError, AttributeError):
+        return True  # when it cannot be told, asking is the harmless side
+    return any(e.get("kind") in ("inject", "next") and e.get("state") in ("sent", "typed", "unknown")
+               and str(e.get("at")) >= at for e in ln.get("events") or [])
+
+
 def to_ask(ln, row):
     """Is this lane sent the stop request?"""
-    return working(row) and not nothing_left(ln, row)
+    return working(row) and (not nothing_left(ln, row) or new_work_since_checkpoint(ln))
 
 
 def facts(ln, row):
