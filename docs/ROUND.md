@@ -264,7 +264,7 @@ WantedBy=default.target
 ```
 
 Start it with `systemctl --user enable --now pai-round-watch`, stop it with `systemctl --user disable --now pai-round-watch`. Without systemd, run the
-same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee).
+same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee, which does not apply while it holds for a paused round).
 
 ## pai round l2
 
@@ -474,49 +474,89 @@ does not leave within `--exit-wait` the window stays and the exit code is 1.
 ## pai round pause, pai round resume
 
 ```
-pai round pause [ROUND.json] [--now] [--wait SECONDS] [--exit-wait SECONDS] [--write]
-pai round resume [ROUND.json] [--write]
+pai round pause [ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 ```
 
-Pauses a whole round so that what is running can finish and nothing new starts, for example when the owner wants to
-keep the rest of a usage allowance for something else. Without `--write` both only print what they would do.
+Pauses a whole round: nothing new is started or sent, and each working lane is asked to finish the Block it is on and
+stop. For example when the owner wants to keep the rest of a usage allowance for something else. Without `--write` both
+only print what they would do.
 
 `pause --write` adds `pause` to ROUND.json (`paused`, `paused_at`, `mode`: `finish-block` or `now`, `pending`: the lanes
-still working at that moment, `done`: the lanes not working whose newest checkpoint is sealed and whose queue has nothing
-in progress, `resume_plan`, `stopped`) and logs one line (COORDINATOR-LOG.md). It ends with a short summary. While the
-round is paused:
+still working or just started at that moment, `done`: the other lanes whose newest checkpoint is sealed and whose queue
+has nothing in progress, `resume_plan`, `stopped`, `stop_message`) and logs it (COORDINATOR-LOG.md). It ends with a short
+summary. While the round is paused:
 
 - refused, with nothing sent or started (exit 1, `REFUSED: round R is paused ...`): `launch --write` (also
   `--headless`, also `--paste-prompt`), `inject` (also `--no-enter`), `next --send`, and `new --write` into this round.
-  A send that was already waiting for its lane when the pause was written sends nothing either;
+  A send that was waiting for its lane sends nothing either (see the dispatch lock below);
 - still working: previews and dry runs (those of `launch` and `inject` add a `paused` line), `next` without `--send`,
-  `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's), and everything that reads or collects: `status`, `collect`, `report`, `brief`,
-  `metrics`, `budget`, `integrate`, `prplan`, `web`, `log`, `close`;
-- nothing is sent to a lane that is working. It goes on as its own prompt says (with the `worker-base` template: through
-  every remaining Block of its queue, not only the current one), seals and is collected as usual (`pai queue` and
-  `pai handoff seal` do not look at the pause), so a pause does not limit what a working lane still uses. To have a lane
-  stop after its current Block, send it that instruction before pausing (`pai round inject LANE --file F --queue-ok`; not
-  tried with a real agent). A lane that went idle without sealing cannot be asked to seal while paused: resume first;
+  `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's),
+  and everything that reads or collects: `status`, `collect`, `report`, `brief`, `metrics`, `budget`, `integrate`,
+  `prplan`, `web`, `log`, `close`;
 - `status`, `report`, `brief`, BOARD.md and the round's vault note say the round is paused;
 - `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the notes
   once more and holds until the round is resumed. While it holds, the notes' `updated` stamps get old. PAI installs no
   timer: a cron job, a systemd unit running something else, or a keep-awake of your own is yours to stop and restart.
 
+### The stop request
+
+As it writes the pause, `pause --write` sends each working lane one fixed message (it starts with `【PAI 停下指令】`):
+finish the Block you are on, seal its checkpoint, write RESTART.md, stop and wait; do not start the next Block. It goes
+through the same guarded, recorded paste as `inject --queue-ok` (a busy Claude queues it).
+
+**It is a request.** Nothing enforces it: a working lane is never interrupted, and `pai queue` and `pai handoff seal` do
+not look at the pause. The `worker-base` template (version 6) tells a worker to obey it; a prompt rendered from an older
+template, or your own, has only the message itself. When a real Claude reads a queued message, and whether it then stops
+after the Block, has **not been tried**; the tests use a stand-in. Look at `pai round status` to see what a lane does.
+
+- Due to each lane that is working (running, a queued message, a dialog, a headless run). Not due to an idle lane, nor to
+  a lane with no Block ahead of it: newest checkpoint sealed and, with a queue, nothing in progress or todo; without a
+  queue, a checkpoint named `final...`.
+- A lane that cannot take it gets nothing: unsent text in its input box (never overwritten), a dialog, an input box that
+  is not on screen within `--wait`, or a headless run (it takes no message; it ends at its budget cap or `--timeout`).
+  The pause holds all the same, the output and the record say which lane and why, and the exit code is 1.
+- `stop_message` in the record: `requested`, `text`, and one entry per lane asked: `lane`, `state` (`sent`: pasted and
+  Enter pressed; `not-sent`; `unknown`: it may or may not have arrived, look at the lane), `queued`, `detail`, `at`.
+- It is sent once per pause. Pausing a paused round sends nothing, also not to a lane whose request failed (resume and
+  pause again, or look at the lane yourself).
+- `--no-stop-message` sends nothing: working lanes then go on as their own prompts say (with `worker-base`, through the
+  whole queue).
+- A lane that goes idle without sealing cannot be messaged while paused: resume first.
+
+### The dispatch lock
+
+`launch --write` (interactive and `--headless`), `inject`, `next --send` and `new --write` into an existing round hold
+`ROUND.json.dispatch.lock` from their last look at the pause until the session is started or Enter is pressed (a headless
+run: until claude is started, not for the run; a send: not while it waits for its lane to become ready). `pause --write`
+and `resume --write` take the same lock. So no session is started and no message sent by these commands after a pause is
+written. A pause that finds one of them in the middle waits for it, and lists a lane it started or sent a message to in
+`pending` (`pause --now` does not end the session of a lane that was just sent a message). After
+`--lock-wait` seconds (default 60) it gives up with exit 1, names the holder (command, lane, pid, since when) and writes
+nothing; the other commands wait up to 60 s the same way. It is an `flock`, so a process that dies lets go of it. It
+covers these `pai round` commands on one machine: not `pai paste`, `pai run`, your own `tmux send-keys`, or a command of
+an older PAI.
+
+### Status, --now, resume
+
 `status --json` always has `paused` and `paused_at`, and `pending`, `done` and `resume_plan` (empty when the round is
 not paused). While paused, `pending` and `done` are read from the lanes as they are now; `resume_plan` is the order
 recorded at the pause (`order`, `lane`, `action`: `accept`, `wait`, `send`, `restart` or `start`, `why`, `commands`).
-`pause` is the record as stored, including the lists from the moment of the pause.
+`pause` is the record as stored, including the lists from the moment of the pause (a later `pause --now` that stops a
+session records them anew).
 
-`--now` additionally runs [`pai round stop`](#pai-round-stop), with all its checks, for every lane whose Claude is
-running. So it ends sessions that are sealed and idle, and nothing else: **it does not interrupt or kill a working
+`--now` additionally, after the stop requests, runs [`pai round stop`](#pai-round-stop), with all its checks, for every
+lane whose Claude is running. So it ends sessions that are sealed and idle, and nothing else: **it does not interrupt or kill a working
 lane**. Such a lane (and one with a headless run going, a dialog, an unsent draft or no sealed checkpoint) is listed as
 `NOT STOPPED`, the round stays paused, and the exit code is 1; run `pause --now --write` again when it has sealed.
 
 `resume --write` ends the pause and prints, in the recorded order, the command for each lane as it is now. It starts and
-sends nothing itself: run the commands you want. A held `status --watch` refreshes again on its next tick.
+sends nothing itself: run the commands you want. It names the lanes the stop request had gone to: a request still queued
+in such a lane is not taken back, so the lane may still stop after its Block; once it is idle, send it its next message.
+A held `status --watch` refreshes again on its next tick.
 
 Both can be repeated: pausing a paused round (without something new for `--now` to stop) and resuming a round that is
-not paused write nothing. Pausing on a usage threshold from `budget` is not implemented.
+not paused write and send nothing. Pausing on a usage threshold from `budget` is not implemented.
 
 ## pai round answer
 

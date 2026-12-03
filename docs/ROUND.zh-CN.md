@@ -221,7 +221,7 @@ WantedBy=default.target
 ```
 
 用 `systemctl --user enable --now pai-round-watch` 启动，用 `systemctl --user disable --now pai-round-watch` 停止。没有 systemd 时，在 tmux 窗口里运行
-同一条命令，或者用 cron 每 5 分钟不带 `--watch` 地运行：`*/5 * * * * pai round status --write-vault >/dev/null`（这时适用时间戳不变的规则；要 15 分钟的保证请用 `--watch`）。
+同一条命令，或者用 cron 每 5 分钟不带 `--watch` 地运行：`*/5 * * * * pai round status --write-vault >/dev/null`（这时适用时间戳不变的规则；要 15 分钟的保证请用 `--watch`；它为已暂停的轮次停住期间不在此保证内）。
 
 ## pai round l2
 
@@ -403,27 +403,45 @@ pai round stop LANE [--wait SECONDS] [--exit-wait SECONDS] [--write]
 ## pai round pause、pai round resume
 
 ```
-pai round pause [ROUND.json] [--now] [--wait SECONDS] [--exit-wait SECONDS] [--write]
-pai round resume [ROUND.json] [--write]
+pai round pause [ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 ```
 
-把整轮暂停下来：正在跑的照常跑完，不开任何新工作。例如 owner 想把剩下的用量留给别的事。两条命令不带 `--write` 时都只打印将做什么。
+把整轮暂停下来：不再启动或发送任何新工作，并请每条正在干活的 lane 做完手上这个 Block 就停。例如 owner 想把剩下的用量留给别的事。两条命令不带 `--write` 时都只打印将做什么。
 
-`pause --write` 在 ROUND.json 里加上 `pause`（`paused`、`paused_at`、`mode`：`finish-block` 或 `now`，`pending`：暂停那一刻还在跑的 lane，`done`：没在跑、最新 checkpoint 已封存且 queue 里没有进行中条目的 lane，`resume_plan`，`stopped`），记一行日志（COORDINATOR-LOG.md），最后给一段很短的总结。暂停期间：
+`pause --write` 在 ROUND.json 里加上 `pause`（`paused`、`paused_at`、`mode`：`finish-block` 或 `now`，`pending`：暂停那一刻还在跑或刚启动的 lane，`done`：其余 lane 里最新 checkpoint 已封存且 queue 里没有进行中条目的，`resume_plan`，`stopped`，`stop_message`），记日志（COORDINATOR-LOG.md），最后给一段很短的总结。暂停期间：
 
-- 拒绝，什么都不发、不启动（退出码 1，`REFUSED: round R is paused ...`）：`launch --write`（包括 `--headless`、`--paste-prompt`）、`inject`（包括 `--no-enter`）、`next --send`，以及往这一轮里 `new --write`。暂停写入时已经在等 lane 空出来的那次发送，同样什么都不发；
+- 拒绝，什么都不发、不启动（退出码 1，`REFUSED: round R is paused ...`）：`launch --write`（包括 `--headless`、`--paste-prompt`）、`inject`（包括 `--no-enter`）、`next --send`，以及往这一轮里 `new --write`。正在等 lane 空出来的发送同样什么都不发（见下面的派工锁）；
 - 照常可用：预览和 dry run（`launch`、`inject` 的会多一行 `paused`）、不带 `--send` 的 `next`、`inject --clear-draft`、`l2 --write` 和 `prompt render --write`（只写文件）、`stop`、`answer`（owner 的命令），以及所有读取和收取的命令：`status`、`collect`、`report`、`brief`、`metrics`、`budget`、`integrate`、`prplan`、`web`、`log`、`close`；
-- 不给正在跑的 lane 发任何东西。它按自己的 prompt 继续（用 `worker-base` 模板时会做完 queue 里剩下的所有 Block，不只是当前这一块），照常封存、照常被收集（`pai queue` 和 `pai handoff seal` 不看暂停状态），所以暂停并不限制在跑的 lane 还会用多少额度。要让某条 lane 做完当前 Block 就停，暂停之前先把这句话发给它（`pai round inject LANE --file F --queue-ok`；没有用真 agent 试过）。没封存就空闲下来的 lane，暂停期间没法让它去封存：要先 resume；
 - `status`、`report`、`brief`、BOARD.md 和这一轮的 vault 笔记都会写明已暂停；
-- `status --watch` 是 PAI 里唯一会重复跑的东西：还有 lane 在跑时它照常刷新，之后再写一次笔记就停住，直到 resume。停住期间笔记的 `updated` 时间会变旧。PAI 不装任何定时器：你自己的 cron、跑别的事的 systemd 单元、keep-awake，要你自己停、自己开回来。
+- `status --watch` 是 PAI 唯一的重复任务：还有 lane 在跑时照常刷新，之后再写一次笔记就停住，直到 resume。停住期间笔记里的 `updated` 会变旧。PAI 不安装任何定时器：你自己配的 cron、跑别的东西的 systemd unit、keep-awake，由你自己停、自己开回来。
 
-`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的。
+### 停下指令
 
-`--now` 另外对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、或没有封存 checkpoint 的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存后再跑一次 `pause --now --write`。
+`pause --write` 写入暂停的同时，给每条正在干活的 lane 发一条固定消息（以 `【PAI 停下指令】` 开头）：做完手上这个 Block，封存它的 checkpoint，写 RESTART.md，停下等待，不要开始下一个 Block。它走和 `inject --queue-ok` 相同的有守卫、有记录的粘贴（Claude 忙时排队）。
 
-`resume --write` 结束暂停，按记录的顺序打印每条 lane 按现在状态该跑的命令。它自己不启动、不发送任何东西：要哪条自己跑。停住的 `status --watch` 在下一次计时到点时恢复刷新。
+**这是请求。** 没有任何东西强制执行：正在跑的 lane 不会被打断，`pai queue` 和 `pai handoff seal` 也不看暂停状态。`worker-base` 模板（版本 6）要求 worker 照做；用旧模板或你自己的模板渲染出来的 prompt，只有消息本身。真的 Claude 什么时候读到排队的消息、读到后是否在这个 Block 之后停下，**没有试过**；测试用的是替身。lane 实际怎么做，看 `pai round status`。
 
-两条命令都可以重复：暂停一个已经暂停的轮次（`--now` 又没有新东西可停时）、resume 一个没暂停的轮次，都什么也不写。按 `budget` 的用量阈值自动暂停：没有实现。
+- 应发给每条正在干活的 lane（运行中、有排队消息、停在弹窗上、正在无头运行）。空闲的 lane 不发；后面没有 Block 的 lane 也不发：最新 checkpoint 已封存，并且有 queue 时没有进行中和 todo 的条目，没有 queue 时 checkpoint 名为 `final...`。
+- 收不下的 lane 什么都收不到：输入框里有没发出的文字（绝不覆盖）、停在弹窗上、`--wait` 时间内输入框没出现、或正在无头运行（它不收消息，到预算上限或 `--timeout` 才结束）。暂停照样生效，输出和记录里写明是哪条 lane、为什么，退出码 1。
+- 记录里的 `stop_message`：`requested`、`text`，以及每条被要求停下的 lane 一项：`lane`、`state`（`sent`：已粘贴并按了回车；`not-sent`；`unknown`：可能到了也可能没到，去看那条 lane）、`queued`、`detail`、`at`。
+- 每次暂停只发一次。暂停一个已经暂停的轮次什么都不发，发送失败的 lane 也不重发（先 resume 再 pause，或自己去看那条 lane）。
+- `--no-stop-message` 不发：正在跑的 lane 按自己的 prompt 继续（用 `worker-base` 时会做完整条 queue）。
+- 没封存就空闲下来的 lane，暂停期间没法给它发消息：要先 resume。
+
+### 派工锁
+
+`launch --write`（交互和 `--headless`）、`inject`、`next --send`、以及对已有轮次的 `new --write`，从最后一次查看暂停状态起，到会话启动或回车按下为止，持有 `ROUND.json.dispatch.lock`（无头运行：只到 claude 启动，不含整个运行期；发送：不含等 lane 空出来的时间）。`pause --write` 和 `resume --write` 拿同一把锁。所以暂停写入之后，这些命令不会再启动会话或发出消息。pause 遇到正在进行中的命令时等它结束，并把它启动过或发过消息的 lane 列进 `pending`（刚收到消息的 lane，`pause --now` 不会结束它的会话）。超过 `--lock-wait` 秒（默认 60）就放弃，退出码 1，说明是谁拿着锁（命令、lane、pid、从何时起），什么都不写；其他命令同样最多等 60 秒。用的是 `flock`，进程死掉锁自动释放。它只管同一台机器上的这些 `pai round` 命令：管不到 `pai paste`、`pai run`、你自己敲的 `tmux send-keys`，也管不到旧版本 PAI 的命令。
+
+### status、--now、resume
+
+`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
+
+`--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、或没有封存 checkpoint 的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存后再跑一次 `pause --now --write`。
+
+`resume --write` 结束暂停，按记录的顺序打印每条 lane 按现在状态该跑的命令。它自己不启动、不发送任何东西：要哪条自己跑。它会列出停下指令发给过哪些 lane：还排着队的指令收不回来，那条 lane 仍可能在做完当前 Block 后停下；等它空闲了再发下一条消息。停住的 `status --watch` 在下一次计时到点时恢复刷新。
+
+两条命令都可以重复：暂停一个已经暂停的轮次（`--now` 又没有新东西可停时）、resume 一个没暂停的轮次，都什么也不写、不发。按 `budget` 的用量阈值自动暂停：没有实现。
 
 ## pai round answer
 
