@@ -26,6 +26,8 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
   the workbench tests (`swarm/tests`). <!-- 87ca9a8 -->
 - `tools/verify.py` gives every step one flat log file name, so a step for a nested test folder no longer stops the
   run when its log is opened. <!-- 5ca082b -->
+- Two workbench tests no longer write to the user's JEV usage ledger: they name their own ledger, and
+  `tools/strict_unittest.py` gives every run a temporary `PAI_SWARM_HOME`. <!-- b823b69 -->
 
 ### Documentation
 
