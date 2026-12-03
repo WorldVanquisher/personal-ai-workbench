@@ -179,6 +179,11 @@ records), assign the next queued note, keep the running Claude session. An open 
 closed without merging, no PR, or local commits that were not in the merged PR change
 nothing. A dirty worktree blocks the rollover and is left as it is.
 
+A handoff (`CONTINUATION.md`) takes work out of this queue. A note with `handed_off_from` is
+not taken by `rc next`, also not by name with `--task`, and a lane that was handed off is not
+rolled over: only `pai run --continue NOTE` takes that work up, from the head it was handed
+off at.
+
 From a terminal, `rc next` first asks for every rolled-over lane's branch name (Enter keeps
 `<stem>-N`), and changes nothing until all are answered: Ctrl-D or Ctrl-C at any prompt rolls
 over no lane. `--plan` and `--no-input` never ask. Each lane's next note is reserved as it is

@@ -435,8 +435,7 @@ def assign_tasks(m):
             problems.append("lane %s: task %s has status %s, not todo" % (w.lane, w.task, t.status))
         elif handed_off(t) and not continuing:
             problems.append("lane %s: task %s was handed off (%s); continue it from the handed-off head with "
-                            "`pai run --continue %s`, not as a new start" % (w.lane, w.task, handed_off(t),
-                                                                            handed_off(t)))
+                            "`pai run --continue %s`, not as a new start" % (w.lane, w.task, handed_off(t), w.task))
         else:
             w.note = t
             taken.add(w.task)
@@ -1600,9 +1599,17 @@ def cmd_next(m, a, input_fn=input):
         for line in bad:
             log(line)
         return 1
-    queue = []
+    todo = []
     if m.tasks_dir and os.path.isdir(m.tasks_dir):
-        queue = sorted((t for t in notes.load_tasks(m.tasks_dir) if t.status == "todo"), key=lambda t: (-t.priority, t.name))
+        todo = sorted((t for t in notes.load_tasks(m.tasks_dir) if t.status == "todo"), key=lambda t: (-t.priority, t.name))
+    # A handed-off note is todo again, but a rollover starts from the base branch, not from the
+    # head it was handed off at: only `pai run --continue` may take it up (see assign_tasks).
+    queue = [t for t in todo if not handed_off(t)]
+    held = {t.name: t for t in todo if handed_off(t)}
+    for t in held.values():
+        if not a.task:
+            log("%-14s %s was handed off (%s): not taken here; continue it with `pai run --continue %s`"
+                % ("skipped", t.name, handed_off(t), t.name))
     taken = {rl["branch"] for rec in gitprep.all_records() for rl in rec["lanes"].values()}
     ask = sys.stdin.isatty() and not a.no_input and not a.plan  # like `rc plan`, --plan never asks
     code, chosen, rolled = 0, [], []
@@ -1612,6 +1619,10 @@ def cmd_next(m, a, input_fn=input):
         if (a.lane and w.lane not in a.lane) or w.lane not in cur:
             continue
         rec, rl = cur[w.lane]
+        if rl.get("handed_off"):  # its worktree stays on the handed-off head for the session that continues it
+            log("%-14s NOT ROLLED OVER: %s" % (w.lane, describe_handoff(rl["handed_off"])))
+            code = 1
+            continue
         mismatch = agent_mismatch(w, rl)
         if mismatch:
             log("%-14s NOT ROLLED OVER: %s" % (w.lane, mismatch[0]))
@@ -1632,7 +1643,10 @@ def cmd_next(m, a, input_fn=input):
         if a.task:
             note = next((t for t in queue if t.name == a.task), None)
             if note is None:
-                log("%-14s NOT ROLLED OVER: task %s is not a todo note in %s" % (w.lane, a.task, m.tasks_dir))
+                why_not = ("task %s was handed off (%s); continue it from the handed-off head with `pai run --continue "
+                           "%s`, not as a new task" % (a.task, handed_off(held[a.task]), a.task) if a.task in held
+                           else "task %s is not a todo note in %s" % (a.task, m.tasks_dir))
+                log("%-14s NOT ROLLED OVER: %s" % (w.lane, why_not))
                 code = 1
                 continue
         elif queue:
