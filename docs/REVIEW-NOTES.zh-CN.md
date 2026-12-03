@@ -47,7 +47,7 @@ via: web                     # web | file
 
 ### 1.2 批注怎么变成下一步的输入
 
-agent 从不自己去读批注。例外：round.toml 里设了 `[run] add_round_docs = true`（或某条 lane 的 `add_dirs` 里写了 `{state_dir}`）时，lane 能读 `_notes/`，所以可能在有人转给它之前就看到批注。把批注转给 worker 有两条路，都由人或 mastermind 发起：
+agent 从不自己去读批注。例外：lane 拿到了包含 `_notes/` 的目录时，也就是 round.toml 里设了 `[run] add_round_docs = true`，或某条 lane 的 `add_dirs` 里写了 `{state_dir}`、`{vault}` 或本轮状态目录的其他上级目录时，lane 能读 `_notes/`，所以可能在有人转给它之前就看到批注。把批注转给 worker 有两条路，都由人或 mastermind 发起：
 
 1. **续跑消息。** `pai queue restart`（以及 mastermind 的"继续"消息）会带上一段由这条 lane 未处理的批注拼成的内容：`Review notes since cp-B (3): N1 ... N2 ...`，每条带 id（文件名）和 `target_ref`。worker 在下一份交接里逐条回答（"Decisions within authority"里每个批注 id 一行），或者说明为什么不做。这是批注发到运行中会话的唯一途径；除上面的例外，mastermind 一定先看到。
 2. **下一个 Block。** 回答是"去做"的批注，变成下一个 Block 的一个条目（`pai queue add`），条目文字里写 `Source: note <id>`。这件事由 mastermind 做，不是 worker。
