@@ -30,6 +30,7 @@ next LANE [--send [--enter]]
   next ID it names. Printed; --send pastes it with the same checks and records (Enter only with
   --enter).
 """
+import collections
 import hashlib
 import json
 import os
@@ -44,6 +45,7 @@ import round_pause
 import round_status as rs
 
 READY_POLL = 0.2
+START_SEEN = 10.0  # seconds a launch keeps the dispatch lock while its claude has not shown under the pane yet
 ENTER_GAP = 0.5
 UNGATED = ("stop", round_pause.STOP_KIND)  # not new work: /exit, and the pause's own request (sent under its lock)
 ID_RE = re.compile(r"\b(R\d+[A-Za-z0-9]*-[A-Z]{2,5}-\d{3})\b")
@@ -344,10 +346,19 @@ def add_round_docs(r, cfg, add_dirs, log, guard=True):
     return out
 
 
+def launches(r, name):
+    """The starts of this lane on record in ROUND.json as it is on disk now (a Counter: only the last events are kept,
+    so how many there are says nothing)."""
+    cur = rnd.load_round(r["_path"]) if r.get("_path") else r
+    return collections.Counter({text: n for (lane, text), n in round_pause.dispatch_events(cur).items()
+                                if lane == name and json.loads(text).get("kind") == "launch"})
+
+
 def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False, cfg=None,
            guard=True):
     if write:
         round_pause.refuse(r, "pai round launch --write")
+    starts = launches(r, ln["name"]) if write else None  # before the first look at the pane
     tmux = tmux or tmux_for()
     if not tmux.bin:
         raise rnd.RoundError("tmux is not installed")
@@ -390,6 +401,9 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         return 0
     with round_pause.dispatch_lock(r, "pai round launch --write", ln["name"]):
         round_pause.refuse(r, "pai round launch --write")  # again, now that no pause can land before the start
+        if launches(r, ln["name"]) - starts:  # its claude may not show yet: respawning the pane would kill it
+            log("  NOT STARTED: another launch of this lane started it while this command waited; look at pai round status")
+            return 1
         row, w = lane_state(tmux, ln)
         if w and row["agent_pid"]:
             log("  already running: Claude pid %s appeared while this command waited; nothing was started" % row["agent_pid"])
@@ -407,6 +421,9 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         log("  started  %s" % ln["tmux_target"])
         record_event(r, ln["name"], {"kind": "launch", "model": st["model"], "model_source": st["model_source"], "effort": st["effort"],
                                      "effort_source": st["effort_source"], "add_dirs": add_dirs, "guard": gpath, "state": "started"})
+        seen_by = time.time() + START_SEEN  # the next launch of this lane must see this claude, not an empty shell
+        while time.time() < seen_by and not lane_state(tmux, ln)[0]["agent_pid"]:
+            time.sleep(READY_POLL)
     deadline = time.time() + min(max(wait, 0.0), 15.0)
     while time.time() < deadline:
         row, _ = lane_state(tmux, ln)

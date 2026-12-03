@@ -432,7 +432,7 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 ### 派工锁
 
-`launch --write`（交互和 `--headless`）、`inject`、`next --send`、以及对已有轮次的 `new --write`，从最后一次查看暂停状态起，到会话启动或回车按下为止，持有 `ROUND.json.dispatch.lock`（无头运行：只到 claude 启动，不含整个运行期；发送：不含等 lane 空出来的时间）。`pause --write` 和 `resume --write` 拿同一把锁。所以暂停写入之后，这些命令不会再启动会话或发出消息。pause 遇到正在进行中的命令时等它结束，并把它启动过或发过消息的 lane 列进 `pending`（刚收到消息的 lane，`pause --now` 不会结束它的会话）。超过 `--lock-wait` 秒（默认 60）就放弃，退出码 1，说明是谁拿着锁（命令、lane、pid、从何时起），什么都不写；其他命令同样最多等 60 秒。用的是 `flock`，进程死掉锁自动释放。它只管同一台机器上的这些 `pai round` 命令：管不到 `pai paste`、`pai run`、你自己敲的 `tmux send-keys`，也管不到旧版本 PAI 的命令。
+`launch --write`（交互和 `--headless`）、`inject`、`next --send`、以及对已有轮次的 `new --write`，从最后一次查看暂停状态起，到会话启动或回车按下为止，持有 `ROUND.json.dispatch.lock`（无头运行：只到 claude 启动，不含整个运行期；交互 launch：直到 pane 里看得到它的 Claude，最多 10 秒；发送：不含等 lane 空出来的时间）。`pause --write` 和 `resume --write` 拿同一把锁。所以暂停写入之后，这些命令不会再启动会话或发出消息。pause 遇到正在进行中的命令时等它结束，并把它启动过或发过消息的 lane 列进 `pending`（刚收到消息的 lane，`pause --now` 不会结束它的会话）。同一条 lane 的两个 launch 撞在一起时，后一个什么都不启动；超过这 10 秒才出现的 Claude，管不到在这之后才开始的 launch。超过 `--lock-wait` 秒（默认 60）就放弃，退出码 1，说明是谁拿着锁（命令、lane、pid、从何时起），什么都不写；其他命令同样最多等 60 秒。用的是 `flock`，进程死掉锁自动释放。它只管同一台机器上的这些 `pai round` 命令：管不到 `pai paste`、`pai run`、你自己敲的 `tmux send-keys`，也管不到旧版本 PAI 的命令。
 
 ### status、--now、resume
 

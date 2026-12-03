@@ -533,10 +533,13 @@ after the Block, has **not been tried**; the tests use a stand-in. Look at `pai 
 
 `launch --write` (interactive and `--headless`), `inject`, `next --send` and `new --write` into an existing round hold
 `ROUND.json.dispatch.lock` from their last look at the pause until the session is started or Enter is pressed (a headless
-run: until claude is started, not for the run; a send: not while it waits for its lane to become ready). `pause --write`
+run: until claude is started, not for the run; an interactive launch: until its Claude shows under the pane, at most 10 s;
+a send: not while it waits for its lane to become ready). `pause --write`
 and `resume --write` take the same lock. So no session is started and no message sent by these commands after a pause is
 written. A pause that finds one of them in the middle waits for it, and lists a lane it started or sent a message to in
-`pending` (`pause --now` does not end the session of a lane that was just sent a message). After
+`pending` (`pause --now` does not end the session of a lane that was just sent a message). Of two launches of one lane
+that overlap, the second starts nothing; a Claude that takes longer than those 10 s to show is not covered for a launch
+that begins after them. After
 `--lock-wait` seconds (default 60) it gives up with exit 1, names the holder (command, lane, pid, since when) and writes
 nothing; the other commands wait up to 60 s the same way. It is an `flock`, so a process that dies lets go of it. It
 covers these `pai round` commands on one machine: not `pai paste`, `pai run`, your own `tmux send-keys`, or a command of

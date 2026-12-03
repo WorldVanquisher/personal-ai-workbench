@@ -3,6 +3,7 @@ moment it starts or sends something) and the one stop request a pause sends to e
 a second pause at a chosen point of a launch or a send. Temporary folders; the tmux cases use an isolated tmux server
 and the fake claude of the launch tests, the headless cases a stand-in script."""
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -67,6 +68,20 @@ class Inserted:
         self.thread.join(30)
         case.assertFalse(self.thread.is_alive(), "the inserted pause never ended")
         case.assertIsNone(self.error, self.lines)
+
+
+@contextlib.contextmanager
+def watching_the_lock(when):
+    """An event set when a command for which when(what) holds is about to ask for the dispatch lock."""
+    reached, real = threading.Event(), round_pause.dispatch_lock
+
+    def asked(r, what, *a, **k):
+        if when(what):
+            reached.set()
+        return real(r, what, *a, **k)
+
+    with mock.patch.object(round_pause, "dispatch_lock", asked):
+        yield reached
 
 
 def around(fn, before=None, after=None, when=lambda *a, **k: True):
@@ -419,6 +434,65 @@ class Live(unittest.TestCase):
         self.assertTrue(self.wait_until(lambda: len(self.texts()) == 1 and self.row()["state"] == "idle"), self.row())
         self.assertEqual(self.pause()[0], 0)
         self.assertEqual(self.load()["pause"]["stop_message"]["lanes"], [])
+
+    # -- two launches of one lane ---------------------------------------------------
+    def slow_shell(self, seconds=2.0):
+        """A login shell that takes a while to get to claude."""
+        path = os.path.join(self.tmp, "slowshell")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nsleep %s\nexec %s \"$@\"\n" % (seconds, os.environ["PAI_ROUND_SHELL"]))
+        os.chmod(path, 0o755)
+        os.environ["PAI_ROUND_SHELL"] = path
+
+    def second_launch(self):
+        """-> (fire, finish): another `pai round launch alpha --write` from another thread, and its (code, lines)."""
+        said, out = [], []
+
+        def run():
+            try:
+                out.append(rl.launch(self.load(), self.ln, True, False, 10.0, said.append, tmux=self.tmux))
+            except Exception as e:  # noqa: BLE001
+                out.append(repr(e))
+
+        t = threading.Thread(target=run, daemon=True)
+
+        def fire():
+            with watching_the_lock(lambda what: threading.current_thread() is t) as reached:
+                t.start()
+                self.assertTrue(reached.wait(30), said)  # it has had its first look at the pane and wants the lock
+
+        def finish():
+            t.join(30)
+            self.assertFalse(t.is_alive())
+            return out[0], "\n".join(said)
+
+        return fire, finish
+
+    def one_claude(self, finish, first):
+        code, said = finish()
+        self.assertEqual(first, 0, self.lines)
+        self.assertTrue(self.wait_until(lambda: self.row()["agent_pid"]), self.row())
+        time.sleep(2.5)  # a second window or a respawn would have started claude by now
+        self.assertEqual(len(self.jsonl("starts.jsonl")), 1, said)
+        self.assertEqual(code, 1, said)
+        return said
+
+    def test_a_launch_that_began_during_another_does_not_restart_the_pane(self):
+        self.slow_shell()
+        fire, finish = self.second_launch()
+        with mock.patch.object(rl, "START_SEEN", 0.0, create=True), mock.patch.object(
+                round_guard, "write_settings", around(round_guard.write_settings, after=fire, when=lambda *a: not
+                                                      threading.current_thread().daemon)):
+            first = rl.launch(self.load(), self.ln, True, False, 0.0, self.lines.append, tmux=self.tmux)
+        self.assertIn("another launch of this lane", self.one_claude(finish, first))
+
+    def test_a_launch_that_begins_before_claude_shows_waits_for_it(self):
+        self.slow_shell()
+        fire, finish = self.second_launch()
+        with mock.patch.object(rl, "record_event", around(rl.record_event, after=fire, when=lambda *a: not
+                                                          threading.current_thread().daemon)):
+            first = rl.launch(self.load(), self.ln, True, False, 10.0, self.lines.append, tmux=self.tmux)
+        self.assertIn("appeared while this command waited", self.one_claude(finish, first))
 
     def test_only_the_working_one_of_two_lanes_is_asked(self):
         self.start(busy=True)
