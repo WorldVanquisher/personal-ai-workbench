@@ -12,6 +12,7 @@ Evidence kinds checked separately: process (pid), trust (prompt on screen), inpu
 not, and why), dispatch (pending/sent/delivered/unknown and its evidence) and rc."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from test_workbench import WB, PAI, needs_311, wrapper, lines, alive  # noqa: E402
+from test_workbench import WB, PAI, needs_311, lines, alive  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The settle window (PAI_DISPATCH_SETTLE: a lane must stay ready, with no trust prompt, this long
@@ -31,12 +32,29 @@ TEST_SETTLE = helpers.FAKE_SETTLE
 PRODUCTION_SETTLE = "3"
 
 
+def tmux_fault_wrapper(bindir):
+    """bindir/tmux-fault. Only load-buffer, paste-buffer and send-keys are logged or faulted by
+    fake_tmux.py; it hands every other command to the real tmux unchanged. pai makes dozens of
+    those per command, so a shell passes them on without starting a Python for each."""
+    path = os.path.join(bindir, "tmux-fault")
+    with open(path, "w") as f:
+        f.write('#!/bin/sh\n'
+                'fake() { exec %s %s "$@"; }\n'
+                '[ -n "$FAKE_TMUX_REAL" ] || fake "$@"\n'
+                'for a in "$@"; do\n'
+                '    case $a in load-buffer|paste-buffer|send-keys) fake "$@" ;; esac\n'
+                'done\n'
+                'exec "$FAKE_TMUX_REAL" "$@"\n' % (shlex.quote(sys.executable), shlex.quote(os.path.join(HERE, "fake_tmux.py"))))
+    os.chmod(path, 0o755)
+    return path
+
+
 class Base(WB):
     def setUp(self):
         super().setUp()
         for n in ("a", "b", "c"):
             self.note("task-%s" % n, priority=9 - ord(n) + ord("a"))
-        wrapper(self.bin, "tmux-fault", "fake_tmux.py")
+        tmux_fault_wrapper(self.bin)
         self.env.update(PAI_SWARM_TMUX=os.path.join(self.bin, "tmux-fault"), FAKE_TMUX_REAL=shutil.which("tmux"),
                         PAI_DISPATCH_SETTLE=TEST_SETTLE)
         self.init()
