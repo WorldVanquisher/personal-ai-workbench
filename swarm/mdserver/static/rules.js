@@ -144,8 +144,9 @@
     box.appendChild(el("strong", "批注"));
     const mine = allNotes.filter((n) => n.lane + "/" + n.checkpoint === h.dir);
     mine.forEach((n) => {
-      const d = el("div", null, "note" + (n.current ? "" : " old"));
-      d.appendChild(el("span", n.author + " · " + n.at + (n.current ? "" : " · 写在旧版本上"), "src"));
+      const d = el("div", null, "note" + (n.current && !n.withdrawn ? "" : " old"));
+      d.appendChild(el("span", n.author + " · " + n.at + (n.current ? "" : " · 写在旧版本上") +
+        (n.withdrawn ? " · 已撤回，不要照它做" + (n.replaced_by ? "（改为 " + n.replaced_by + "）" : "") : ""), "src"));
       d.appendChild(document.createTextNode(n.text));
       box.appendChild(d);
     });
