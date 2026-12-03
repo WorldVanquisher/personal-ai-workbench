@@ -377,7 +377,7 @@ class Live(unittest.TestCase):
         self.assertEqual(rl.inject(self.load(), self.ln, "the last block", log=self.lines.append, tmux=self.tmux), 0,
                          self.lines)
         self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
-        code, out, err = self.pause()
+        code, out, err = self.pause("--no-stop-message")  # the stop request is tested in test_round_pause_dispatch
         self.assertEqual(code, 0, out + err)
         self.assertEqual([x["lane"] for x in self.load()["pause"]["pending"]], ["alpha"])
         self.assertEqual([x["lane"] for x in self.status_json()["pending"]], ["alpha"])
@@ -441,7 +441,7 @@ class Live(unittest.TestCase):
 
     def test_now_leaves_a_working_lane_running_and_says_so(self):
         self.start(busy=True)
-        code, out, err = self.pause("--now")
+        code, out, err = self.pause("--now", "--no-stop-message")
         self.assertEqual(code, 1, out + err)
         self.assertIn("NOT STOPPED", out)
         self.assertEqual(self.jsonl("received.jsonl"), [])

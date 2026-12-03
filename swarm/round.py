@@ -9,7 +9,8 @@
     pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
-    pai round pause [--now] [--write]            finish what runs, open nothing new; --now also stops sealed, idle lanes
+    pai round pause [--now] [--write]            open nothing new, ask working lanes to stop after their Block; --now also
+                                                 stops sealed, idle lanes
     pai round resume [--write]                   end the pause and print the order to continue in
     pai round answer LANE --trust yes|no [--write]  the owner answers a lane's folder-trust dialog (no tmux needed)
     pai round metrics [LANE] [--json]            deterministic behaviour metrics of each sealed checkpoint (no JEV)
@@ -688,9 +689,18 @@ def apply_new(p, log):
     if p.get("conflicts") and not p.get("allow_conflicts"):
         raise RoundError("CONFLICT: the worker prompt states a rule two ways: %s; nothing was written (fix LANES.toml or "
                          "the lane text; --allow-conflicts when the check is wrong)" % "; ".join(p["conflicts"]))
-    if os.path.exists(round_path(r["vault"], r["round"])):  # A18: a paused round gets no new lanes, and keeps its record
-        import round_pause
-        round_pause.refuse(load_round(round_path(r["vault"], r["round"])), "pai round new --write")
+    path = round_path(r["vault"], r["round"])
+    if not os.path.exists(path):
+        return _apply_new(p, log)
+    import round_pause
+    existing = load_round(path)
+    with round_pause.dispatch_lock(existing, "pai round new --write"):  # no pause lands while lanes are added
+        round_pause.refuse(existing, "pai round new --write")  # a paused round gets no new lanes, and keeps its record
+        return _apply_new(p, log)
+
+
+def _apply_new(p, log):
+    r = p["round"]
     if p.get("core"):  # before any worktree: a project the core config cannot take refuses the whole write
         core_apply(p["core"], log)
     path = round_path(r["vault"], r["round"])
@@ -984,16 +994,23 @@ def parser():
     sp.add_argument("--write", action="store_true", help="do it (the default only previews)")
     sp.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready for /exit")
     sp.add_argument("--exit-wait", type=float, default=30.0, help="seconds to wait for Claude to exit after /exit")
-    pz = sub.add_parser("pause", help="finish the running work, open nothing new, until resume (preview unless --write)")
+    pz = sub.add_parser("pause", help="open nothing new until resume, and ask working lanes to stop after their Block "
+                        "(preview unless --write)")
     pz.add_argument("round_file", nargs="?")
     pz.add_argument("--now", action="store_true", help="also run pai round stop for every lane whose Claude runs (it ends "
                     "sealed, idle sessions; a working lane is never interrupted)")
     pz.add_argument("--write", action="store_true", help="record the pause (the default only previews)")
-    pz.add_argument("--wait", type=float, default=10.0, help="with --now: seconds to wait for a lane to become ready for /exit")
+    pz.add_argument("--no-stop-message", action="store_true", help="do not ask the working lanes to stop after their current "
+                    "Block (by default each is sent that request once)")
+    pz.add_argument("--lock-wait", type=float, default=60.0, help="seconds to wait for a command that is starting or sending "
+                    "something (the round's dispatch lock) before giving up")
+    pz.add_argument("--wait", type=float, default=10.0, help="seconds to wait for a lane to become ready for the stop request or, "
+                    "with --now, for /exit")
     pz.add_argument("--exit-wait", type=float, default=30.0, help="with --now: seconds to wait for Claude to exit after /exit")
     rm = sub.add_parser("resume", help="end a pause and print the order to continue in (preview unless --write)")
     rm.add_argument("round_file", nargs="?")
     rm.add_argument("--write", action="store_true", help="end the pause (the default only previews)")
+    rm.add_argument("--lock-wait", type=float, default=60.0, help="seconds to wait for the round's dispatch lock before giving up")
     an = sub.add_parser("answer", help="the owner's answer to a lane's folder-trust dialog (preview unless --write)")
     an.add_argument("lane")
     an.add_argument("--trust", required=True, choices=("yes", "no"))

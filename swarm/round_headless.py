@@ -25,6 +25,7 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
 Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
 claude obeys the hooks and the cap, and what it may do in the chosen permission mode, is for the owner to try.
 """
+import contextlib
 import json
 import os
 import signal
@@ -92,6 +93,21 @@ def lock(ln):
         f.close()
         return None
     return f
+
+
+@contextlib.contextmanager
+def claim(r, ln):
+    """The two locks a run starts under: the round's dispatch lock first (so a pause never sees the lane lock of a run it
+    can still refuse), then the lane's. Yields the function that lets go of the dispatch lock once claude is started, or
+    None when a run of this lane is going; the lane's lock is held to the end of the block."""
+    with round_pause.dispatch_lock(r, "pai round launch --headless --write", ln["name"]) as release:
+        round_pause.refuse(r, "pai round launch --headless --write")  # again: no pause can land before the start now
+        held = lock(ln)
+        if held is None:
+            yield None
+            return
+        with held:
+            yield release
 
 
 def running(ln):
@@ -244,11 +260,10 @@ def launch(r, ln, a, cfg, log):
         return 1
     if not a.write:
         return 0
-    held = lock(ln)
-    if held is None:
-        log("  REFUSED: a headless run of this lane is already going")
-        return 1
-    with held:
+    with claim(r, ln) as release:
+        if release is None:
+            log("  REFUSED: a headless run of this lane is already going")
+            return 1
         round_guard.write_settings(r, ln)
         folder = os.path.join(ln["work_dir"], "headless")
         os.makedirs(folder, exist_ok=True)
@@ -266,6 +281,7 @@ def launch(r, ln, a, cfg, log):
                                      start_new_session=True)
             except OSError as e:
                 raise rnd.RoundError("cannot start %s: %s" % (argv[0], e.strerror or e))
+            release()  # claude is started: a pause may be written now, and it sees this run
             def stop(signum, frame):  # a caller that ends us (a tool's own time limit) must not leave claude running
                 raise KeyboardInterrupt
             old = {}

@@ -45,6 +45,7 @@ import round_status as rs
 
 READY_POLL = 0.2
 ENTER_GAP = 0.5
+UNGATED = ("stop", round_pause.STOP_KIND)  # not new work: /exit, and the pause's own request (sent under its lock)
 ID_RE = re.compile(r"\b(R\d+[A-Za-z0-9]*-[A-Z]{2,5}-\d{3})\b")
 
 
@@ -201,33 +202,55 @@ def bracketing(tmux, pane_id, row, allow_unbracketed=False):
                    "not claude, node or codex; add --allow-unbracketed to paste anyway" % (cmd or "the program"))
 
 
+def _already(ln, key, kind, again, log):
+    """True (and said) when this text is on record for this lane and --again was not given."""
+    prev = load_records(ln)["entries"].get(key)
+    if not prev or again:
+        return False
+    log("  NOT SENT: this %s was already %s at %s%s" % (kind, prev["state"], prev.get("at"),
+        "; look at the lane (pai round status) and settle it by hand: an unknown paste is never repeated"
+        if prev["state"] in ("unknown", "sending", "typed") else "; --again sends it once more"))
+    return True
+
+
 def deliver(tmux, ln, text, kind, enter=True, wait=60.0, log=print, queue_ok=False, dry_run=False, r=None, again=False,
             allow_unbracketed=False):
     """Paste `text` once into the lane's Claude, then (enter=True) press Enter after checking again.
-    Returns 0 sent (or a clean dry run), 1 refused / needs a person."""
+    Returns 0 sent (or a clean dry run), 1 refused / needs a person. With `r`, a send that opens new work holds the
+    round's dispatch lock from the last look at the pause and the lane until Enter (not while waiting for the lane)."""
     sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     key = "%s:%s" % (kind, sha[:16])
-    prev = load_records(ln)["entries"].get(key)
-    if prev and not again:
-        log("  NOT SENT: this %s was already %s at %s%s" % (kind, prev["state"], prev.get("at"),
-            "; look at the lane (pai round status) and settle it by hand: an unknown paste is never repeated"
-            if prev["state"] in ("unknown", "sending", "typed") else "; --again sends it once more"))
+    if _already(ln, key, kind, again, log):
         return 1
+    send = lambda row, w, why: _send(tmux, ln, text, kind, sha, key, row, w, why, enter, log, dry_run, r,  # noqa: E731
+                                     allow_unbracketed)
+    locked = bool(r) and not dry_run and kind not in UNGATED
     deadline = time.time() + max(0.0, wait)
     while True:
         row, w = lane_state(tmux, ln)
         ok, final, why = gate(row, queue_ok)
-        if ok or final or time.time() >= deadline:
-            break
-        time.sleep(READY_POLL)
-    if not ok:
-        log("  NOT SENT: %s; nothing was pasted" % why)
-        return 1
-    if r and kind != "stop" and not dry_run:  # A18: also a send that was already waiting when the round was paused
-        rec = round_pause.current(r)
-        if rec:
-            log("  NOT SENT: %s; nothing was pasted" % round_pause.why_refused(r, rec, "sending this %s" % kind))
+        if ok and not locked:
+            return send(row, w, why)
+        if ok:
+            with round_pause.dispatch_lock(r, "sending a %s message" % kind, ln["name"]):
+                rec = round_pause.current(r)  # A18: also a send that was already waiting when the round was paused
+                if rec:
+                    log("  NOT SENT: %s; nothing was pasted" % round_pause.why_refused(r, rec, "sending this %s" % kind))
+                    return 1
+                if _already(ln, key, kind, again, log):
+                    return 1
+                row, w = lane_state(tmux, ln)  # again: waiting for the lock takes time
+                ok, final, why = gate(row, queue_ok)
+                if ok:
+                    return send(row, w, why)
+        if final or time.time() >= deadline:
+            log("  NOT SENT: %s; nothing was pasted" % why)
             return 1
+        time.sleep(READY_POLL)
+
+
+def _send(tmux, ln, text, kind, sha, key, row, w, why, enter, log, dry_run, r, allow_unbracketed):
+    """deliver() once the lane is ready."""
     unbr, how = bracketing(tmux, w["pane_id"], row, allow_unbracketed)
     if not unbr and how != "reported by tmux":
         log("  NOT SENT: %s; nothing was pasted" % how)
@@ -365,19 +388,25 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         if paste_prompt:
             log("  then     paste %s once Claude is idle (bracketed, recorded, never twice)" % (ln.get("prompt_file") or "(no prompt file)"))
         return 0
-    if gpath:
-        round_guard.write_settings(r, ln)  # the lane's own file in its work folder; nothing in the worktree or global settings
-    if w:
-        p = tmux.run("respawn-pane", "-k", "-t", w["pane_id"], "-c", ln["worktree"], cmd)
-    elif tmux.has_session(sess):
-        p = tmux.run("new-window", "-d", "-t", "=" + sess, "-n", win, "-c", ln["worktree"], cmd)
-    else:
-        p = tmux.run("new-session", "-d", "-s", sess, "-n", win, "-c", ln["worktree"], cmd)
-    if p.returncode != 0:
-        raise rnd.RoundError("tmux could not start the window: %s" % p.stderr.strip())
-    log("  started  %s" % ln["tmux_target"])
-    record_event(r, ln["name"], {"kind": "launch", "model": st["model"], "model_source": st["model_source"], "effort": st["effort"],
-                                 "effort_source": st["effort_source"], "add_dirs": add_dirs, "guard": gpath, "state": "started"})
+    with round_pause.dispatch_lock(r, "pai round launch --write", ln["name"]):
+        round_pause.refuse(r, "pai round launch --write")  # again, now that no pause can land before the start
+        row, w = lane_state(tmux, ln)
+        if w and row["agent_pid"]:
+            log("  already running: Claude pid %s appeared while this command waited; nothing was started" % row["agent_pid"])
+            return 1
+        if gpath:
+            round_guard.write_settings(r, ln)  # the lane's own file in its work folder; nothing in the worktree or global settings
+        if w:
+            p = tmux.run("respawn-pane", "-k", "-t", w["pane_id"], "-c", ln["worktree"], cmd)
+        elif tmux.has_session(sess):
+            p = tmux.run("new-window", "-d", "-t", "=" + sess, "-n", win, "-c", ln["worktree"], cmd)
+        else:
+            p = tmux.run("new-session", "-d", "-s", sess, "-n", win, "-c", ln["worktree"], cmd)
+        if p.returncode != 0:
+            raise rnd.RoundError("tmux could not start the window: %s" % p.stderr.strip())
+        log("  started  %s" % ln["tmux_target"])
+        record_event(r, ln["name"], {"kind": "launch", "model": st["model"], "model_source": st["model_source"], "effort": st["effort"],
+                                     "effort_source": st["effort_source"], "add_dirs": add_dirs, "guard": gpath, "state": "started"})
     deadline = time.time() + min(max(wait, 0.0), 15.0)
     while time.time() < deadline:
         row, _ = lane_state(tmux, ln)
