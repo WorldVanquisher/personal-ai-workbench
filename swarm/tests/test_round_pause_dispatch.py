@@ -27,6 +27,7 @@ import round_status as rs  # noqa: E402
 import test_round_pause as _tp  # noqa: E402  (module imports: their tests are not collected twice)
 import test_round_launch as _tl  # noqa: E402
 
+STOP_TEXT = round_pause.STOP_TEXT
 MARK = "【PAI 停下指令】"
 INSIDE = 1.5  # seconds a pause inserted into a dispatch gets before the dispatch goes on
 
@@ -493,6 +494,78 @@ class Live(unittest.TestCase):
                                                           threading.current_thread().daemon)):
             first = rl.launch(self.load(), self.ln, True, False, 10.0, self.lines.append, tmux=self.tmux)
         self.assertIn("appeared while this command waited", self.one_claude(finish, first))
+
+    def test_launch_looks_for_claude_again_under_the_lock(self):
+        holder = hold_lock(self, self.path)
+        out = []
+        t = threading.Thread(target=lambda: out.append(rl.launch(self.load(), self.ln, True, False, 10.0,
+                                                                self.lines.append, tmux=self.tmux)), daemon=True)
+        with watching_the_lock(lambda what: threading.current_thread() is t) as reached:
+            t.start()
+            self.assertTrue(reached.wait(30), self.lines)
+            self.tmux.run("new-session", "-d", "-s", "r9", "-n", "alpha", "-c", self.ln["worktree"],
+                          rl.window_command(self.ln))  # started by hand meanwhile: nothing on record
+            self.assertTrue(self.wait_until(lambda: self.row()["agent_pid"]), self.row())
+            holder.kill()
+            t.join(30)
+        self.assertEqual(out, [1], self.lines)
+        self.assertIn("appeared while this command waited", "\n".join(self.lines))
+        self.assertEqual(len(self.jsonl("starts.jsonl")), 1)
+
+    # -- a send looks again under the lock -------------------------------------------
+    def send_held_up(self, meanwhile):
+        """A send that found its lane ready and then waits for the dispatch lock; meanwhile() runs before it gets it."""
+        holder = hold_lock(self, self.path)
+        looked, out = threading.Event(), []
+        with mock.patch.object(rl, "gate", around(rl.gate, after=looked.set)):
+            t = threading.Thread(target=lambda: out.append(self.send("new work")), daemon=True)
+            t.start()
+            self.assertTrue(looked.wait(20), self.lines)
+            meanwhile()
+            holder.kill()
+            t.join(30)
+        self.assertFalse(t.is_alive())
+        time.sleep(0.5)
+        self.assertEqual((out, self.jsonl("pasted.jsonl")), ([1], []), self.lines)
+        return "\n".join(self.lines)
+
+    def test_a_send_looks_at_the_lane_again_under_the_lock(self):
+        self.start()
+
+        def leave():
+            self.tmux.run("send-keys", "-t", self.ln["tmux_target"], "-l", "/exit")
+            self.tmux.run("send-keys", "-t", self.ln["tmux_target"], "Enter")
+            self.assertTrue(self.wait_until(lambda: self.row()["state"] == "exited"), self.row())
+
+        self.assertIn("NOT SENT: no Claude runs", self.send_held_up(leave))
+        self.assertEqual(rl.load_records(self.ln)["entries"], {})
+
+    def test_a_send_looks_at_the_record_again_under_the_lock(self):
+        self.start()
+        key = "inject:" + rnd.sha256_bytes(b"new work")[:16]
+        said = self.send_held_up(lambda: rl.save_record(self.ln, key, state="sent", pid=1))  # the same text, sent meanwhile
+        self.assertIn("already sent", said)
+
+    def test_a_lane_just_handed_a_message_counts_as_working_before_its_screen_shows_it(self):
+        self.start(busy_after_submit=0)  # the screen is idle again at once
+        pause = Inserted(self.path)
+        with watching_the_lock(lambda what: what.startswith("pai round pause")) as waiting:
+            def insert():
+                pause.fire()
+                self.assertTrue(waiting.wait(30), pause.lines)
+
+            with mock.patch.object(rl.panes, "paste", around(rl.panes.paste, after=insert,
+                                                             when=lambda *a, **k: not pause.thread)):
+                self.assertEqual(self.send(), 0, self.lines)
+        pause.finish(self)
+        self.assertEqual([x["lane"] for x in self.load()["pause"]["stop_message"]["lanes"]], ["alpha"], pause.lines)
+
+    def test_the_worker_prompt_knows_the_stop_request_by_its_opening(self):
+        opening = STOP_TEXT[:STOP_TEXT.index("】") + 1]
+        self.assertEqual(opening, MARK)
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "pai", "prompts", "worker-base.md"),
+                  encoding="utf-8") as f:
+            self.assertIn('例外：收到以"%s"开头的消息' % opening, f.read())
 
     def test_only_the_working_one_of_two_lanes_is_asked(self):
         self.start(busy=True)

@@ -7,8 +7,10 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -17,8 +19,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+import rc  # noqa: E402
 import round as rnd  # noqa: E402
 import round_board  # noqa: E402
+import round_headless  # noqa: E402
+import round_pause  # noqa: E402
 import round_launch as rl  # noqa: E402
 import round_report  # noqa: E402
 import round_status as rs  # noqa: E402
@@ -67,8 +72,11 @@ class Files(unittest.TestCase):
     """No Claude: a round on disk whose lanes have no tmux window."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="prz", dir="/tmp")
+        self.tmp = tempfile.mkdtemp(prefix="prz")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        server = rc.Tmux(os.path.join(self.tmp, "s"))
+        if server.bin:  # a regressed refusal of an interactive launch would leave this test's tmux server behind
+            self.addCleanup(lambda: subprocess.run(server.base + ["kill-server"], capture_output=True))
         clear_env(self, HOME=self.tmp, PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "s"),
                   PAI_ROUND_CLAUDE=os.path.join(self.tmp, "no-claude"))  # a regressed refusal must not start a real one
         vault = os.path.join(self.tmp, "vault")
@@ -291,6 +299,74 @@ class Files(unittest.TestCase):
         rnd.write_round(self.path, paused)
         self.assertFalse(self.load()["pause"]["paused"])
 
+    # -- what counts as working, and who writes the record ------------------------
+    def headless_going(self, name="alpha"):
+        held = round_headless.lock(rnd.lane(self.load(), name))
+        self.addCleanup(held.close)
+
+    def test_a_headless_run_going_is_pending(self):
+        self.headless_going()
+        self.pause("--no-stop-message")
+        self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["pending"]], [("alpha", "headless run")])
+
+    def test_now_lists_a_headless_run_as_not_stopped(self):
+        self.headless_going()
+        code, out, err = cli("pause", self.path, "--now", "--write", "--no-stop-message")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT STOPPED: lane alpha has a headless run going", out)
+        self.assertIn("NOT STOPPED: session(s) still open: alpha", out)
+
+    def test_a_pause_that_read_the_round_before_another_pause_writes_nothing(self):
+        self.headless_going()
+        stale = self.load()  # read before the other pause, as a second command holds it
+        self.pause("--no-stop-message")
+        before, said = self.bytes(), []
+        self.assertEqual(round_pause.pause(stale, write=True, log=said.append), 0, said)
+        self.assertIn("another pause came first", "\n".join(said))
+        self.assertEqual((self.bytes(), len(self.log_lines())), (before, 1), said)
+
+    def test_a_record_that_appears_before_the_write_is_not_replaced(self):
+        # a writer that does not take the dispatch lock (an older PAI): only the check under ROUND.json's own lock sees it
+        real = round_pause._plan_lines
+
+        def other(*a, **k):
+            cur = self.load()
+            cur["pause"] = {"paused": True, "paused_at": "2026-01-01T00:00:00Z", "mode": "finish-block",
+                            "resume_plan": [], "stopped": []}
+            rnd.write_atomic(self.path, rnd.dump_round(cur))
+            return real(*a, **k)
+
+        with mock.patch.object(round_pause, "_plan_lines", other):
+            round_pause.pause(self.load(), write=True, log=lambda s: None, stop_message=False)
+        self.assertEqual(self.load()["pause"]["paused_at"], "2026-01-01T00:00:00Z")
+
+    def test_the_record_is_written_under_the_lock_of_round_json(self):
+        code = ("import fcntl, sys, time\n"
+                "f = open(sys.argv[1], 'a')\n"
+                "fcntl.flock(f, fcntl.LOCK_EX)\n"
+                "print('held', flush=True)\n"
+                "time.sleep(60)\n")
+        p = subprocess.Popen([sys.executable, "-B", "-c", code, self.path + ".lock"], stdout=subprocess.PIPE)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.assertEqual(p.stdout.readline().strip(), b"held")
+        before, writing, real = self.bytes(), threading.Event(), round_pause._plan_lines
+
+        def planned(*a, **k):  # the last thing before the record is written
+            real(*a, **k)
+            writing.set()
+
+        with mock.patch.object(round_pause, "_plan_lines", planned):
+            t = threading.Thread(target=round_pause.pause, args=(self.load(),),
+                                 kwargs={"write": True, "log": lambda s: None, "stop_message": False}, daemon=True)
+            t.start()
+            self.assertTrue(writing.wait(30))
+            t.join(1.5)
+        self.assertEqual((t.is_alive(), self.bytes()), (True, before), "pause wrote ROUND.json without its lock")
+        p.kill()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(self.load()["pause"]["paused"])
+
     # -- where a person sees the pause -------------------------------------------
     def test_status_text_shows_what_is_finished_and_the_order_to_resume_in(self):
         seal_fixture(self.load()["lanes"][0])
@@ -344,6 +420,27 @@ class Files(unittest.TestCase):
         self.assertEqual(writes, [(0, False), (1, True), (4, False), (5, False)], out.getvalue())
         self.assertIn("holding", out.getvalue())
         self.assertIn("resumed", out.getvalue())
+
+    def test_watch_keeps_refreshing_a_paused_round_while_a_lane_works(self):
+        writes, ticks = [], []
+        self.headless_going()
+
+        def write_vault(r, rows, *a, **kw):
+            writes.append(len(ticks))
+            return {}
+
+        def sleep(_):
+            ticks.append(1)
+            if len(ticks) == 1:
+                self.pause("--no-stop-message")
+
+        import argparse
+        import round_vault
+        out = io.StringIO()
+        with mock.patch.object(round_vault, "write_vault", write_vault):
+            rnd.status_watch(argparse.Namespace(watch=1.0, round_file=self.path), out, sleep=sleep, count=4)
+        self.assertEqual(writes, [0, 1, 2, 3], out.getvalue())
+        self.assertNotIn("holding", out.getvalue())
 
     def test_the_round_note_in_the_vault_says_paused(self):
         self.pause()
@@ -493,6 +590,16 @@ class Live(unittest.TestCase):
         self.assertEqual(self.jsonl("received.jsonl"), [])
         self.assertFalse(self.window_gone())
         self.assertEqual(self.load()["pause"]["stopped"], [])
+
+    def test_a_lane_held_by_a_dialog_is_pending(self):
+        self.behave(dialog=True)
+        self.launch()
+        self.assertTrue(self.wait_until(lambda: self.row()["state"] == "blocked-on-dialog"), self.row())
+        code, out, err = self.pause("--no-stop-message")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["pending"]],
+                         [("alpha", "blocked-on-dialog")])
+        self.assertEqual(self.load()["pause"]["resume_plan"][0]["action"], "wait")
 
     def test_now_leaves_a_working_lane_running_and_says_so(self):
         self.start(busy=True)
