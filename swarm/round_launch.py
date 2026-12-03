@@ -516,6 +516,10 @@ def main(a, r, cfg, out):
     if n:  # A7: said beside the message, never added to it: the mastermind reads the draft and sends it
         print("pai round next: %d open review note(s) for lane %s are not in this message: %s" % (
             n, ln["name"], rs.notes_command(r, ln["name"])), file=sys.stderr, flush=True)
+    n = rs.notes_open(r).get("_round", 0)
+    if n:
+        print("pai round next: %d open note(s) on the whole round are not in this message: %s" % (
+            n, rs.notes_command(r, "_round")), file=sys.stderr, flush=True)
     if not a.send:
         return 0
     return inject(r, ln, msg, a.queue_ok, False, False, not a.no_enter, 10.0, log, kind="next",

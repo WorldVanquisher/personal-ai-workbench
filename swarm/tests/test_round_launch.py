@@ -246,7 +246,7 @@ class NextAndNotes(unittest.TestCase):
     """pai-101 (A7): `pai round next` says on stderr that the lane has review notes its message does not carry;
     stdout stays the message alone."""
 
-    def next_output(self, notes):
+    def next_output(self, notes, round_note=False):
         tmp = tempfile.mkdtemp(prefix="prn")
         self.addCleanup(shutil.rmtree, tmp, True)
         folder = os.path.join(tmp, "Agent Inbox", "R9")
@@ -260,6 +260,10 @@ class NextAndNotes(unittest.TestCase):
             with open(os.path.join(nd, "20261203T000000Z-1.md"), "w") as f:
                 f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-B\nauthor: owner\n"
                         "at: 2026-12-03T00:00:00Z\n---\n\nname the test\n")
+        if round_note:
+            import review_notes
+            os.makedirs(folder, exist_ok=True)
+            review_notes.write_round_note(folder, "no new features")
         r = {"round": "R9", "project": "w", "_path": os.path.join(folder, "ROUND.json"),
              "lanes": [{"name": "alpha", "handoff_dir": os.path.join(folder, "alpha"), "work_dir": tmp}]}
         a = type("A", (), {"cmd": "next", "lane": "alpha", "send": False})()
@@ -274,6 +278,12 @@ class NextAndNotes(unittest.TestCase):
         self.assertNotIn("review note", out)
         self.assertIn("1 open review note(s) for lane alpha are not in this message", err)
         self.assertIn("pai agents notes draft %s alpha" % shlex.quote(folder), err)
+
+    def test_open_notes_on_the_whole_round_are_named_too(self):  # A7
+        folder, out, err = self.next_output(False, round_note=True)
+        self.assertNotIn("review note", out)
+        self.assertIn("1 open note(s) on the whole round", err)
+        self.assertIn("pai agents notes draft %s _round" % shlex.quote(folder), err)
 
     def test_no_notes_no_line(self):
         self.assertEqual(self.next_output(False)[2], "")

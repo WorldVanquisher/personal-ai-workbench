@@ -219,6 +219,12 @@
       tr.appendChild(c4);
       tb.appendChild(tr);
     });
+    if (b.round_notes_open) {
+      const tr = el("tr"), td = el("td", "整轮批注 " + b.round_notes_open + " 条还没处理（pai agents notes draft <轮次文件夹> _round）", "muted");
+      td.colSpan = 4;
+      tr.appendChild(td);
+      tb.appendChild(tr);
+    }
   }
   function decisionCard(d) {
     const c = el("article", null, "card");

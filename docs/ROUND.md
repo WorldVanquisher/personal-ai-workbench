@@ -456,7 +456,7 @@ Builds a short resume message from the lane's newest `cp-*/RESTART.md`, falling 
 "下一个是 R6-XXX-NNN"), and the lane's queue. It is printed. `--send` sends it through
 `pai round inject` (same checks, records and Enter; `--no-enter` pastes only). When the lane has open
 review notes, a second line on stderr says how many and gives the `pai agents notes draft` command;
-the notes are not added to the message.
+the notes are not added to the message. Open notes on the whole round (`_round`) get their own such line.
 
 ## pai round stop
 
