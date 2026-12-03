@@ -409,7 +409,7 @@ pai round resume [ROUND.json] [--write]
 
 - 拒绝，什么都不发、不启动（退出码 1，`REFUSED: round R is paused ...`）：`launch --write`（包括 `--headless`、`--paste-prompt`）、`inject`（包括 `--no-enter`）、`next --send`，以及往这一轮里 `new --write`。暂停写入时已经在等 lane 空出来的那次发送，同样什么都不发；
 - 照常可用：预览和 dry run（`launch`、`inject` 的会多一行 `paused`）、不带 `--send` 的 `next`、`inject --clear-draft`、`l2 --write` 和 `prompt render --write`（只写文件）、`stop`、`answer`（owner 的命令），以及所有读取和收取的命令：`status`、`collect`、`report`、`brief`、`metrics`、`budget`、`integrate`、`prplan`、`web`、`log`、`close`；
-- 不给正在跑的 lane 发任何东西。它做完手上这一块，照常封存、照常被收集（`pai queue` 和 `pai handoff seal` 不看暂停状态）；
+- 不给正在跑的 lane 发任何东西。它按自己的 prompt 继续（用 `worker-base` 模板时会做完 queue 里剩下的所有 Block，不只是当前这一块），照常封存、照常被收集（`pai queue` 和 `pai handoff seal` 不看暂停状态），所以暂停并不限制在跑的 lane 还会用多少额度。要让某条 lane 做完当前 Block 就停，暂停之前先把这句话发给它（`pai round inject LANE --file F --queue-ok`；没有用真 agent 试过）。没封存就空闲下来的 lane，暂停期间没法让它去封存：要先 resume；
 - `status`、`report`、`brief`、BOARD.md 和这一轮的 vault 笔记都会写明已暂停；
 - `status --watch` 是 PAI 里唯一会重复跑的东西：还有 lane 在跑时它照常刷新，之后再写一次笔记就停住，直到 resume。停住期间笔记的 `updated` 时间会变旧。PAI 不装任何定时器：你自己的 cron、跑别的事的 systemd 单元、keep-awake，要你自己停、自己开回来。
 

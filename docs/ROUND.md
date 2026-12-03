@@ -481,8 +481,11 @@ round is paused:
 - still working: previews and dry runs (those of `launch` and `inject` add a `paused` line), `next` without `--send`,
   `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's), and everything that reads or collects: `status`, `collect`, `report`, `brief`,
   `metrics`, `budget`, `integrate`, `prplan`, `web`, `log`, `close`;
-- nothing is sent to a lane that is working. It finishes its block, seals and is collected as usual (`pai queue` and
-  `pai handoff seal` do not look at the pause);
+- nothing is sent to a lane that is working. It goes on as its own prompt says (with the `worker-base` template: through
+  every remaining Block of its queue, not only the current one), seals and is collected as usual (`pai queue` and
+  `pai handoff seal` do not look at the pause), so a pause does not limit what a working lane still uses. To have a lane
+  stop after its current Block, send it that instruction before pausing (`pai round inject LANE --file F --queue-ok`; not
+  tried with a real agent). A lane that went idle without sealing cannot be asked to seal while paused: resume first;
 - `status`, `report`, `brief`, BOARD.md and the round's vault note say the round is paused;
 - `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the notes
   once more and holds until the round is resumed. While it holds, the notes' `updated` stamps get old. PAI installs no

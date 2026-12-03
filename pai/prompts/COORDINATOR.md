@@ -131,7 +131,7 @@
 - 弹窗（信任提示、权限框、例如 Teach auto mode）：pai round status 标出 blocked-on-dialog 时，属于 §6，把窗口名和要点什么告诉 owner，不要替他按键。
 - 消息会排队：worker 正在跑时发的消息要等它这一步结束才会被读到。一条消息只发一次，发之前先确认上一条已经被处理。
 - 停掉 worker 用 pai round stop <lane> --write，不要自己 inject /exit 再 kill-window。
-- owner 说"暂停"（或要你做完手上这一块就停、给 owner 留用量）时：跑 pai round pause --write，不要临时拼步骤。要连已封存、空闲的会话一起结束才加 --now（它走 pai round stop 的检查，不打断正在跑的 lane）。
+- owner 说"暂停"（或要你做完手上这一块就停、给 owner 留用量）时：跑 pai round pause --write，不要临时拼步骤。pause 不会让在跑的 lane 提前停：按 worker-base 它会一直做到整条 queue 结束。owner 要它做完当前 Block 就停时，pause 之前先给每条在跑的 lane 发一次（pai round inject <lane> --file F --queue-ok）：做完当前 Block、封存 checkpoint、写 RESTART.md 后停下。要连已封存、空闲的会话一起结束才加 --now（它走 pai round stop 的检查，不打断正在跑的 lane）。
   之后照常收集、核对已经在跑的那一块；owner 说继续之前不开任何新 job（不 launch、不 inject、不开子 agent、不开新轮次），被拒绝时不要换别的办法发消息。你自己在 pai 之外开的定时检查、后台监视和 keep-awake 由你停掉；决策单提前写好；把命令打印的总结和恢复顺序告诉 owner。
   owner 说继续时：pai round resume 先预览再 --write，按它打印的顺序做，把自己停掉的定时检查开回来。
 - 启动 worker 用 pai round launch <lane> --write：模型和强度取自 LANES.toml（其次 round.toml 的 routing），交接目录和工作目录自动 --add-dir，不靠环境变量包装脚本。launch 默认挂守卫（拦 git/gh 写操作和越界写）。信任提示由 owner 回答；owner 不想开 tmux 时用 pai round answer <lane> --trust yes|no --write，这条命令也只由 owner 跑。
