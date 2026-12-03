@@ -539,7 +539,8 @@ def plan_new(a, cfg):
     if core["state"] != "skipped":
         r["core_config"] = {"path": core["path"], "project": core["project"]}
     return {"round": r, "prompts": prompts, "missing": missing, "actions": actions, "core": core, "queues": queues,
-            "conflicts": clashes, "allow_conflicts": bool(getattr(a, "allow_conflicts", False))}
+            "conflicts": clashes, "allow_conflicts": bool(getattr(a, "allow_conflicts", False)),
+            "lane_warnings": ldoc["warnings"] if ldoc else []}
 
 
 def plan_refused(p):
@@ -875,6 +876,7 @@ def render_new(p, write):
     if r.get("lanes_file"):
         lines.append("  lanes       %s  sha256 %s  (%s)" % (r["lanes_file"]["path"], r["lanes_file"]["sha256"][:16],
                                                           r["lanes_file"]["how"]))
+    lines += ["  warning     lanes: %s" % w for w in p.get("lane_warnings") or []]
     import lane_l2
     l2 = lane_l2.preview_lines(r)
     by = {x["lane"]: x for x in p["actions"]}
@@ -1104,7 +1106,8 @@ def main(argv=None):
             p = plan_new(a, cfg)
             if a.json and not a.write:
                 print(json.dumps({"round": p["round"], "actions": p["actions"], "missing": p["missing"],
-                                  "conflicts": p["conflicts"], "note": size_note(p)}, indent=1,
+                                  "conflicts": p["conflicts"], "lane_warnings": p["lane_warnings"],
+                                  "note": size_note(p)}, indent=1,
                                  ensure_ascii=False))
                 return 1 if plan_refused(p) else 0
             print(render_new(p, a.write))
