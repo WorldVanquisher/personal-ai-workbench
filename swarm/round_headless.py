@@ -218,6 +218,7 @@ def launch(r, ln, a, cfg, log):
     log("pai round launch %s --headless%s" % (ln["name"], "" if a.write else "  (preview: add --write)"))
     round_pause.preview_note(r, "launch --headless --write", log)
     add_dirs, l2_refused = rl.l2_gate(r, ln, log, a.allow_stale_l2)
+    add_dirs = rl.add_round_docs(r, cfg, add_dirs, log)
     st = rl.launch_settings(r, ln, cfg)
     session, text = prompt_text(r, ln, a.resume)
     gpath = round_guard.settings_path(ln)

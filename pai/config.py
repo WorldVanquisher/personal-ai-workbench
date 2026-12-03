@@ -490,6 +490,10 @@ ROUND_FIELDS = {
     "budget": {
         "jev_usd_per_mtok": Field("float:0:1000", 0.042, False, "JEV price per million tokens, USD"),
     },
+    "run": {
+        "add_round_docs": Field("bool", False, False, "give every lane --add-dir for the round's state folder and the prompt "
+                                "library (a12 F2)"),
+    },
     "headless": {
         "max_budget_usd": Field("float:0.01:1000", None, False, "cap of one `pai round launch --headless` run, USD "
                                 "(PFX-011; the flag wins)"),
@@ -604,6 +608,8 @@ def _value_problem(kind, v):
             return "contains a password: give the URL without it (Git's credential helper keeps it)"
     if name == "branch" and not BRANCH.match(v):
         return f"must be a branch name such as main (got {v!r})"
+    if name == "bool" and not isinstance(v, bool):
+        return f"must be true/false (got {_typename(v)})"
     if name in ("relpaths", "strs", "paths", "lanes"):
         if not isinstance(v, list):
             return f"must be a list (got {_typename(v)})"
@@ -736,7 +742,8 @@ def check_round(text, path="round.toml"):
     if bad:
         return [bad]
     lines = line_map(text)
-    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget", "headless"))
+    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget", "headless",
+                                                       "run"))
     for name, body in (data.get("project") or {}).items() if isinstance(data.get("project"), dict) else ():
         p = ("project", name)
         if not ROUND_PROJECT.match(name):

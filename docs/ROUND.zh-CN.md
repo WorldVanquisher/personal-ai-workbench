@@ -96,6 +96,8 @@
 每条 lane 的 model 和 effort（R7-RUL-028）：`[routing.lanes.NAME] model = "...", effort = "..."`，或者 `[routing]` 下的 `default_model` / `default_effort`；
 LANES.toml 里 lane 自己的 `model` / `effort` 优先于这两者。
 
+默认情况下，lane 在自己的 worktree 之外只能碰 `add_dirs` 里写的目录（交接目录和工作目录），所以读不到本轮的 INTAKE.md、DECISIONS.md 和 prompt 库里的格式文件。`[run] add_round_docs = true` 会给 `pai round launch` 起的每条 lane（开窗口的和 `--headless` 的）加上本轮状态目录和 prompt 库（vault 里项目的 `PAI/prompts`，没有就用包里自带的）的 `--add-dir`。默认关，因为状态目录里还有其他所有 lane 的交接和批注。守卫允许写的目录不变；用 `--no-guard` 时 lane 在那里也能写，launch 会提醒。规则页上"worker 看到什么"的目录列表不显示这两个目录。
+
 worker prompt 写项目名，`{{REPO_URL}}` 处写远端地址（去掉用户名和密码）。`origin_url` 是本机目录时，只写目录名并提示用 `git remote get-url origin` 查，所以 prompt 第一行不带家目录路径。
 
 ```toml

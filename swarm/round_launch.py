@@ -301,6 +301,26 @@ def l2_gate(r, ln, log, allow_stale_l2=False):
     return [d for d in dirs if os.path.isdir(d)], bool(errors) and not allow_stale_l2
 
 
+def add_round_docs(r, cfg, add_dirs, log, guard=True):
+    """`add_dirs` plus, only when round.toml says `[run] add_round_docs = true` (a12 F2; off by default), the round's state
+    folder (INTAKE.md, DECISIONS.md; also every lane's handoffs and the review notes) and the prompt library (the format
+    files a worker prompt names). The guard's writable folders do not change."""
+    on = ((cfg or {}).get("run") or {}).get("add_round_docs", False)
+    if not isinstance(on, bool):
+        raise rnd.RoundError("round.toml [run] add_round_docs must be true or false, not %r" % (on,))
+    if not on:
+        return add_dirs
+    import round_prompt
+    out = list(add_dirs)
+    for d in (r.get("state_dir"), round_prompt.library_dir(r)):
+        if d and os.path.isdir(d) and d not in out:
+            out.append(d)
+            log("  add-dir  %s (round.toml [run] add_round_docs)" % d)
+    if not guard:
+        log("  WARNING  the guard is off, so the lane can also write in the folders add_round_docs adds")
+    return out
+
+
 def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False, cfg=None,
            guard=True):
     if write:
@@ -316,6 +336,7 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
     log("pai round launch %s%s" % (ln["name"], "" if write else "  (preview: add --write)"))
     round_pause.preview_note(r, "launch --write", log)
     add_dirs, l2_refused = l2_gate(r, ln, log, allow_stale_l2)
+    add_dirs = add_round_docs(r, cfg, add_dirs, log, guard)
     st = launch_settings(r, ln, cfg)
     import round_guard
     gpath = round_guard.settings_path(ln) if guard else None

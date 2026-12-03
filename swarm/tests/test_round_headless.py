@@ -70,6 +70,19 @@ class Headless(L2Fixture):
             self.assertIn("budget", err)
         self.assertEqual(self.calls(), [])
 
+    def test_round_toml_can_add_the_round_documents(self):  # a12 F2
+        cfg = os.path.join(self.tmp, "docs.toml")
+        with open(cfg, "w") as f:
+            f.write("[run]\nadd_round_docs = true\n")
+        state = os.path.dirname(self.file)
+        code, out, err = self.go("--max-budget-usd", "2")
+        self.assertNotIn("--add-dir %s " % state, out)
+        code, out, err = self.run_round("--config", cfg, "launch", "alpha", "--round-file", self.file, "--headless",
+                                        "--max-budget-usd", "2")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("--add-dir %s " % state, out)
+        self.assertEqual(self.calls(), [])
+
     def test_the_preview_starts_nothing(self):
         code, out, err = self.go("--max-budget-usd", "2")
         self.assertEqual(code, 0, out + err)

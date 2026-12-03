@@ -101,6 +101,13 @@ way, `github` may then be left out, and ROUND.json records `origin_url`.
 Model and effort per lane (R7-RUL-028): `[routing.lanes.NAME] model = "...", effort = "..."`, or `default_model` / `default_effort`
 under `[routing]`; a lane's `model` / `effort` in LANES.toml wins over both.
 
+By default a lane reaches, outside its worktree, only the folders its `add_dirs` names (the handoff and work folders), so it cannot
+read the round's INTAKE.md and DECISIONS.md or the prompt library's format files. `[run] add_round_docs = true` gives every lane
+`pai round launch` starts (with a window or `--headless`) `--add-dir` for the round's state folder and the prompt library (the
+project's `PAI/prompts` in the vault, else the packaged one). It is off by default because the state folder also holds every other
+lane's handoffs and the review notes. The guard's writable folders do not change; with `--no-guard` the lane can write there too,
+and the launch says so. The rules page's "what a worker sees" list does not show these two folders.
+
 A worker prompt names the project and, as `{{REPO_URL}}`, its remote without any user name or password. For an `origin_url` that is a
 folder on this machine it names only the folder's name and says `git remote get-url origin`, so the prompt's first line carries no
 home-folder path.
