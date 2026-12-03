@@ -5,6 +5,7 @@ Checks:
 - bundle integrity (SHA256SUMS and MANIFEST.json, when this is a release
   bundle; the package RECORD, when this is an installed package);
 - the configuration file, and each project's registered roots and sources;
+- where the JEV usage ledger is and which variable decided it (the file is not opened);
 - with --agents, which agent executables are on PATH.
 
 It never launches, authenticates, installs or probes anything remote: agent
@@ -298,6 +299,25 @@ def check_manual(r, key, repo, vault=None):
         r.ok(f"{key}: mastermind manual installed in CLAUDE.local.md")
 
 
+def usage_ledger():
+    """(path, source) of the JEV usage ledger, decided as swarm/jev.py's usage_log_path() decides it (repeated here
+    because this module also ships without the workbench). Looks at two variables; opens nothing."""
+    path = os.environ.get("PAI_JEV_USAGE_LOG")
+    if path:
+        return os.path.expanduser(path), "PAI_JEV_USAGE_LOG"
+    home = os.environ.get("PAI_SWARM_HOME")
+    return (os.path.join(os.path.expanduser(home or os.path.join("~", ".cache", "pai-swarm")), "jev-usage.jsonl"),
+            "PAI_SWARM_HOME" if home else "the default")
+
+
+def ledger_line():
+    """Doctor's line about the ledger. It follows neither PAI_HOME nor the other pai folders (F15), so at the default
+    place the line also says how a test or a rehearsal keeps its lines out of it."""
+    path, source = usage_ledger()
+    note = "; tests and rehearsals: set PAI_SWARM_HOME or PAI_JEV_USAGE_LOG first" if source == "the default" else ""
+    return "JEV usage ledger: %s (from %s%s)" % (path, source, note)
+
+
 def config_rows(cwd=None):
     """The strict configuration check as rows of the workbench's `pai doctor` table ({tool, used_by, state, detail,
     fix}); fix's workbench.cmd_doctor adds them with one line (init proposal). Reads only."""
@@ -331,6 +351,7 @@ def run(config_path=None, project=None, agents=False):
     check_bundle(r)
     check_config(r, config_path, project)
     check_others(r, config_path, project)
+    r.info(ledger_line())
     if agents:
         check_agents(r)
     r.lines.append(f"\n{'NO PROBLEMS FOUND' if not r.problems else str(r.problems) + ' PROBLEM(S) FOUND'}")

@@ -180,6 +180,20 @@ def repair(tool, plat):
     return None, "; ".join(problems) or "no installer for it here"
 
 
+def ledger_detail():
+    """Where pai appends JEV usage lines and which setting decided it. The ledger follows neither PAI_HOME nor the
+    other pai folders (F15), so at the default place this also says how a test or a rehearsal stays out of it. Only
+    the place is named: the file is not opened."""
+    import jev
+    if os.environ.get("PAI_JEV_USAGE_LOG"):
+        source = "PAI_JEV_USAGE_LOG"
+    elif os.environ.get("PAI_SWARM_HOME"):
+        source = "PAI_SWARM_HOME"
+    else:
+        source = "the default; tests and rehearsals: set PAI_SWARM_HOME or PAI_JEV_USAGE_LOG first"
+    return "usage ledger %s (from %s)" % (jev.usage_log_path(), source)
+
+
 def check(agent_names=("claude",), agents_essential=True):
     """[{tool, used_by, state, detail, fix, need}] with state ok | missing | not-logged-in | rc-not-ready | unknown |
     info, and need essential | optional | later | info. Backend rows also carry `capabilities` and `gaps`.
@@ -194,6 +208,7 @@ def check(agent_names=("claude",), agents_essential=True):
     add("platform", "-", "info", "%s%s, %s; package manager %s; worker backend %s" % (
         plat["system"], " (%s %s)" % (plat["distro"], plat["version"] or "") if plat["distro"] else "", plat["arch"],
         plat["manager"] or "none (%s)" % plat["why"], plat["backend"] or "NONE: " + plat["backend_note"]))
+    add("jev ledger", "pai jev", "info", ledger_detail())
     tools = list(CORE) + [(a, AGENT_USE.get(a, "agent lanes")) for a in agent_names]
     for tool, used_by in tools:
         if tool == "ps" and plat["system"] == "windows":
