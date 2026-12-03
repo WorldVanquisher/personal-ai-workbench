@@ -58,7 +58,8 @@ class Files(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="prz", dir="/tmp")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        clear_env(self, HOME=self.tmp, PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "s"))
+        clear_env(self, HOME=self.tmp, PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "s"),
+                  PAI_ROUND_CLAUDE=os.path.join(self.tmp, "no-claude"))  # a regressed refusal must not start a real one
         vault = os.path.join(self.tmp, "vault")
         state = os.path.join(vault, "Agent Inbox", "R9")
         os.makedirs(state)
