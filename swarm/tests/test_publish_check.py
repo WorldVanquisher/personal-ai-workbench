@@ -348,6 +348,39 @@ class ReleaseNotes(helpers.Fixture):
         self.assertEqual(os.stat(real).st_mode & 0o777, 0o640)
         self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith(".")], [])
 
+    def test_a_failed_write_names_the_files_already_rewritten(self):
+        old = self.three("feat: a")
+        self.write("%s\n" % self.short(old[0]))
+        second = os.path.join(self.tmp, "second.md")
+        with open(second, "w") as f:
+            f.write("%s\n" % self.short(old[0]))
+        self.rebase()
+        result = publish_check.check_release_notes(self.repo, "main..feature", [self.notes, second])
+        real = os.replace
+
+        def replace(src, dst):
+            if dst == os.path.realpath(second):
+                raise PermissionError(13, "Permission denied")
+            real(src, dst)
+
+        with mock.patch.object(publish_check.os, "replace", replace):
+            with self.assertRaises(publish_check.CannotInspect) as cm:
+                publish_check.fix_release_notes(result)
+        self.assertIn("already rewritten: %s" % self.notes, str(cm.exception))
+
+    def test_a_session_link_in_an_old_subject_is_not_echoed(self):
+        old = self.three("feat: see " + SESSION)
+        self.write("%s\n" % self.short(old[0]))
+        for reword in (False, True):
+            if reword:
+                git(self.repo, "commit", "-q", "--amend", "-m", "feat: other")
+            else:
+                self.rebase()
+            for extra in ((), ("--json",)):
+                p = self.run_notes(*extra)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertNotIn(SESSION, p.stdout + p.stderr)
+
     def test_session_links_are_neither_echoed_nor_rewritten(self):
         self.three()
         self.write("https://claude.ai/chat/0b0c1d2e-aaaa-bbbb-cccc-000000000000\n" + SESSION + "\n")

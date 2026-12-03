@@ -292,6 +292,7 @@ def _judge(repo, word, history, published, by_subject, rng):
 
 def fix_release_notes(result):
     """Write the unambiguous replacements into the files and mark those entries "fixed"."""
+    written = []
     for path, text in result["texts"].items():
         todo = [f for f in result["stale"] if f["file"] == path and f["replacement"]]
         if not todo:
@@ -308,7 +309,9 @@ def fix_release_notes(result):
         except OSError as e:
             if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
-            raise CannotInspect("cannot write %s: %s" % (path, e.strerror))
+            done = "; already rewritten: %s" % ", ".join(written) if written else ""
+            raise CannotInspect("cannot write %s: %s%s" % (path, e.strerror, done))
+        written.append(path)
         for f in todo:
             f["fixed"] = True
 
