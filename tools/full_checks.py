@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""The full local checks of one commit, in one command, before a review or a release.
+
+    python3 -B tools/full_checks.py --repo REPO --base BASE --ref REF
+        [--work DIR] [--tests MODULE ...] [--only STEP] [--skip STEP] [--json]
+
+REF is exported with `git archive` into WORK/src (then `git init -q` there), so the checks see exactly the
+commit: no uncommitted or untracked file. Every step runs that copy's own tools in a clean environment: only
+HOME (an empty folder in WORK), PATH (--path), LANG=C.UTF-8 and TERM=dumb, so no pai, agent, git or key
+variable of the caller reaches it. REPO is only read: its working tree, index and refs are not changed.
+
+Steps, in order (each one's full output goes to WORK/logs/<step>.log):
+  publish-check     swarm/publish_check.py on the commits BASE..REF                       needs git
+  verify            tools/verify.py (a step it skips itself is counted in its line)
+  strict-tests      tools/strict_unittest.py tests
+  strict-workbench  tools/strict_unittest.py swarm/tests --jobs 4                        needs git, tmux
+  nogit-tests       unittest discover -s tests, with a PATH that holds the programs of
+                    --path except git, tmux, gh and uv (like a userspace without them)
+  inventory         tools/command_inventory.py --check-examples
+  unittests         python3 -m unittest MODULE ...                                       needs --tests
+  smoke             tools/real_agent_smoke.sh --fake (the fake agent; free)              needs bash, git
+  rehearsal         tools/worktree_rehearsal.py --publish (local remote, fake gh)        needs git
+  doc-check         tools/doc_check.py --schema docs/frontmatter.schema.json
+  diff-check        git diff --check BASE REF, in REPO                                   needs git
+
+Each step ends as PASS, FAIL or SKIPPED with the reason (a missing program or a tool the commit does not
+have, --only, --skip, no --tests). A failed step does not stop the others. A skipped step was not checked.
+--only and --skip take step names, may be repeated and may hold a comma-separated list.
+
+WORK must be new or empty and outside the repository (default: a new folder under the temporary folder); it is
+kept, with report.json (what --json prints). Paths are printed from ~ or $TMPDIR, never as other absolute
+paths, and no environment value is printed; the logs hold the tools' own output as it is.
+
+Exit: 0 no step failed and at least one passed; 1 a step failed, or nothing was checked; 2 cannot start;
+130 interrupted. Linux and macOS only. A process a step puts in a session of its own (a tmux server) is not
+stopped by --timeout or Ctrl-C.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from strict_unittest import default_sigint  # noqa: E402
+
+DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+NOT_IN_NOGIT = ("git", "tmux", "gh", "uv", "uvx")  # and git-*
+SOCKET_MAX = 107  # sun_path is 108 bytes on Linux, with the closing NUL
+
+RAN = r"^(Ran \d+ tests?) in "
+VERDICT = r"^((?:OK|FAILED)(?: \(.*\))?)$"
+STRICT = r"^(strict_unittest: (?:OK|FAILED).*)$"
+PARALLEL = r"^(strict_unittest: (?:OK \(\d+ modules|FAILED \(modules).*)$"  # not one module's own line
+
+# name, the tool of the commit it runs (None: not a file of the commit), programs it needs, summary lines
+STEPS = (
+    ("publish-check", "swarm/publish_check.py", ("python3", "git"),
+     (r"^(publication check: OK, no AI attribution in \d+ item\(s\))", r"^(publication check: (?!OK).*)")),
+    ("verify", "tools/verify.py", ("python3",), (r"^(verify: \d+ passed, \d+ failed, \d+ skipped)",)),
+    ("strict-tests", "tools/strict_unittest.py", ("python3",), (RAN, VERDICT, STRICT)),
+    ("strict-workbench", "tools/strict_unittest.py", ("python3", "git", "tmux"), (RAN, PARALLEL)),
+    ("nogit-tests", "tests", ("python3",), (RAN, VERDICT)),
+    ("inventory", "tools/command_inventory.py", ("python3",), (r"^(examples: .*)",)),
+    ("unittests", None, ("python3",), (RAN, VERDICT)),
+    ("smoke", "tools/real_agent_smoke.sh", ("python3", "bash", "git"), (r"^(result: .*)",)),
+    ("rehearsal", "tools/worktree_rehearsal.py", ("python3", "git"),
+     (r"^(Rehearsal complete: .*|REHEARSAL FAILED.*)",)),
+    ("doc-check", "tools/doc_check.py", ("python3",), (r"^(doc_check: .*)",)),
+    ("diff-check", None, ("git",), ()),
+)
+NAMES = tuple(s[0] for s in STEPS)
+
+
+class CannotStart(Exception):
+    pass
+
+
+def under(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def roots(path):
+    """The spellings of a folder (as given and with links resolved), longest first."""
+    return sorted({os.path.abspath(path), os.path.realpath(path)}, key=len, reverse=True)
+
+
+def show(path):
+    """PATH as it may be printed: from ~, from $TMPDIR, relative to here, or its last name only."""
+    real = os.path.realpath(path)
+    home = os.path.expanduser("~")
+    for base, label in ((home, "~"), (tempfile.gettempdir(), "$TMPDIR")):
+        if base and base != os.sep:
+            for p in (os.path.abspath(path), real):
+                for r in roots(base):
+                    if under(p, r):
+                        return label + p[len(r):]
+    rel = os.path.relpath(real)
+    return rel if not rel.startswith("..") else ".../" + os.path.basename(real)
+
+
+def scrub(text, work):
+    """A line of a tool's output as it may be printed: no absolute path other than below ~ or $WORK."""
+    for folder, label in ((work, "$WORK"), (os.path.expanduser("~"), "~")):
+        for r in roots(folder):
+            if r != os.sep:
+                text = re.sub(re.escape(r) + r"(?![\w.-])", lambda m: label, text)
+    return re.sub(r"""(?<![\w.~$/-])/[^\s'"():,;=\[\]]+""", "<path>", text)
+
+
+def summary(log, patterns):
+    """The last line of LOG matching each of PATTERNS, joined."""
+    found = []
+    for pat in patterns:
+        hits = re.findall(pat, log, re.M)
+        if hits:
+            found.append(hits[-1].strip())
+    return "; ".join(found)
+
+
+def git(program, repo, env, *args, **kw):
+    return subprocess.run([program, "-C", repo] + list(args), env=env, stdin=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, **dict({"stdout": subprocess.PIPE}, **kw))
+
+
+def commit_of(program, repo, env, option, name):
+    p = git(program, repo, env, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}")
+    if p.returncode != 0:
+        raise CannotStart("%s %s is not a commit of the repository" % (option, name))
+    return p.stdout.decode().strip()
+
+
+def repository_folders(program, repo, env):
+    """Every folder the repository owns: its git folder and all its worktrees."""
+    found = []
+    for flag in ("--absolute-git-dir", "--git-common-dir", "--show-toplevel"):
+        p = git(program, repo, env, "rev-parse", flag)
+        if p.returncode == 0 and p.stdout.strip():
+            found.append(os.path.join(os.path.abspath(repo), os.fsdecode(p.stdout.rstrip(b"\n"))))
+    p = git(program, repo, env, "worktree", "list", "--porcelain")
+    if p.returncode != 0:
+        raise CannotStart("--repo %s is not a git repository" % show(repo))
+    found += [os.fsdecode(line[9:]) for line in p.stdout.split(b"\n") if line.startswith(b"worktree ")]
+    return [os.path.realpath(f) for f in found]
+
+
+def export(program, repo, env, sha, work, src):
+    """The files of commit SHA in the new folder SRC, which is then an empty git repository."""
+    tar = os.path.join(work, "src.tar")
+    with open(tar, "wb") as f:
+        p = git(program, repo, env, "archive", "--format=tar", sha, stdout=f)
+    if p.returncode != 0:
+        raise CannotStart("git archive failed (exit %d)" % p.returncode)
+    os.makedirs(src)
+    with tarfile.open(tar) as t:
+        if hasattr(tarfile, "tar_filter"):
+            t.extractall(src, filter="tar")
+        else:
+            t.extractall(src)
+    os.remove(tar)
+    if git(program, src, env, "init", "-q").returncode != 0:
+        raise CannotStart("git init in the exported copy failed")
+
+
+def nogit_path(path, folder):
+    """FOLDER with a link to every program on PATH except git, tmux, gh and uv; the first one of a name wins."""
+    os.makedirs(folder)
+    for d in path.split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            full, link = os.path.join(os.path.abspath(d), name), os.path.join(folder, name)
+            if name in NOT_IN_NOGIT or name.startswith("git-") or os.path.lexists(link):
+                continue
+            if os.path.isfile(full) and os.access(full, os.X_OK):
+                os.symlink(full, link)
+    return folder
+
+
+def verify_folder(work):
+    """Where verify keeps its files: WORK/pv, or a short folder in /tmp when tmux's socket there would not fit."""
+    folder = os.path.join(work, "pv")
+    if len(os.fsencode(os.path.join(folder, "tmp", "tmux-%d" % os.getuid(), "default"))) <= SOCKET_MAX:
+        return folder
+    return os.path.join(tempfile.mkdtemp(prefix="pai-pv-", dir="/tmp"), "pv")
+
+
+def command(name, a, work, repo, base, sha):
+    py = ["python3", "-B"]
+    return {
+        "publish-check": lambda: py + ["swarm/publish_check.py", "--repo", repo, "--range", "%s..%s" % (base, sha)],
+        "verify": lambda: py + ["tools/verify.py", "--work", verify_folder(work)],
+        "strict-tests": lambda: py + ["tools/strict_unittest.py", "tests"],
+        "strict-workbench": lambda: py + ["tools/strict_unittest.py", "swarm/tests", "--jobs", "4"],
+        "nogit-tests": lambda: py + ["-W", "error::ResourceWarning", "-m", "unittest", "discover", "-s", "tests"],
+        "inventory": lambda: py + ["tools/command_inventory.py", "--check-examples"],
+        "unittests": lambda: py + ["-m", "unittest"] + a.tests,
+        "smoke": lambda: ["bash", "tools/real_agent_smoke.sh", "--fake"],
+        "rehearsal": lambda: py + ["tools/worktree_rehearsal.py", "--publish", "--dir", os.path.join(work, "wtr")],
+        "doc-check": lambda: py + ["tools/doc_check.py", "--schema", "docs/frontmatter.schema.json"],
+        "diff-check": lambda: ["git", "-C", repo, "diff", "--check", base, sha],
+    }[name]()
+
+
+def stop_group(proc, first):
+    """Stop the step and everything it started in its process group: FIRST, then SIGKILL."""
+    for sig, wait in ((first, 5), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        try:
+            proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            continue
+    proc.wait()
+
+
+def run(argv, cwd, env, log, timeout):
+    """The exit status of ARGV with its output in the file LOG, or a text saying why there is none."""
+    with open(log, "wb") as f:
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            f.write(("cannot start: %s\n" % e).encode())
+            return "cannot start (%s)" % e.strerror
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_group(proc, signal.SIGTERM)
+            return "timeout after %ds" % timeout
+        except KeyboardInterrupt:
+            stop_group(proc, signal.SIGINT)
+            raise
+        stop_group(proc, signal.SIGKILL)  # whatever the step left running in its group
+        return rc
+
+
+def names(parser, option, values):
+    out = [n for v in values or () for n in v.split(",") if n]
+    unknown = [n for n in out if n not in NAMES]
+    if unknown:
+        parser.error("%s: no step called %s (steps: %s)" % (option, ", ".join(unknown), ", ".join(NAMES)))
+    return out
+
+
+def parse(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
+    ap.add_argument("--repo", required=True, help="the repository or worktree that holds the commits (only read)")
+    ap.add_argument("--base", required=True, help="the commit REF is compared with (publish-check, diff-check)")
+    ap.add_argument("--ref", required=True, help="the commit to check")
+    ap.add_argument("--work", help="a new or empty folder outside the repository, kept (default: a new temporary one)")
+    ap.add_argument("--tests", nargs="+", action="extend", default=[], metavar="MODULE",
+                    help="unittests step: extra test modules to run by name")
+    ap.add_argument("--only", action="append", metavar="STEP", help="run only these steps")
+    ap.add_argument("--skip", action="append", metavar="STEP", help="do not run these steps")
+    ap.add_argument("--path", default=DEFAULT_PATH, help="PATH of the steps (default: %(default)s)")
+    ap.add_argument("--timeout", type=int, default=3600, help="seconds each step may take (default: %(default)s)")
+    ap.add_argument("--json", action="store_true", help="print the report as JSON; progress goes to stderr")
+    a = ap.parse_args(argv)
+    a.only, a.skip = names(ap, "--only", a.only), names(ap, "--skip", a.skip)
+    if a.timeout <= 0:
+        ap.error("--timeout takes a number of seconds above 0")
+    return a
+
+
+def prepare(a):
+    """(git, repo, base, ref, work, env): everything checked before a folder is made."""
+    if os.name != "posix":
+        raise CannotStart("this tool needs Linux or macOS")
+    path = os.pathsep.join(os.path.abspath(d) for d in a.path.split(os.pathsep) if d)
+    program = shutil.which("git", path=path) if path else None
+    if not program:
+        raise CannotStart("git is not on the steps' PATH (--path); the commit cannot be exported")
+    repo = os.path.abspath(a.repo)
+    if not os.path.isdir(repo):
+        raise CannotStart("--repo %s is not a folder" % show(repo))
+    env = {"HOME": os.devnull, "PATH": path, "LANG": "C.UTF-8", "TERM": "dumb"}
+    folders = repository_folders(program, repo, env)
+    base = commit_of(program, repo, env, "--base", a.base)
+    sha = commit_of(program, repo, env, "--ref", a.ref)
+    if a.work:
+        work = os.path.abspath(a.work)
+        if any(under(os.path.realpath(work), f) for f in folders):
+            raise CannotStart("--work %s is inside the repository; give a folder outside it" % show(work))
+        if os.path.lexists(work) and (not os.path.isdir(work) or os.listdir(work)):
+            raise CannotStart("--work %s exists and is not an empty folder" % show(work))
+        os.makedirs(work, exist_ok=True)
+    else:
+        work = tempfile.mkdtemp(prefix="pai-full-")
+    env["HOME"] = os.path.join(work, "home")
+    return program, repo, base, sha, work, env
+
+
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def main(argv=None):
+    default_sigint()
+    a = parse(argv)
+    try:
+        program, repo, base, sha, work, env = prepare(a)
+        os.makedirs(env["HOME"])
+        logs, src = os.path.join(work, "logs"), os.path.join(work, "src")
+        os.makedirs(logs)
+        export(program, repo, env, sha, work, src)
+    except CannotStart as e:
+        print("full_checks: cannot start: %s" % e, file=sys.stderr)
+        return 2
+    except (OSError, tarfile.TarError) as e:
+        print("full_checks: cannot start: %s" % (getattr(e, "strerror", None) or type(e).__name__), file=sys.stderr)
+        return 2
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, interrupt)
+
+    out = sys.stderr if a.json else sys.stdout
+
+    def say(text):
+        print(text, file=out, flush=True)
+
+    say("full checks of %s (base %s) in %s" % (sha[:12], base[:12], show(work)))
+    rows, interrupted = [], False
+    for name, tool, needs, patterns in STEPS:
+        result, detail, seconds, log = "SKIPPED", "", None, None
+        lacking = [n for n in needs if not shutil.which(n, path=env["PATH"])]
+        if interrupted:
+            detail = "interrupted"
+        elif a.only and name not in a.only:
+            detail = "not in --only"
+        elif name in a.skip:
+            detail = "--skip"
+        elif name == "unittests" and not a.tests:
+            detail = "no modules named (--tests MODULE ...)"
+        elif tool and not os.path.exists(os.path.join(src, tool)):
+            detail = "not in this commit: %s" % tool
+        elif lacking:
+            detail = "not on PATH: %s" % ", ".join(lacking)
+        else:
+            say("... %s" % name)
+            log = "logs/%s.log" % name
+            t0 = time.time()
+            try:
+                step_env = env
+                if name == "nogit-tests":
+                    step_env = dict(env, PATH=nogit_path(env["PATH"], os.path.join(work, "nogit-bin")))
+                rc = run(command(name, a, work, repo, base, sha), src, step_env, os.path.join(work, log), a.timeout)
+            except KeyboardInterrupt:
+                rc, interrupted = "interrupted", True
+            except OSError as e:
+                rc = "cannot prepare the step (%s)" % e.strerror
+            seconds = round(time.time() - t0, 1)
+            result = "PASS" if rc == 0 else "FAIL"
+            try:
+                with open(os.path.join(work, log), errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text, log = "", None
+            told = scrub(summary(text, patterns), work)[:240]
+            if result == "PASS":
+                detail = told
+            else:
+                why = "exit %s" % rc if isinstance(rc, int) else rc
+                detail = "; ".join(x for x in (why, told, "see %s" % log if log else "") if x)
+        rows.append({"step": name, "result": result, "detail": detail, "seconds": seconds, "log": log})
+        took = "" if seconds is None else "%.0fs  " % seconds
+        say("%-7s %-16s %s%s" % (result, name, took, detail))
+
+    count = {r: sum(x["result"] == r for x in rows) for r in ("PASS", "FAIL", "SKIPPED")}
+    ok = not interrupted and not count["FAIL"] and count["PASS"] > 0
+    report = {"ok": ok, "interrupted": interrupted, "ref": sha, "base": base, "work": show(work),
+              "passed": count["PASS"], "failed": count["FAIL"], "skipped": count["SKIPPED"], "steps": rows}
+    text = json.dumps(report, indent=1) + "\n"
+    with open(os.path.join(work, "report.json"), "w", encoding="utf-8") as f:
+        f.write(text)
+    say("\nfull checks of %s: %d passed, %d failed, %d skipped   (logs: %s)" % (
+        sha[:12], count["PASS"], count["FAIL"], count["SKIPPED"], show(os.path.join(work, "logs"))))
+    for r in rows:
+        if r["result"] != "PASS":
+            say("  %-7s %-16s %s" % (r["result"], r["step"], r["detail"]))
+    if not count["FAIL"] and not count["PASS"]:
+        say("  nothing was checked")
+    if a.json:
+        sys.stdout.write(text)
+    return 130 if interrupted else 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,365 @@
+"""tools/full_checks.py: the release checks on a `git archive` copy of one commit, in a clean environment.
+
+Every case builds a throwaway repository whose tools are stubs, so no real suite runs here."""
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(ROOT, "tools", "full_checks.py")
+
+STEPS = ["publish-check", "verify", "strict-tests", "strict-workbench", "nogit-tests", "inventory", "unittests",
+         "smoke", "rehearsal", "doc-check", "diff-check"]
+
+# A stub tool: says how it was called, then does what the environment-free control files in the tree ask.
+STUB = """import os, sys, time
+name = os.path.basename(sys.argv[0])
+print("STUB", name, " ".join(sys.argv[1:]))
+print("CWD", os.getcwd())
+print("ENVKEYS", " ".join(sorted(os.environ)))
+print("HOMEDIR", os.environ.get("HOME"))
+ctl = os.path.join("ctl", name)
+if os.path.exists(ctl):
+    exec(open(ctl).read())
+"""
+STUB_SH = """#!/usr/bin/env bash
+echo "STUB real_agent_smoke.sh $*"
+echo "result: all checks passed (fake agent)"
+"""
+TREE_TEST = """import os, shutil, unittest
+
+
+class T(unittest.TestCase):
+    def test_path(self):
+        found = [t for t in ("git", "tmux", "gh", "uv", "uvx") if shutil.which(t)]
+        print("NOGIT-PATH-FOUND=%s PYTHON=%s EXTRA=%s" % (found, bool(shutil.which("python3")),
+                                                          bool(shutil.which("extratool"))))
+        self.assertEqual(found, [])
+"""
+
+
+def clean_python_runs():
+    try:
+        return subprocess.run([sys.executable, "-c", ""], env={}, capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+@unittest.skipIf(os.name == "nt", "full_checks.py runs the release checks on a POSIX machine")
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
+@unittest.skipUnless(clean_python_runs(), "this python does not start with an empty environment")
+class FullChecks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pai-fc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        self.home = os.path.join(self.tmp, "userhome")
+        os.makedirs(self.home)
+        self.bin = self.tool_dir("bin", ("git", "bash"), fakes=("tmux",))
+        self.git_env = dict(os.environ, HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+                            GIT_COMMITTER_EMAIL="t@example.invalid")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "main")
+        files = {"swarm/publish_check.py": STUB, "tools/verify.py": STUB, "tools/strict_unittest.py": STUB,
+                 "tools/command_inventory.py": STUB, "tools/doc_check.py": STUB,
+                 "tools/worktree_rehearsal.py": STUB, "tools/real_agent_smoke.sh": STUB_SH,
+                 "docs/frontmatter.schema.json": "{}\n", "tests/test_tree.py": TREE_TEST,
+                 "swarm/tests/test_other.py": "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                              "    def test_ok(self):\n        pass\n",
+                 "README.md": "base\n"}
+        self.base = self.commit(files, "base")
+        self.ref = self.commit({"README.md": "changed\n"}, "change")
+
+    # -- helpers
+    def tool_dir(self, name, tools, fakes=()):
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d)
+        os.symlink(sys.executable, os.path.join(d, "python3"))
+        for t in tools:
+            os.symlink(shutil.which(t), os.path.join(d, t))
+        for t in fakes:
+            with open(os.path.join(d, t), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(d, t), 0o755)
+        return d
+
+    def git(self, *args):
+        p = subprocess.run(["git", "-C", self.repo] + list(args), env=self.git_env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def write(self, rel, text):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def commit(self, files, message):
+        for rel, text in files.items():
+            self.write(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def control(self, tool, code):
+        self.ref = self.commit({"ctl/" + tool: code}, "control " + tool)
+
+    def run_checks(self, *extra, path=None, env=None, work=None, base=None, ref=None):
+        self.work = work or os.path.join(self.tmp, "w%d" % len(os.listdir(self.tmp)))
+        argv = [sys.executable, "-B", TOOL, "--repo", self.repo, "--base", base or self.base, "--ref",
+                ref or self.ref, "--work", self.work, "--path", path or self.bin] + list(extra)
+        return subprocess.run(argv, env=dict(os.environ, HOME=self.home, **(env or {})), capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=120)
+
+    def report(self):
+        with open(os.path.join(self.work, "report.json")) as f:
+            return {s["step"]: s for s in json.load(f)["steps"]}
+
+    def log(self, step):
+        with open(os.path.join(self.work, "logs", step + ".log")) as f:
+            return f.read()
+
+    def results(self):
+        return {k: v["result"] for k, v in self.report().items()}
+
+    def tmux_bin(self):
+        return self.tool_dir("bin-tmux", ("git", "bash"), fakes=("tmux", "gh", "uv", "uvx", "extratool"))
+
+    # -- cases
+    def test_all_eleven_steps_in_order(self):
+        p = self.run_checks("--tests", "tests.test_tree", path=self.tmux_bin())
+        # unittests runs tests.test_tree with the normal PATH, where git is present, so that one fails
+        self.assertEqual(list(self.report()), STEPS, p.stdout + p.stderr)
+        want = {s: "PASS" for s in STEPS}
+        want["unittests"] = "FAIL"
+        self.assertEqual(self.results(), want, p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 1)
+        sha, base = self.ref, self.base
+        self.assertIn("--range %s..%s" % (base, sha), self.log("publish-check"))
+        self.assertIn("verify.py --work ", self.log("verify"))
+        self.assertIn("strict_unittest.py tests\n", self.log("strict-tests"))
+        self.assertIn("strict_unittest.py swarm/tests --jobs 4", self.log("strict-workbench"))
+        self.assertIn("command_inventory.py --check-examples", self.log("inventory"))
+        self.assertIn("real_agent_smoke.sh --fake", self.log("smoke"))
+        self.assertIn("worktree_rehearsal.py --publish --dir ", self.log("rehearsal"))
+        self.assertIn("doc_check.py --schema docs/frontmatter.schema.json", self.log("doc-check"))
+
+    def test_without_modules_unittests_is_skipped_and_the_rest_passes(self):
+        p = self.run_checks("--tests", "swarm.tests.test_other")
+        self.assertEqual(self.results()["unittests"], "PASS", p.stdout + p.stderr)
+        p = self.run_checks()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.report()["unittests"]["result"], "SKIPPED")
+        self.assertIn("--tests", self.report()["unittests"]["detail"])
+        self.assertIn("10 passed, 0 failed, 1 skipped", p.stdout)
+
+    def test_one_failing_step_fails_the_run_and_the_others_still_run(self):
+        self.control("verify.py", "print('verify: 9 passed, 1 failed, 0 skipped'); sys.exit(1)")
+        p = self.run_checks()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        res = self.results()
+        self.assertEqual(res.pop("verify"), "FAIL")
+        self.assertEqual(res.pop("unittests"), "SKIPPED")
+        self.assertEqual(set(res.values()), {"PASS"})
+        self.assertRegex(p.stdout, r"FAIL\s+verify\s.*exit 1.*verify: 9 passed, 1 failed, 0 skipped")
+
+    def test_the_summary_of_the_parallel_run_is_its_own_last_lines(self):
+        module = "==== test_a.py: OK (1s)\\nstrict_unittest: OK (no failed test, no leaked resource)\\n\\nOK\\n"
+        self.control("strict_unittest.py", "if '--jobs' in sys.argv:\n    sys.stdout.write('%s')\n" % module)
+        self.run_checks("--only", "strict-workbench")
+        self.assertEqual(self.report()["strict-workbench"]["detail"], "")  # one module's line is not the result
+        self.control("strict_unittest.py", "if '--jobs' in sys.argv:\n    sys.stdout.write('%s' 'Ran 7 tests in 1.0s"
+                     "\\nslowest modules: x\\nstrict_unittest: OK (2 modules in 4 processes; no failed test, no "
+                     "leaked resource)\\n')\n" % module)
+        self.run_checks("--only", "strict-workbench")
+        self.assertEqual(self.report()["strict-workbench"]["detail"], "Ran 7 tests; strict_unittest: OK (2 modules in "
+                         "4 processes; no failed test, no leaked resource)")
+
+    def test_a_missing_tool_is_skipped_by_name_never_passed(self):
+        p = self.run_checks(path=self.tool_dir("bin-nobash", ("git",)))
+        rep = self.report()
+        self.assertEqual(rep["smoke"]["result"], "SKIPPED", p.stdout + p.stderr)
+        self.assertIn("bash", rep["smoke"]["detail"])
+        self.assertEqual(rep["strict-workbench"]["result"], "SKIPPED")
+        self.assertIn("tmux", rep["strict-workbench"]["detail"])
+        self.assertRegex(p.stdout, r"SKIPPED\s+smoke\s")
+        self.assertIn("8 passed, 0 failed, 3 skipped", p.stdout)
+        self.assertEqual(p.returncode, 0)
+
+    def test_a_tool_the_commit_does_not_have_is_skipped(self):
+        self.git("rm", "-q", "tools/doc_check.py")
+        self.ref = self.commit({}, "no doc_check")
+        self.run_checks()
+        self.assertEqual(self.report()["doc-check"]["result"], "SKIPPED")
+        self.assertIn("tools/doc_check.py", self.report()["doc-check"]["detail"])
+
+    def test_a_run_that_checked_nothing_is_not_a_success(self):
+        p = self.run_checks("--only", "unittests")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("nothing was checked", p.stdout)
+
+    def test_only_and_skip(self):
+        p = self.run_checks("--only", "verify,doc-check", "--only", "diff-check", "--skip", "doc-check")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ran = [s for s, r in self.results().items() if r == "PASS"]
+        self.assertEqual(ran, ["verify", "diff-check"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.work, "logs"))), ["diff-check.log", "verify.log"])
+        p = self.run_checks("--skip", "verify")
+        self.assertEqual(self.report()["verify"], dict(self.report()["verify"], result="SKIPPED", detail="--skip"))
+        p = self.run_checks("--only", "verfy")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("verfy", p.stderr)
+        self.assertFalse(os.path.exists(self.work))
+
+    def test_it_checks_the_commit_and_leaves_the_repository_alone(self):
+        self.control("verify.py", "print(open('README.md').read()); print(os.path.exists('untracked.txt'))")
+        self.write("README.md", "uncommitted\n")
+        self.write("untracked.txt", "x\n")
+        self.write("staged.txt", "y\n")
+        self.git("add", "staged.txt")
+
+        def snapshot():
+            files = {}
+            for root, _, names in os.walk(self.repo):
+                for n in names:
+                    path = os.path.join(root, n)
+                    with open(path, "rb") as f:
+                        files[os.path.relpath(path, self.repo)] = (hashlib.sha256(f.read()).hexdigest(),
+                                                                   os.stat(path).st_mtime_ns)
+            return files
+
+        before = snapshot()
+        p = self.run_checks(ref="HEAD", base="HEAD~1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(snapshot(), before)  # every file: working tree, index, refs, objects
+        self.assertIn("changed\n\nFalse", self.log("verify"))
+
+    def test_the_environment_is_clean_and_no_value_is_printed(self):
+        secret = "sekrit-VALUE-81c2"
+        p = self.run_checks(env={"PAI_SWARM_HOME": "/nowhere/" + secret, "CLAUDECODE": secret,
+                                 "ANTHROPIC_API_KEY": secret, "GIT_DIR": "/nowhere/" + secret, "FC_OTHER": secret})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        logs = "".join(self.log(s) for s, r in self.results().items() if r == "PASS")
+        self.assertNotIn(secret, logs + p.stdout + p.stderr)
+        keys = [line.split()[1:] for line in self.log("verify").splitlines() if line.startswith("ENVKEYS")][0]
+        self.assertLessEqual(set(keys), {"HOME", "PATH", "LANG", "TERM", "LC_CTYPE"})
+        self.assertIn("HOMEDIR %s\n" % os.path.join(self.work, "home"), self.log("verify"))
+        self.assertIn("CWD %s\n" % os.path.join(self.work, "src"), self.log("verify"))
+
+    def test_no_absolute_path_outside_home_is_printed(self):
+        self.control("verify.py", "print('verify: 1 passed, 0 failed, 0 skipped   (logs: %s)' % os.getcwd())")
+        self.control("worktree_rehearsal.py",
+                     "print('REHEARSAL FAILED at a check: exit 1 from %s/x (folder kept: /srv/else/where)' "
+                     "% os.getcwd()); sys.exit(1)")
+        for extra in ((), ("--json",)):
+            p = self.run_checks(*extra)
+            out = p.stdout + p.stderr
+            self.assertIn("REHEARSAL FAILED", out)
+            self.assertNotIn(self.tmp, out.replace(self.home, ""))
+            self.assertNotIn("/srv/else", out)
+        # under HOME it is shown from ~
+        p = self.run_checks(work=os.path.join(self.home, "checks"))
+        self.assertIn("~/checks", p.stdout)
+        self.assertNotIn(self.home, p.stdout + p.stderr)
+
+    def test_the_no_git_step_cannot_find_git(self):
+        p = self.run_checks("--only", "nogit-tests", path=self.tmux_bin())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr + self.log("nogit-tests"))
+        self.assertIn("NOGIT-PATH-FOUND=[] PYTHON=True EXTRA=True", self.log("nogit-tests"))
+
+    def test_json(self):
+        p = self.run_checks("--json")
+        data = json.loads(p.stdout)
+        self.assertEqual([s["step"] for s in data["steps"]], STEPS)
+        self.assertEqual((data["ok"], data["ref"], data["base"]), (True, self.ref, self.base))
+        self.assertEqual((data["passed"], data["failed"], data["skipped"]), (10, 0, 1))
+        with open(os.path.join(self.work, "report.json")) as f:
+            self.assertEqual(json.load(f), data)
+
+    def test_whitespace_errors_fail_diff_check(self):
+        self.ref = self.commit({"README.md": "trailing \n"}, "space")
+        p = self.run_checks("--only", "diff-check")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("trailing whitespace", self.log("diff-check"))
+
+    def test_cannot_start(self):
+        p = self.run_checks(ref="no-such-ref")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("no-such-ref", p.stderr)
+        p = self.run_checks(base="--output=x")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        full = os.path.join(self.tmp, "full")
+        os.makedirs(os.path.join(full, "keep"))
+        p = self.run_checks(work=full)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(os.listdir(full), ["keep"])
+        inside = os.path.join(self.repo, "checks")
+        p = self.run_checks(work=inside)
+        self.assertEqual(p.returncode, 2)
+        self.assertFalse(os.path.exists(inside))
+        p = self.run_checks(path=self.tool_dir("bin-nogit", ()))
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("git", p.stderr)
+
+    def test_a_step_past_its_time_limit_fails_and_leaves_no_process(self):
+        pidfile = os.path.join(self.tmp, "child.pid")
+        self.control("verify.py", "import subprocess\nc = subprocess.Popen(['python3', '-c', 'import time; "
+                                  "time.sleep(60)'])\nopen(%r, 'w').write(str(c.pid))\ntime.sleep(60)" % pidfile)
+        started = time.time()
+        p = self.run_checks("--only", "verify,doc-check", "--timeout", "3")
+        self.assertLess(time.time() - started, 40)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("timeout", self.report()["verify"]["detail"])
+        self.assertEqual(self.report()["doc-check"]["result"], "PASS")
+        with open(pidfile) as f:
+            pid = int(f.read())
+        self.assert_gone(pid)
+
+    def test_ctrl_c_stops_the_step_and_still_writes_the_report(self):
+        pidfile = os.path.join(self.tmp, "child.pid")
+        self.control("verify.py", "import subprocess\nc = subprocess.Popen(['python3', '-c', 'import time; "
+                                  "time.sleep(60)'])\nopen(%r, 'w').write(str(c.pid) + '.')\ntime.sleep(60)" % pidfile)
+        self.work = os.path.join(self.tmp, "stopped")
+        p = subprocess.Popen([sys.executable, "-B", TOOL, "--repo", self.repo, "--base", self.base, "--ref", self.ref,
+                              "--work", self.work, "--path", self.bin], env=dict(os.environ, HOME=self.home),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        pid = None
+        for _ in range(600):
+            if os.path.exists(pidfile):
+                with open(pidfile) as f:
+                    text = f.read()
+                if text.endswith("."):
+                    pid = int(text[:-1])
+                    break
+            time.sleep(0.1)
+        self.assertIsNotNone(pid, "the verify stub never started")
+        p.send_signal(signal.SIGINT)
+        out, err = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 130, out + err)
+        rep = self.report()
+        self.assertEqual((rep["verify"]["result"], rep["strict-tests"]["result"], rep["strict-tests"]["detail"]),
+                         ("FAIL", "SKIPPED", "interrupted"))
+        self.assert_gone(pid)
+
+    def assert_gone(self, pid):
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("a step's child process outlived the step")
+
+
+if __name__ == "__main__":
+    unittest.main()
