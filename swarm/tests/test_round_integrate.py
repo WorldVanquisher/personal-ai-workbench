@@ -487,6 +487,43 @@ class IntegrateDeps(RoundFixture):
         self.assertNotIn("node_modules/inside", warned)
         self.assertTrue(os.path.islink(os.path.join(rep["tree"], "node_modules", "inside")))
 
+    def check_outside_warning(self, rel, outside):
+        rep = self.run_it()
+        self.assertEqual(rep["test"]["exit"], 0, self.lines)
+        self.assertEqual([c["result"] for c in rep["test"]["copied"] if c["dir"] == rel], ["copied"])  # copied all the same
+        self.assertEqual(self.read(os.path.join(rep["tree"], rel, "private.txt")), "elsewhere\n")
+        warned = rep["test"]["warnings"]
+        self.assertEqual(len(warned), 1, warned)
+        self.assertTrue(warned[0].startswith(rel + " in the main clone "), warned[0])
+        self.assertIn("outside the repository", warned[0])
+        self.assertIn(os.path.realpath(outside), warned[0])
+        self.assertEqual([x for x in self.lines if "outside the repository" in x], ["  WARNING   " + warned[0]])
+        self.assertIn("outside the repository", ri.render(self.r, rep))
+
+    def test_a_folder_that_is_a_link_to_outside_the_repository_is_warned(self):
+        outside = os.path.join(self.tmp, "elsewhere")
+        self.write(os.path.join(outside, "private.txt"), "elsewhere\n")
+        os.symlink(outside, os.path.join(self.repo, "deps"))
+        self.config(["node_modules", "deps"])
+        self.check_outside_warning("deps", outside)
+
+    def test_a_link_on_the_way_to_the_folder_that_leaves_the_repository_is_warned(self):
+        outside = os.path.join(self.tmp, "elsewhere")
+        self.write(os.path.join(outside, "sub", "private.txt"), "elsewhere\n")
+        os.makedirs(os.path.join(self.repo, "web2"))
+        os.symlink(outside, os.path.join(self.repo, "web2", "l"))
+        self.lane_patch(diff_new("check.py", self.CHECK) + diff_new("web2/l/keep", "x\n"))
+        self.config(["node_modules", "web2/l/sub"])
+        self.check_outside_warning("web2/l/sub", os.path.join(outside, "sub"))
+
+    def test_a_link_that_stays_in_the_repository_is_not_warned(self):
+        self.write(os.path.join(self.repo, "store", "private.txt"), "inside\n")
+        os.symlink("store", os.path.join(self.repo, "deps"))
+        self.config(["node_modules", "deps"])
+        rep = self.run_it()
+        self.assertEqual([c["result"] for c in rep["test"]["copied"]], ["copied", "copied"])
+        self.assertEqual(rep["test"]["warnings"], [])
+
     def test_the_setting_is_known_to_the_project_schema(self):
         import wbconfig
         self.assertEqual(wbconfig.validate({"review": {"integrate_copy_dirs": ["node_modules"]}}), [])

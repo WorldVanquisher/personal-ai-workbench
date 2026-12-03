@@ -48,7 +48,8 @@ Stale data (refused): a lane whose queue (<work_dir>/queue.log) records a checkp
   stay in .../verify/ (another check's output is in test.out).
   The copy is an export of the base, so installed dependencies are not in it. The project setting
   review.integrate_copy_dirs (such as ["node_modules"]) names folders copied from the main clone
-  into the copy before the check: a real copy, never a link, and nothing is installed.
+  into the copy before the check: a real copy, never a link, and nothing is installed. A folder
+  that a link in the main clone leads out of the repository is copied too, with a warning.
 --write
   INTEGRATION.md (a managed note, kind integration/1) and INTEGRATION.json in the round's state
   folder: patch sha256s, order, conflicts, hot files, test results, open dependencies, and a merge
@@ -559,6 +560,9 @@ def copy_dependencies(r, tree, out_dir, items, log):
                         files += 1
                         size += os.path.getsize(p)
             copied.append({"dir": rel, "result": "copied", "files": files, "bytes": size, "links_outside": sorted(outside)})
+            if not _under(src, r["repo"]):  # the folder or a level above it is a link in the main clone: copy, but say so
+                warnings.append("%s in the main clone resolves to a folder outside the repository (it is, or goes through, a "
+                                "link); the contents of that folder were copied: %s" % (rel, os.path.realpath(src)))
             if outside:
                 warnings.append("%d link(s) in the copied %s point outside the merged copy, so the check reads (and could "
                                 "write) the original there, not the merged code: %s%s" % (
