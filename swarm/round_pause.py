@@ -463,7 +463,8 @@ def _summary(rec, rows, r, log):
 def _plan_lines(r, snap, rows, now, stop_message, write, log):
     log("  block    launch, inject, next --send and new --write for this round, from the moment this is written")
     log("  working  %s" % _names(snap["pending"]))
-    asked = [ln["name"] for ln, row in zip(r["lanes"], rows) if to_ask(ln, row)]
+    asked = [ln["name"] for ln, row in zip(r["lanes"], rows)
+             if to_ask(ln, row) and not (row.get("headless") or {}).get("running")]  # a headless run takes no message
     if not stop_message:
         log("  ask      nothing is sent to working lanes (--no-stop-message); they go on as their prompts say")
     elif not write:
@@ -529,7 +530,9 @@ def _write_pause(r, now, stop_message, wait, lock_wait, log):
             told = record(r)["stop_message"]["lanes"]
             _log_decision(r, "pause round %s: stop request" % r["round"],
                           ", ".join("%s %s" % (x["lane"], x["state"]) for x in told), log)
-    return True, rows, failed, {name for name, how in dispatched.items() if how == "sent"}
+        asked = {x["lane"] for x in record(r)["stop_message"]["lanes"] if x["state"] != "not-sent"} if targets else set()
+    # --now leaves these open: their screen may not show the work, or the request, yet
+    return True, rows, failed, {name for name, how in dispatched.items() if how == "sent"} | asked
 
 
 def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_message=True, lock_wait=None):
@@ -618,10 +621,14 @@ def resume(r, write=False, log=print, lock_wait=None):
         log("  %d. %s %s: %s" % (i, s["action"], name, s["why"]))
         for c in s["commands"]:
             log("       %s" % c)
-    told = [x["lane"] for x in (rec.get("stop_message") or {}).get("lanes") or [] if x["state"] != "not-sent"]
+    lanes = (rec.get("stop_message") or {}).get("lanes") or []
+    told = [x["lane"] for x in lanes if x["state"] == "sent"]
     if told:
         log("  stop request had gone to: %s. Such a lane was asked to stop after its Block (also when the message is still "
             "queued); once it is idle, send it its next message" % ", ".join(told))
+    unsure = [x["lane"] for x in lanes if x["state"] == "unknown"]
+    if unsure:
+        log("  stop request NOT CONFIRMED for: %s. It may or may not have arrived: look at the lane" % ", ".join(unsure))
     if rec.get("stopped"):
         log("  stopped by --now: %s" % ", ".join(rec["stopped"]))
     log("  outside PAI: turn your own timers back on")
