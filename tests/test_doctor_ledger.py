@@ -70,6 +70,9 @@ class Ledger(unittest.TestCase):
         os.makedirs(empty)
 
         def one(path, source):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(SECRET + "\n")
             p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "swarm", "pai_swarm.py"), "doctor", "--json"],
                                env=dict(os.environ, PATH=empty), cwd=self.t, capture_output=True, text=True, timeout=120,
                                stdin=subprocess.DEVNULL)
@@ -77,6 +80,7 @@ class Ledger(unittest.TestCase):
             self.assertEqual(len(rows), 1, p.stdout + p.stderr)
             self.assertEqual((rows[0]["state"], rows[0]["need"]), ("info", "info"), "never a failure")
             self.check(rows[0]["detail"], path, source)
+            self.assertNotIn(SECRET, p.stdout + p.stderr, "doctor printed what is in the ledger")
         self.each(one)
 
     def test_the_ledger_is_neither_read_nor_made(self):
