@@ -1398,6 +1398,10 @@ def cleanup_target(m, tmux, w, own, panes, table):
         now = wtlock.proc_start(pid)
         if pid == rec.get("pane_pid") and now is None:  # gone, and tmux has not marked the pane dead yet
             return dict(t, kind="exiting", detail="pid %s is exiting" % pid)
+        # Between the exit and the dead mark tmux can also give no pid at all. That is the worker exiting only
+        # when the recorded process is really gone; while it still runs, pid 0 is a mismatch like any other.
+        if pid == 0 and rec.get("pane_pid") and not wtlock.pid_alive(rec["pane_pid"], rec.get("pane_start")):
+            return dict(t, kind="exiting", detail="pid %s is exiting" % rec["pane_pid"])
         if pid != rec.get("pane_pid") or (rec.get("pane_start") and str(now) != str(rec["pane_start"])):
             bad.append("the pane runs pid %s, not the recorded worker pid %s" % (pid, rec.get("pane_pid")))
     if bad:
