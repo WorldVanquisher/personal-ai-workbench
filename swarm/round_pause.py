@@ -15,8 +15,8 @@ done, resume_plan, stopped, stop_message) and logs one line. While it is recorde
   - `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the
     notes once more and holds until the round is resumed. PAI installs no timer: anything of your own (cron, a service
     manager, a keep-awake) is yours to stop.
-`--now` also runs `pai round stop` (swarm/round_stop.py, with all its checks) for every lane whose Claude is running.
-It therefore ends only sealed, idle sessions: a working lane is never interrupted or killed; it is listed as NOT STOPPED.
+`--now` also runs `pai round stop` (swarm/round_stop.py, with all its checks) for every lane whose Claude is running,
+except a lane with an item in progress in its queue. It therefore ends only sealed, idle sessions: a working lane is never interrupted or killed; it is listed as NOT STOPPED.
 `resume --write` ends the pause (the dispatch commands and the watch work again) and prints the recorded order with the
 command for each lane as it is now. It starts and sends nothing by itself. Both commands can be repeated: pausing a
 paused round or resuming a running one writes nothing.
@@ -427,6 +427,11 @@ def stop_lanes(r, rows, write, wait, exit_wait, log, just=()):
             log("  NOT STOPPED: lane %s was handed a message as the pause was written" % ln["name"])
             kept.append(ln["name"])
             continue
+        if (row.get("queue") or {}).get("doing"):  # round stop looks only at the newest seal, which may be older
+            log("  NOT STOPPED: lane %s: an item is in progress in its queue; ending the session now would cut off a "
+                "block no checkpoint covers" % ln["name"])
+            kept.append(ln["name"])
+            continue
         try:
             code = round_stop.stop(r, ln, write, wait, exit_wait, log)
         except rnd.RoundError as e:
@@ -579,7 +584,8 @@ def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_
             rows = rs.status(r)
         if kept:
             log("  NOT STOPPED: session(s) still open: %s. pai round stop ends only a sealed, idle one and never interrupts "
-                "a working lane; after it seals, pai round pause --now --write again" % ", ".join(kept))
+                "a working lane; after it seals, with no item left in progress, pai round pause --now --write again"
+                % ", ".join(kept))
     rec = record(r)
     if rec:
         _summary(rec, rows, r, log)

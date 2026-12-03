@@ -547,8 +547,10 @@ session records them anew).
 
 `--now` additionally, after the stop requests, runs [`pai round stop`](#pai-round-stop), with all its checks, for every
 lane whose Claude is running. So it ends sessions that are sealed and idle, and nothing else: **it does not interrupt or kill a working
-lane**. Such a lane (and one with a headless run going, a dialog, an unsent draft or no sealed checkpoint) is listed as
-`NOT STOPPED`, the round stays paused, and the exit code is 1; run `pause --now --write` again when it has sealed.
+lane**. Such a lane (and one with a headless run going, a dialog, an unsent draft, no sealed checkpoint, or an item in
+progress in its queue, which an older sealed checkpoint does not cover) is listed as
+`NOT STOPPED`, the round stays paused, and the exit code is 1; run `pause --now --write` again when it has sealed and
+its queue shows nothing in progress.
 
 `resume --write` ends the pause and prints, in the recorded order, the command for each lane as it is now. It starts and
 sends nothing itself: run the commands you want. It names the lanes the stop request had gone to: a request still queued

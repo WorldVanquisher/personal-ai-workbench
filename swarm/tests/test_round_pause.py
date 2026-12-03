@@ -52,6 +52,17 @@ def seal_fixture(ln, name="cp-A"):
     shutil.copytree(os.path.join(DF1, "dispersion-cp-A"), os.path.join(ln["handoff_dir"], name))
 
 
+def queue_fixture(ln, **states):
+    """The lane's work queue: one item per keyword, in the state given (todo, doing, done)."""
+    path = os.path.join(ln["work_dir"], "queue")
+    ids = {k: "R9-ABC-%03d" % i for i, k in enumerate(states, 1)}
+    with open(path, "w") as f:
+        json.dump({"items": [{"id": i} for i in ids.values()]}, f)
+    with open(path + ".log", "w") as f:
+        for k, state in states.items():
+            f.write(json.dumps({"event": "state", "id": ids[k], "state": state}) + "\n")
+
+
 class Files(unittest.TestCase):
     """No Claude: a round on disk whose lanes have no tmux window."""
 
@@ -438,6 +449,21 @@ class Live(unittest.TestCase):
         self.assertEqual((r["pause"]["mode"], r["pause"]["stopped"], r["pause"]["pending"]), ("now", ["alpha"], []))
         self.assertEqual((r["lanes"][0]["events"][-1]["kind"], r["lanes"][0]["events"][-1]["state"]), ("stop", "closed"))
         self.assertIn("pai round launch alpha --write", r["pause"]["resume_plan"][0]["commands"])
+
+    def test_now_leaves_open_an_idle_lane_with_an_item_in_progress(self):
+        queue_fixture(self.ln, a="done", b="doing")
+        self.start(seal=True)  # cp-A is sealed, the block after it is not
+        self.assertEqual(self.row()["queue"]["doing"], 1, self.row()["queue"])
+        code, out, err = cli("pause", self.path, "--now")  # the preview says the same
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT STOPPED: lane alpha: an item is in progress", out)
+        code, out, err = self.pause("--now")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT STOPPED: lane alpha: an item is in progress", out)
+        time.sleep(0.3)
+        self.assertEqual(self.jsonl("received.jsonl"), [])
+        self.assertFalse(self.window_gone())
+        self.assertEqual(self.load()["pause"]["stopped"], [])
 
     def test_now_leaves_a_working_lane_running_and_says_so(self):
         self.start(busy=True)

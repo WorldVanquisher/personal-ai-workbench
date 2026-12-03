@@ -437,7 +437,7 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 `status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
 
-`--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、或没有封存 checkpoint 的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存后再跑一次 `pause --now --write`。
+`--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、没有封存 checkpoint、或 queue 里有进行中条目（更早封存的 checkpoint 盖不住它）的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存、queue 里没有进行中的条目后再跑一次 `pause --now --write`。
 
 `resume --write` 结束暂停，按记录的顺序打印每条 lane 按现在状态该跑的命令。它自己不启动、不发送任何东西：要哪条自己跑。它会列出停下指令发给过哪些 lane：还排着队的指令收不回来，那条 lane 仍可能在做完当前 Block 后停下；等它空闲了再发下一条消息。停住的 `status --watch` 在下一次计时到点时恢复刷新。
 
