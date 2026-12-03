@@ -375,6 +375,11 @@ class Correct(Base):
                          [("round", "round", True, "owner")])
         self.assertTrue(n[0]["id"].startswith("_round/round/"))
         self.assertIn("2 note(s) open", self.ok("list", self.rd))
+        import round_status
+        r = {"round": "R", "project": "p", "base_sha": "0" * 40, "_path": os.path.join(self.rd, "ROUND.json"),
+             "state_dir": self.rd, "lanes": []}
+        self.assertEqual(round_status.as_json(r, [])["round_notes_open"], 1)
+        self.assertIn("open note(s) on the whole round", round_status.render(r, []))
         lane = self.ok("draft", self.rd, "rules")
         self.assertIn("1 open note(s) on the whole round", lane)
         self.assertNotIn("stop adding features", lane)

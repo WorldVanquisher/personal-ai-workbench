@@ -440,7 +440,8 @@ def status(r, tmux=None, proc="/proc"):
 def as_json(r, rows):
     import round_pause  # A18: paused, paused_at, pending, done, resume_plan
     return dict({"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
-                 "base_sha": r["base_sha"], "lanes": rows}, **round_pause.status_fields(r, rows))
+                 "base_sha": r["base_sha"], "lanes": rows, "round_notes_open": notes_open(r).get("_round", 0)},
+                **round_pause.status_fields(r, rows))
 
 
 def render(r, rows):
@@ -449,6 +450,9 @@ def render(r, rows):
     paused = round_pause.status_line(r, rows)
     if paused:
         out.append(paused)
+    n = notes_open(r).get("_round", 0)
+    if n:
+        out.append("  %d open note(s) on the whole round: %s" % (n, notes_command(r, "_round")))
     for x in rows:
         cp = x["checkpoint"]
         out.append("  %-10s %-13s %-16s %-11s l2 %-7s guard %-3s cp %-8s queue %s" % (
