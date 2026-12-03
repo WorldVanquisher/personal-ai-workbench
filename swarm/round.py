@@ -242,7 +242,7 @@ def repo_label(origin_url, github):
         name = os.path.basename(origin_url.rstrip("/")) or "origin"
         return "本地仓库 %s，完整地址：git remote get-url origin" % name
     url = gitprep.redact_url(origin_url)
-    return url.split("@", 1)[1] if "://" not in url and "@" in url.split(":", 1)[0] else url
+    return url[url.split(":", 1)[0].rfind("@") + 1:] if "://" not in url else url
 
 
 # -- the vault -------------------------------------------------------------------------------

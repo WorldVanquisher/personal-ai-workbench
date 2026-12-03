@@ -633,7 +633,9 @@ class NewRepairs(_tn.RoundFixture):
                           ("https://u:secret@git.example.invalid/w.git", "https://git.example.invalid/w.git"),
                           ("ssh://git@git.example.invalid/w.git", "ssh://git.example.invalid/w.git"),
                           ("git@git.example.invalid:acme/widget.git", "git.example.invalid:acme/widget.git"),
-                          ("nas:repos/widget.git", "nas:repos/widget.git")):
+                          ("nas:repos/widget.git", "nas:repos/widget.git"),
+                          ("https://u:pa@ss@git.example.invalid/w.git", "https://git.example.invalid/w.git"),
+                          ("me@corp.invalid@git.example.invalid:w.git", "git.example.invalid:w.git")):
             self.assertEqual(rnd.repo_label(url, None), want, url)
         for url in ("/home/someone/repos/widget.git", "/home/someone/repos/widget.git/", "~/repos/widget.git",
                     "../repos/widget.git", "file:///home/someone/repos/widget.git", "./a:b/widget.git"):

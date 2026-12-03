@@ -123,7 +123,7 @@ def now():
 
 
 def redact_url(url):
-    return re.sub(r"(://)[^/@\s]+@", r"\1", url or "")
+    return re.sub(r"(://)[^/?#\s]*@", r"\1", url or "")
 
 
 def canon(path):
