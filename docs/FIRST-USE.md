@@ -72,15 +72,15 @@ commands. A Git clone of the repository can also build them (`tools/` is not in 
 
 ```sh
 mkdir -p ~/Downloads && cd ~/Downloads
-U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v0.5.0
-curl -fLO "$U/pai-workbench-0.5.0.tar.gz" && curl -fLO "$U/pai-workbench-0.5.0.tar.gz.sha256"
-sha256sum -c pai-workbench-0.5.0.tar.gz.sha256     # macOS: shasum -a 256 -c …
-tar -xzf pai-workbench-0.5.0.tar.gz
-pai-workbench-0.5.0/bin/pai install
+U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.0.0
+curl -fLO "$U/pai-workbench-1.0.0.tar.gz" && curl -fLO "$U/pai-workbench-1.0.0.tar.gz.sha256"
+sha256sum -c pai-workbench-1.0.0.tar.gz.sha256     # macOS: shasum -a 256 -c …
+tar -xzf pai-workbench-1.0.0.tar.gz
+pai-workbench-1.0.0/bin/pai install
 ```
 
-Expected: `pai-workbench-0.5.0.tar.gz: OK`, then `install` prints `N files match SHA256SUMS` (N depends on the version), the
-version folder (`~/.local/share/pai-workbench/versions/0.5.0`) and the launcher (`~/.local/bin/pai`).
+Expected: `pai-workbench-1.0.0.tar.gz: OK`, then `install` prints `N files match SHA256SUMS` (N depends on the version), the
+version folder (`~/.local/share/pai-workbench/versions/1.0.0`) and the launcher (`~/.local/bin/pai`).
 
 If it says **`~/.local/bin is not on PATH`**, run the two lines it prints:
 
@@ -104,7 +104,7 @@ whether you have uv: `uv --version`. If it prints a version, use B1; if `command
 **B1, with [uv](https://docs.astral.sh/uv/):**
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.5.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.0.0
 ```
 
 Success: `Installed 1 executable: pai`. If uv warns that its bin folder is not on your PATH, run
@@ -114,11 +114,11 @@ Success: `Installed 1 executable: pai`. If uv warns that its bin folder is not o
 
 ```sh
 python3 -m venv ~/.venvs/pai
-~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.5.0
+~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.0.0
 mkdir -p ~/.local/bin && ln -s ~/.venvs/pai/bin/pai ~/.local/bin/pai
 ```
 
-Success: pip's last line is `Successfully installed pai-workbench-0.5.0`, and `ln` prints nothing.
+Success: pip's last line is `Successfully installed pai-workbench-1.0.0`, and `ln` prints nothing.
 `~/.local/bin` must be on your PATH: use the two `PATH` lines from path A. Nothing prints them for
 this path.
 
@@ -138,7 +138,7 @@ If B2 fails:
 pai --version
 ```
 
-Expected: `pai 0.5.0`. If you get **`pai: command not found`**, open a new terminal, or run the
+Expected: `pai 1.0.0`. If you get **`pai: command not found`**, open a new terminal, or run the
 `export PATH=…` line above.
 
 ## 2a. A Git checkout with a remote

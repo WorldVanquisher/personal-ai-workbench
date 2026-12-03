@@ -30,7 +30,7 @@ the download, the previous version is kept for a rollback). **If you already use
 [uv](https://docs.astral.sh/uv/)**, it is one line instead (Linux, macOS or WSL; needs git):
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.5.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.0.0
 ```
 
 If uv warns that its bin folder is not on your PATH, run the `export PATH=…` line it prints
@@ -38,7 +38,7 @@ If uv warns that its bin folder is not on your PATH, run the `export PATH=…` l
 `pai doctor` → `pai init` → `pai task new "TITLE" --write` → `pai run --dry-run`.
 Upgrade: the same line with the new version. Remove: `uv tool uninstall pai-workbench`
 (your configuration and task notes stay). The archives are on the
-[v0.5.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v0.5.0), as in the Quick start below.
+[v1.0.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.0.0), as in the Quick start below.
 
 PAI keeps an AI-assisted project's working memory in plain Markdown files, and runs coding
 agents against it under your control.
@@ -65,9 +65,9 @@ Linux, macOS or WSL, with Python 3.11+, git and tmux. Nothing needs sudo, and no
 piped into a shell:
 
 ```sh
-sha256sum -c pai-workbench-0.5.0.tar.gz.sha256      # macOS: shasum -a 256 -c pai-workbench-0.5.0.tar.gz.sha256
-tar -xzf pai-workbench-0.5.0.tar.gz
-pai-workbench-0.5.0/bin/pai install                  # a verified copy in ~/.local/share/pai-workbench, `pai` in ~/.local/bin
+sha256sum -c pai-workbench-1.0.0.tar.gz.sha256      # macOS: shasum -a 256 -c pai-workbench-1.0.0.tar.gz.sha256
+tar -xzf pai-workbench-1.0.0.tar.gz
+pai-workbench-1.0.0/bin/pai install                  # a verified copy in ~/.local/share/pai-workbench, `pai` in ~/.local/bin
 ```
 
 If `install` says `~/.local/bin is not on PATH`, run the one line it prints for your shell
@@ -91,8 +91,8 @@ prompt for you to answer; the task follows. Upgrading is the same three lines wi
 archive: the previous version keeps working if anything fails, and your configuration and
 task notes are not touched.
 
-**Getting the archive.** Download `pai-workbench-0.5.0.tar.gz` and its `.sha256` from the
-[v0.5.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v0.5.0) (the `.zip` is the same files, for Windows). The same archives
+**Getting the archive.** Download `pai-workbench-1.0.0.tar.gz` and its `.sha256` from the
+[v1.0.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.0.0) (the `.zip` is the same files, for Windows). The same archives
 can be built from a Git clone of the repository (`tools/` is not in the archive):
 `python3 -B tools/build_bundle.py --out dist`.
 
