@@ -157,6 +157,12 @@ class NewShowsOverlaps(test_round_l2.L2Fixture):
         self.assertEqual(code, 0, err + out)
         self.assertEqual(json.loads(out)["lane_warnings"], [])
 
+    def test_lanes_left_out_by_lane_are_still_compared(self):
+        path = self.path_with('scope.write = ["src/x.py"]')
+        code, out, err = self.new("--lanes", path, "--lane", "alpha", "--json", write=False)
+        self.assertEqual(code, 0, err + out)
+        self.assertEqual(len(json.loads(out)["lane_warnings"]), 1, out)
+
     def test_write_still_creates_the_round(self):
         code, out, err = self.new("--lanes", self.path_with('scope.write = ["src/x.py"]'), "--no-l2")
         self.assertEqual(code, 0, err + out)
