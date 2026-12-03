@@ -291,6 +291,35 @@ class Files(unittest.TestCase):
         rnd.write_round(self.path, paused)
         self.assertFalse(self.load()["pause"]["paused"])
 
+    # -- where a person sees the pause -------------------------------------------
+    def test_status_text_shows_what_is_finished_and_the_order_to_resume_in(self):
+        seal_fixture(self.load()["lanes"][0])
+        self.assertNotIn("resume order", self.ok("status", self.path))
+        self.pause()
+        out = self.ok("status", self.path)
+        self.assertIn("finished: alpha (cp-A)", out)
+        self.assertIn("resume order: 1. accept alpha; 2. start beta", out)
+        self.resume()
+        self.assertNotIn("resume order", self.ok("status", self.path))
+
+    def vault_note(self, *parts):
+        with open(os.path.join(self.load()["vault"], "PAI", *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_lane_notes_and_home_say_paused_until_resume(self):
+        notes = (("rounds", "R9", "alpha.md"), ("rounds", "R9", "beta.md"), ("Home.md",))
+        self.pause()
+        self.ok("status", self.path, "--write-vault")
+        for n in notes:
+            self.assertIn("已暂停", self.vault_note(*n), n)
+        self.assertIn("paused: true", self.vault_note("rounds", "R9", "alpha.md"))
+        self.resume()
+        self.ok("status", self.path, "--write-vault")
+        for n in notes:
+            text = self.vault_note(*n)
+            self.assertNotIn("已暂停", text, n)
+            self.assertNotIn("paused", text, n)
+
     # -- the timed refresh ------------------------------------------------------
     def test_watch_refreshes_once_then_holds_until_resume(self):
         writes, ticks = [], []

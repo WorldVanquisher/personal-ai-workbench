@@ -246,7 +246,8 @@ A lane whose screen is held by a dialog is listed under **NEEDS THE OWNER** with
 trust dialog). `--json` rows carry the same as `needs_owner` (`kind`, `what`, `commands`, `attach`) and `guard`.
 
 `--watch SECONDS` (implies `--write-vault`) rewrites the vault notes every SECONDS until Ctrl-C and re-reads the round and the
-collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs (a note whose content did
+collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs, except while it holds for a paused round (a note whose
+content did
 not change is touched when its stamp is that old; without `--watch` an unchanged note keeps its stamp). `pai round collect --write-vault` refreshes them the same way.
 A timer is yours to install; pai installs nothing. An example, a systemd user unit (`~/.config/systemd/user/pai-round-watch.service`):
 
@@ -494,7 +495,9 @@ summary. While the round is paused:
   `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's),
   and everything that reads or collects: `status`, `collect`, `report`, `brief`, `metrics`, `budget`, `integrate`,
   `prplan`, `web`, `log`, `close`;
-- `status`, `report`, `brief`, BOARD.md and the round's vault note say the round is paused;
+- `status`, `report`, `brief`, BOARD.md, the vault notes (the round's, each lane's, and the round's row in
+  `PAI/Home.md`) and the page of `pai round web` say the round is paused; `status` also prints what is finished and the
+  order to resume in;
 - `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the notes
   once more and holds until the round is resumed. While it holds, the notes' `updated` stamps get old. PAI installs no
   timer: a cron job, a systemd unit running something else, or a keep-awake of your own is yours to stop and restart.
@@ -549,7 +552,8 @@ an older PAI.
 
 `status --json` always has `paused` and `paused_at`, and `pending`, `done` and `resume_plan` (empty when the round is
 not paused). While paused, `pending` and `done` are read from the lanes as they are now; `resume_plan` is the order
-recorded at the pause (`order`, `lane`, `action`: `accept`, `wait`, `send`, `restart` or `start`, `why`, `commands`).
+recorded at the pause (`order`, `lane`, `action`: `accept`, `wait`, `send`, `restart` or `start`, `why`, `commands`; a
+later `pause --now` that stops a session records it anew).
 `pause` is the record as stored, including the lists from the moment of the pause (a later `pause --now` that stops a
 session records them anew).
 

@@ -325,15 +325,22 @@ def status_fields(r, rows):
             "resume_plan": rec.get("resume_plan") or [], "pause": rec}
 
 
-def status_line(r, rows):
-    """The line `pai round status` prints under the header while paused, or None."""
+def order_text(plan):
+    return "; ".join("%d. %s %s" % (s["order"], s["action"], s["lane"]) for s in plan or []) or "no lanes"
+
+
+def status_lines(r, rows):
+    """The lines `pai round status` prints under the header while paused, else none."""
     rec = record(r)
     if not rec:
-        return None
-    names = [x["lane"] for x in pending_and_done(r, rows)[0]]
-    return "  PAUSED since %s%s: %s; resume: pai round resume (preview), --write" % (
-        rec.get("paused_at"), " (--now)" if rec.get("mode") == "now" else "",
-        "still working: %s" % ", ".join(names) if names else "no lane is working")
+        return []
+    pending, done = pending_and_done(r, rows)
+    names = [x["lane"] for x in pending]
+    return ["  PAUSED since %s%s: %s; pai round resume previews, pai round resume --write ends the pause" % (
+                rec.get("paused_at"), " (--now)" if rec.get("mode") == "now" else "",
+                "still working: %s" % ", ".join(names) if names else "no lane is working"),
+            "    finished: %s" % (", ".join("%s (%s)" % (x["lane"], x["checkpoint"]) for x in done) or "none"),
+            "    resume order: %s (recorded at the pause)" % order_text(rec.get("resume_plan"))]
 
 
 # -- writing -----------------------------------------------------------------------------------
@@ -479,8 +486,7 @@ def _summary(rec, rows, r, log):
     log("  finished and sealed: %s" % (", ".join(over) or "none"))
     log("  sealed a block, work left: %s" % (", ".join(left) or "none"))
     log("  not working, not sealed: %s" % (", ".join(open_) or "none"))
-    log("  to resume (order recorded at the pause): %s" % ("; ".join("%d. %s %s" % (s["order"], s["action"], s["lane"]) for s in rec["resume_plan"])
-                             or "no lanes"))
+    log("  to resume (order recorded at the pause): %s" % order_text(rec["resume_plan"]))
     log("  outside PAI: stop your own timers (cron, services, keep-awake); PAI installs none")
 
 

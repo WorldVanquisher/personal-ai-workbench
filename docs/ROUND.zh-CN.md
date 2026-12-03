@@ -204,7 +204,7 @@ pai round status [ROUND.json | STATE_DIR] [--json] [--board]
 `pai round answer LANE --trust yes --write`（以及 `--trust no`），其他任何 dialog 给出 `tmux attach` 那一行（pai 只回答
 trust dialog）。`--json` 的行里用 `needs_owner`（`kind`、`what`、`commands`、`attach`）和 `guard` 带着同样的内容。
 
-`--watch SECONDS`（隐含 `--write-vault`）每隔 SECONDS 秒重写一次 vault 笔记，直到 Ctrl-C，并且每次都重新读这一轮和 collect 的结果，所以它运行期间，`PAI/Home.md` 和 lane 笔记上的 `updated` 永远不会超过 5 分钟（内容没变的笔记，在它的时间戳已经有这么旧时会被 touch 一下；不带 `--watch` 时，没变的笔记保持原来的时间戳）。`pai round collect --write-vault` 用同样的方式刷新它们。
+`--watch SECONDS`（隐含 `--write-vault`）每隔 SECONDS 秒重写一次 vault 笔记，直到 Ctrl-C，并且每次都重新读这一轮和 collect 的结果，所以它运行期间，`PAI/Home.md` 和 lane 笔记上的 `updated` 永远不会超过 5 分钟，为已暂停的轮次停住期间除外（内容没变的笔记，在它的时间戳已经有这么旧时会被 touch 一下；不带 `--watch` 时，没变的笔记保持原来的时间戳）。`pai round collect --write-vault` 用同样的方式刷新它们。
 定时器由你自己装；pai 什么也不装。一个例子，systemd 用户 unit（`~/.config/systemd/user/pai-round-watch.service`）：
 
 ```
@@ -413,7 +413,7 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 - 拒绝，什么都不发、不启动（退出码 1，`REFUSED: round R is paused ...`）：`launch --write`（包括 `--headless`、`--paste-prompt`）、`inject`（包括 `--no-enter`）、`next --send`，以及往这一轮里 `new --write`。正在等 lane 空出来的发送同样什么都不发（见下面的派工锁）；
 - 照常可用：预览和 dry run（`launch`、`inject` 的会多一行 `paused`）、不带 `--send` 的 `next`、`inject --clear-draft`、`l2 --write` 和 `prompt render --write`（只写文件）、`stop`、`answer`（owner 的命令），以及所有读取和收取的命令：`status`、`collect`、`report`、`brief`、`metrics`、`budget`、`integrate`、`prplan`、`web`、`log`、`close`；
-- `status`、`report`、`brief`、BOARD.md 和这一轮的 vault 笔记都会写明已暂停；
+- `status`、`report`、`brief`、BOARD.md、vault 笔记（这一轮的、每条 lane 的、以及 `PAI/Home.md` 里这一轮那一行）和 `pai round web` 的页面都会写明已暂停；`status` 还会打印已做完的和恢复顺序；
 - `status --watch` 是 PAI 唯一的重复任务：还有 lane 在跑时照常刷新，之后再写一次笔记就停住，直到 resume。停住期间笔记里的 `updated` 会变旧。PAI 不安装任何定时器：你自己配的 cron、跑别的东西的 systemd unit、keep-awake，由你自己停、自己开回来。
 
 ### 停下指令
@@ -436,7 +436,7 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 ### status、--now、resume
 
-`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
+`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`；之后的 `pause --now` 如果停掉了会话，会重新记录它）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
 
 `--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、没有封存 checkpoint、或 queue 里有进行中条目（更早封存的 checkpoint 盖不住它）的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存、queue 里没有进行中的条目后再跑一次 `pause --now --write`。
 

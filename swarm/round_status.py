@@ -447,9 +447,7 @@ def as_json(r, rows):
 def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     import round_pause
-    paused = round_pause.status_line(r, rows)
-    if paused:
-        out.append(paused)
+    out += round_pause.status_lines(r, rows)
     n = notes_open(r).get("_round", 0)
     if n:
         out.append("  %d open note(s) on the whole round: %s" % (n, notes_command(r, "_round")))

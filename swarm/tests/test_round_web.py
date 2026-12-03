@@ -75,6 +75,28 @@ class Web(unittest.TestCase):
         code, _, _ = self.req("GET", "/static/round.js")
         self.assertEqual(code, 200)
 
+    def test_a_paused_round_is_said_to_be_paused(self):
+        cookie, _ = self.sign_in()
+        get = lambda path: json.loads(self.req("GET", path, headers={"Cookie": cookie})[2])  # noqa: E731
+        for path in ("/api/round/board", "/api/round/status"):
+            self.assertIsNone(get(path)["pause"], path)
+        with open(self.round_file, encoding="utf-8") as f:
+            r = json.load(f)
+        r["pause"] = {"paused": True, "paused_at": "2026-12-03T01:02:03Z", "mode": "finish-block", "stopped": [],
+                      "resume_plan": [{"order": 1, "lane": "beta", "action": "start", "why": "never started", "commands": []}],
+                      "stop_message": {"requested": True, "lanes": [], "text": "not for the page"}}
+        with open(self.round_file, "w", encoding="utf-8") as f:
+            json.dump(r, f)
+        for path in ("/api/round/board", "/api/round/status"):
+            self.assertEqual(get(path)["pause"], {"paused_at": "2026-12-03T01:02:03Z", "mode": "finish-block",
+                                                  "resume_order": ["start beta"]}, path)
+        self.assertIn(b'id="paused"', self.req("GET", "/", headers={"Cookie": cookie})[2])
+        self.assertIn(b'$("paused")', self.req("GET", "/static/round.js")[2])
+        r["pause"]["paused"] = False
+        with open(self.round_file, "w", encoding="utf-8") as f:
+            json.dump(r, f)
+        self.assertIsNone(get("/api/round/status")["pause"])
+
     def test_one_time_link_and_no_session(self):
         self.sign_in()
         self.assertEqual(self.req("GET", "/open?t=" + self.token)[0], 401)
