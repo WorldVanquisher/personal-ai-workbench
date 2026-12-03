@@ -887,6 +887,22 @@ CLI 测试都以 NameError 失败。INTEGRATION.md 随后带一条警告。要�
 这一轮的 state 文件夹。owner 在那里批准 merge 计划；然后每条 lane 用
 `pai round prplan` 预览，并由 owner 用 `pai worktree publish` 发布。
 
+### 合并副本里的已安装依赖
+
+合并副本是基线的导出，所以装好了但没提交的东西（`node_modules`）不在里面，项目的检查在那里跑不起来。在项目的 workbench 文件里写明目录（`pai config edit`）：
+
+```toml
+[review]
+integrate_copy_dirs = ["node_modules", "web/node_modules"]
+```
+
+带 `--test` 时，打完补丁、跑检查之前，每个目录从主 clone **复制**进合并副本。是真复制，不是指向原目录的链接，所以往里写文件的检查不会改到主 clone。不安装、不联网下载任何东西；不带 `--test` 就什么都不复制。复制出来的目录和集成目录的其他内容一起保留，每次运行都占这么多磁盘。
+
+- 条目是仓库内的相对目录；绝对路径、`~`、`..`、`.git` 会被拒绝，目标位置被某个补丁变成链接时也拒绝。
+- 主 clone 里没有这个目录是错误，错误信息列出哪些 lane 的 worktree 里有它。合并副本里已经有的目录、或者上级目录不在副本里的，原样不动，报告为跳过。
+- 看一下警告（INTEGRATION.md 里也有）：复制出来的目录里指向合并副本之外的链接，读到的仍是原文件；补丁改了依赖清单（`package.json`、锁文件等）时，复制过去的依赖还是旧的。
+- 它适合放在哪里都能用的目录，比如 `node_modules`。Python 虚拟环境的脚本里写死了绝对路径，不适用。
+
 ### 过期的数据会被拒绝
 
 R6 暴露了这个问题（review 发现 F6）。round lane 在 20:25Z 运行了 integrate。docs 和 core

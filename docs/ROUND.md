@@ -1043,6 +1043,29 @@ keeps the exit code, each step's status and the tail of the output.
 round's state folder. The owner approves the merge plan there; each lane is then previewed with
 `pai round prplan` and published by the owner with `pai worktree publish`.
 
+### Installed dependencies in the merged copy
+
+The merged copy is an export of the base, so what is installed but not committed (`node_modules`) is not in it, and a project's
+check cannot run there. Name the folders in the project's workbench file (`pai config edit`):
+
+```toml
+[review]
+integrate_copy_dirs = ["node_modules", "web/node_modules"]
+```
+
+With `--test`, after the patches and before the check, each folder is **copied** from the main clone into the merged copy. It is a
+real copy, not a link to the folder, so a check that writes there does not change the clone. Nothing is installed or fetched, and
+nothing is copied without `--test`. The copy stays with the rest of the integration folder, and takes that much disk each run.
+
+- Entries are relative folders inside the repository; absolute paths, `~`, `..` and `.git` are refused, and so is a destination a
+  patch has turned into a link.
+- A folder that is missing in the main clone is an error that names the lanes whose worktree has it. A folder already in the merged
+  copy, or whose parent is not in it, is left alone and reported as skipped.
+- Read the warnings (also in INTEGRATION.md): links inside the copied folder that point outside the merged copy still reach the
+  original files, and when the patches change a manifest (`package.json`, a lock file, …) the copied dependencies are the old ones.
+- It suits folders that work wherever they are, such as `node_modules`. A Python virtual environment keeps absolute paths in its
+  scripts and does not.
+
 ### Stale data is refused
 
 R6 showed the problem (review finding F6). The round lane ran integrate at 20:25Z. docs and core

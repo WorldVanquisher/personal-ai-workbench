@@ -204,6 +204,7 @@ them with line numbers. Edit with `pai config edit`; change single values with `
 | `review.checks` | table `NAME = [command]` | none | approved checks; only these ever run |
 | `review.required_checks` | list | none | checks that always run before `pr open` |
 | `review.check_timeout_min` | whole number | 45 | minutes before a check is stopped |
+| `review.integrate_copy_dirs` | list of folders relative to the repository | none | installed dependencies (such as `node_modules`) that `pai round integrate --test` copies from the main clone into the merged copy |
 | `review.strip_trailers` | list | none | trailer keys removed from PR text |
 | `logs.tail` | whole number | 60 | `pai logs --tail` |
 | `agents.AGENT.mode` | that agent's modes | the agent's default | launch mode |

@@ -184,6 +184,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `review.checks` | 表 `NAME = [command]` | 无 | 批准过的检查；只有这些会被运行 |
 | `review.required_checks` | 列表 | 无 | `pr open` 之前总要跑的检查 |
 | `review.check_timeout_min` | 整数 | 45 | 检查运行多少分钟后被停掉 |
+| `review.integrate_copy_dirs` | 相对仓库的目录列表 | 无 | `pai round integrate --test` 从主 clone 复制进合并副本的已安装依赖（比如 `node_modules`） |
 | `review.strip_trailers` | 列表 | 无 | 从 PR 文字里去掉的 trailer key |
 | `logs.tail` | 整数 | 60 | `pai logs --tail` |
 | `agents.AGENT.mode` | 该 agent 支持的模式 | agent 的默认值 | 启动模式 |

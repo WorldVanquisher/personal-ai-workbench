@@ -43,6 +43,8 @@ SCHEMA = [
     ("review", "checks", "checks", None, "approved check commands, NAME = [argv]; only these ever run"),
     ("review", "required_checks", "list", None, "checks that always run before pr open"),
     ("review", "check_timeout_min", "int", 45, "minutes before a check is stopped"),
+    ("review", "integrate_copy_dirs", "list", None, "folders of installed dependencies (such as node_modules) that "
+     "`pai round integrate --test` copies from the main clone into the merged copy"),
     ("review", "strip_trailers", "list", None, "trailer keys `pai pr draft` removes from PR text (case-insensitive)"),
     ("logs", "tail", "int", 60, "pai logs --tail"),
 ]
