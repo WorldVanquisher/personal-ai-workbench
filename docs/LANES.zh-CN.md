@@ -58,6 +58,16 @@ contracts = []                                       # empty: taken from AGENTS-
 `{placeholder}`；`items` 不是这条 lane 前缀的完整 ID；两条 lane 共用同一个前缀；出现未知的 key（`scope.wirte` 这样的拼写错误是错误，不会被忽略）；
 `agent` 不是 claude 或 codex。
 
+### 写范围重叠（警告）
+
+两条 lane 可能写同一个文件时，`pai round new` 不拒绝，只给警告：预览里每一对条目打印一行 `warning     lanes: ...`，`--json`
+在 `lane_warnings` 里列出同样的文字，退出码不变；`--write` 也打印这些行，并照常创建轮次。
+
+会报：两条 lane 的 `scope.write` 里有同一路径，或一条的 `scope.write` 和另一条的 `scope.append_only` 里有同一路径；同一路径只是
+写法不同（`./`、重复斜杠）或只差大小写（在 Windows 和 macOS 上是同一个文件）；一条 lane 的文件夹包含另一条 lane 的路径。不报：两条
+lane 里都是 `append_only` 的条目，以及 `scope.read`。文件里的所有 lane 都参与比较，`--lane` 没选的也算。路径按文字比较：不展开
+`*`、`?`、`[`，也不跟随符号链接。
+
 ## 它会变成什么
 
 `pai round new` 还按 `items` 建这条 lane 的 queue（`<work_dir>/queue`，ROUND.json 的 `queue`）；没有轮次 prompt 笔记时，按这个定义渲染 worker prompt（见 [ROUND.md](ROUND.zh-CN.md) 的 *pai round prompt render*）。

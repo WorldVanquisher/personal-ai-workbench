@@ -56,6 +56,18 @@ contracts = []                                       # empty: taken from AGENTS-
 backslashes, points into `.git` or has a `{placeholder}`; `items` are not full IDs of the lane's prefix; two lanes share a
 prefix; a key is unknown (a typo such as `scope.wirte` is an error, not ignored); `agent` is not claude or codex.
 
+### Overlapping write scopes (a warning)
+
+When two lanes of the file may write one file, the `pai round new` preview prints one `warning     lanes: ...` line per
+pair of entries, and `--json` lists the same texts under `lane_warnings`. Nothing is refused and the exit code does not
+change; `--write` prints the lines too and creates the round.
+
+Reported: the same path in two lanes' `scope.write`, or in one lane's `scope.write` and another's `scope.append_only`;
+the same path spelled with `./` or repeated slashes, or differing only in case (one file on Windows and macOS); a folder
+in one lane that holds a path of another. Not reported: entries that are `append_only` in both lanes, and `scope.read`.
+All lanes of the file are compared, also those `--lane` leaves out. Paths are compared as text: `*`, `?` and `[` are not
+expanded, and symbolic links are not followed.
+
 ## What it becomes
 
 `pai round new` also creates the lane's queue (`<work_dir>/queue`, ROUND.json `queue`) from `items` and, without a round
