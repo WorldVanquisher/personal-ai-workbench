@@ -7,9 +7,9 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
 ### New
 
 - `pai round status` flags each lane that has review notes no step has used yet, with their number and the
-  `pai agents notes draft` command for this round's folder; `--json` gives the number as `notes_open`. <!-- 796d8b5 -->
+  `pai agents notes draft` command for this round's folder; `--json` gives the number as `notes_open`. <!-- c56948f -->
 - When a lane has open review notes, `pai round next LANE` says on stderr how many and gives the same command. The notes
-  are not added to the message, and nothing is blocked. <!-- e56070e -->
+  are not added to the message, and nothing is blocked. <!-- adfafac -->
 
 ### Fixed
 
@@ -17,22 +17,22 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
   ledger, even when `PAI_SWARM_HOME` pointed elsewhere. At the default location `pai jev usage` then counted one
   request twice. It now writes the ledger only (kind `route`), plus `$PAI_ROUND_JEV_USAGE` when that is set. Lines
   already in the old file are left as they are and are still read at the default location, so earlier requests of this
-  kind can still show twice. <!-- e5eccbd -->
+  kind can still show twice. <!-- 1b001fc -->
 
 ### Tests and CI
 
 - The Debian userspace job installs git, so the tests under `tests/` that need git also run in one container, as the
   unprivileged user; the Ubuntu, Fedora and Alpine jobs still install python3 only and skip them. No userspace job runs
-  the workbench tests (`swarm/tests`). <!-- 87ca9a8 -->
+  the workbench tests (`swarm/tests`). <!-- c214ae5 -->
 - `tools/verify.py` gives every step one flat log file name, so a step for a nested test folder no longer stops the
-  run when its log is opened. <!-- 5ca082b -->
+  run when its log is opened. <!-- 941396a -->
 - Two workbench tests no longer write to the user's JEV usage ledger: they name their own ledger, and
-  `tools/strict_unittest.py` gives every run a temporary `PAI_SWARM_HOME`. <!-- b823b69 -->
+  `tools/strict_unittest.py` gives every run a temporary `PAI_SWARM_HOME`. <!-- 22e32b2 -->
 
 ### Documentation
 
 - A held-out evaluation of the `pai round` acceptance checker, in English and Chinese, with its derived data and a
-  script that recomputes its numbers from that data: `docs/benchmarks/acceptance-checker-holdout.md`. <!-- 21c93d8 -->
+  script that recomputes its numbers from that data: `docs/benchmarks/acceptance-checker-holdout.md`. <!-- 994d7ee -->
 
 ### Known limitations
 
