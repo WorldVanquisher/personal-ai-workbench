@@ -181,8 +181,11 @@ nothing. A dirty worktree blocks the rollover and is left as it is.
 
 A handoff (`CONTINUATION.md`) takes work out of this queue. A note with `handed_off_from` is
 not taken by `rc next`, also not by name with `--task`, and a lane that was handed off is not
-rolled over: only `pai run --continue NOTE` takes that work up, from the head it was handed
-off at.
+rolled over: `pai run --continue NOTE` takes that work up, from the head it was handed off at.
+Two limits today: `pai run --continue` accepts a continuation of lane `a` only (for another
+lane it refuses and points at `rc up`), and the older headless `pai-swarm run` does not look at
+`handed_off_from`. A note whose continuation was already used stays out of the queue until you
+remove `handed_off_from` yourself.
 
 From a terminal, `rc next` first asks for every rolled-over lane's branch name (Enter keeps
 `<stem>-N`), and changes nothing until all are answered: Ctrl-D or Ctrl-C at any prompt rolls
@@ -267,6 +270,9 @@ range, unreadable file, shallow clone). Two limits:
   digits only, such as dates, are ignored. Run the check in the clone where you rebased, and
   read those lines.
 - A matching subject does not show that the content is the same. Read the diff of `--fix`.
+
+A number written directly against a letter, digit or `_` (`_abc1234_`, the `gabc1234` of
+`git describe`) is not seen at all.
 
 ## 8. A blocked worktree
 
