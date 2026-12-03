@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="endfield">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAI 规则与决定</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/rules.css">
+<script src="/static/rules.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="app-header">
+    <h1>规则与决定</h1>
+    <span id="round-name" class="tag"></span>
+    <span id="state" class="state" role="status" aria-live="polite"></span>
+  </header>
+  <div id="error" class="banner error" role="alert" hidden></div>
+  <p class="hint">本轮所有要你决定的事都在这一页：AGENTS 提议、封存的交接、决策单。每个按钮只批你在这一页上看到的那份字节（sha256）；
+    内容变了，按钮会被拒绝，刷新后重看。这一页不聊天、不改代码，也不替你批。</p>
+  <section class="panel" aria-labelledby="h-boss">
+    <h2 id="h-boss">老板视角 <span class="muted">做完没有 · 能不能验收 · 要你做哪一步</span></h2>
+    <div class="table-wrap"><table id="boss"><thead><tr><th>Lane</th><th>做完没有</th><th>能不能验收</th><th>要你做什么</th></tr></thead><tbody></tbody></table></div>
+    <p class="hint">细节（item、测试、sha、证据）在下面的待决和规则面板里。批注写在每份封存交接的卡片上，存成 round 目录里的纯 Markdown，不改交接本身。</p>
+  </section>
+  <section class="panel" aria-labelledby="h-ledger">
+    <h2 id="h-ledger">决策台账 <span id="ledger-counts" class="muted"></span></h2>
+    <div class="table-wrap"><table id="ledger"><thead><tr><th>决定</th><th>依据（证据 + sha256）</th><th>批准的版本（sha256）</th><th>谁决定的</th><th>没回答时的默认</th></tr></thead><tbody></tbody></table></div>
+    <p class="hint">每个决定一行，数据都来自已有的文件（决策单、交接的 SEAL/DECISION、提议的封存记录），这一页不另存状态。</p>
+  </section>
+  <main class="rules-main">
+    <section class="panel" aria-labelledby="h-pending">
+      <h2 id="h-pending">待决 <span id="counts" class="muted"></span> <button type="button" id="reload" class="ghost">刷新</button></h2>
+      <div id="none" class="hint" hidden>没有待决的事。</div>
+      <h3>AGENTS 提议</h3>
+      <div id="proposals"></div>
+      <h3>封存的交接</h3>
+      <div id="handoffs"></div>
+      <h3>决策单</h3>
+      <div id="decisions"></div>
+      <details id="unsealed-box" hidden><summary>还没封存的提议（不能批）</summary><ul id="unsealed"></ul></details>
+    </section>
+    <section class="panel" aria-labelledby="h-rules">
+      <h2 id="h-rules">这个 worker 实际看到的规则</h2>
+      <label for="wt">Worktree</label>
+      <select id="wt"></select>
+      <label for="agent">Agent</label>
+      <select id="agent"><option value="">（按 lane 定义）</option><option>claude</option><option>codex</option></select>
+      <div id="stale" class="banner warn" hidden></div>
+      <h3>启动时加载的文件</h3>
+      <div class="table-wrap"><table id="files"><thead><tr><th>文件</th><th>层</th><th>加载</th><th>怎么加载</th><th>依据</th></tr></thead><tbody></tbody></table></div>
+      <ul id="warnings" class="warnings"></ul>
+      <h3>规则 <span id="rule-counts" class="muted"></span></h3>
+      <p id="rules-empty" class="hint" hidden>规则表还是空的：规则抽取（rules 线 R7-RUL-016/018）进来之前，这里只显示加载的文件和警告。</p>
+      <div id="rules"></div>
+      <h3>冲突</h3>
+      <ul id="conflicts"></ul>
+    </section>
+  </main>
+</div>
+</body>
+</html>

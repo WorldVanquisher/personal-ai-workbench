@@ -36,6 +36,8 @@ SCHEMA = [
     ("run", "tasks", "path", None, "Obsidian folder of task notes; unset: no queue"),
     ("run", "worktree_root", "path", None, "lane worktrees live here, one per lane, reused across runs"),
     ("run", "tmux_socket", "str", None, "tmux socket name (or path) for this project's workers"),
+    ("run", "add_dirs", "list", None, "folders every Claude lane may read and write, besides its worktree and the task notes folder"),
+    ("run", "guard", "bool", True, "run Remote Control Claude lanes under swarm/guard.py (pai run --no-guard turns it off once)"),
     ("run", "wait", "float", 10.0, "seconds pai run/resume/next wait for lanes to start and take their task"),
     ("run", "dispatch", "bool", True, "send each lane its task when it is ready (pai run --no-dispatch turns it off once)"),
     ("review", "checks", "checks", None, "approved check commands, NAME = [argv]; only these ever run"),
@@ -324,6 +326,6 @@ def flat(data):
     return {"name": p.get("name"), "repo": p.get("repo"), "common_dir": p.get("common_dir"), "github": p.get("github"),
             "default_agent": r.get("default_agent"), "workers": r.get("workers"), "remote": r.get("remote"),
             "base_branch": r.get("base"), "tasks": r.get("tasks"), "worktree_root": r.get("worktree_root"),
-            "tmux_socket": r.get("tmux_socket"), "wait": r.get("wait"), "dispatch": r.get("dispatch"),
+            "tmux_socket": r.get("tmux_socket"), "add_dirs": r.get("add_dirs"), "guard": r.get("guard"), "wait": r.get("wait"), "dispatch": r.get("dispatch"),
             "review": review if review.get("checks") else {}, "agents": data.get("agents") or {},
             "logs_tail": (data.get("logs") or {}).get("tail"), "strip_trailers": rv.get("strip_trailers")}

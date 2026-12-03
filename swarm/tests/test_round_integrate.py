@@ -71,8 +71,25 @@ class Integrate(RoundFixture):
     def run_it(self, **kw):
         return ri.integrate(self.r, log=self.lines.append, **kw)
 
-    def test_plan(self):
+    def test_proposals_are_not_applied_unless_asked(self):  # PFX-006 (P6)
         rep = self.run_it(order=["alpha", "beta", "gamma"])
+        self.assertEqual(rep["proposals"], "none")
+        self.assertEqual([p["name"] for p in rep["patches"]], ["alpha-lane", "beta-lane"])
+        self.assertEqual(rep["proposals_not_applied"], ["gamma/proposals/allowlist.patch"])
+        text = "\n".join(self.lines)
+        self.assertIn("proposals: none applied; 1 not applied: gamma/proposals/allowlist.patch", text)
+        self.assertIn("--proposals all", text)
+        self.assertIn("gamma/proposals/allowlist.patch", ri.render(self.r, rep))
+
+    def test_cli_default_applies_no_proposal_and_all_names_them(self):
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", "alpha,beta,gamma")
+        self.assertNotIn("gamma-allowlist", out)
+        self.assertIn("proposals: none applied", out)
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", "alpha,beta,gamma", "--proposals", "all")
+        self.assertIn("proposals: applied 1 (this command does not approve them): gamma/proposals/allowlist.patch", out)
+
+    def test_plan(self):
+        rep = self.run_it(order=["alpha", "beta", "gamma"], proposals="all")
         by = {p["name"]: p for p in rep["patches"]}
         self.assertEqual([p["name"] for p in rep["patches"]], ["alpha-lane", "beta-lane", "gamma-allowlist"])
         self.assertEqual(by["alpha-lane"]["result"], "ok")
@@ -95,6 +112,42 @@ class Integrate(RoundFixture):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head)
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(rep["test"], None)
+
+    # -- PWR-006 (B3 F-b3-3): a file a lane declares append-only is merged as a union -----------
+
+    def registry(self, name, line, scope=True, text=None):
+        ln = rnd.lane(self.r, name)
+        if scope:
+            ln["def"] = {"scope": {"append_only": ["README.md"]}}
+        cp = os.path.join(ln["handoff_dir"], "cp-B")
+        os.makedirs(cp)
+        with open(os.path.join(cp, "cumulative.patch"), "w") as f:
+            f.write(text or "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+%s\n" % line)
+
+    def test_two_lanes_adding_a_line_to_a_declared_append_only_file_merge(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", "from-beta")
+        rep = self.run_it(order=["alpha", "beta"])
+        by = {p["name"]: p for p in rep["patches"]}
+        self.assertEqual(by["beta-lane"]["result"], "ok (append-only union)", by["beta-lane"])
+        with open(os.path.join(rep["tree"], "README.md")) as f:
+            self.assertEqual(f.read(), "hello\nfrom-alpha\nfrom-beta\n")
+        self.assertIn("README.md", "\n".join(self.lines))
+        self.assertIn("append-only union", ri.render(self.r, rep))
+
+    def test_without_the_declaration_it_stays_a_conflict(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", "from-beta", scope=False)
+        rep = self.run_it(order=["alpha", "beta"])
+        self.assertEqual(rep["patches"][1]["result"], "CONFLICT")
+
+    def test_a_change_that_removes_a_line_stays_a_conflict(self):
+        self.registry("alpha", "from-alpha")
+        self.registry("beta", None, text="diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+changed\n")
+        rep = self.run_it(order=["alpha", "beta"])
+        self.assertEqual(rep["patches"][1]["result"], "CONFLICT")
+        with open(os.path.join(rep["tree"], "README.md")) as f:
+            self.assertIn("from-alpha", f.read())
 
     def test_order_and_no_proposals(self):
         rep = self.run_it(order=["beta", "alpha"], proposals="none")
@@ -142,7 +195,7 @@ class Integrate(RoundFixture):
         lanes = {l["name"]: l for l in self.r["lanes"]}
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "allowlist.patch"), "w") as f:
             f.write(diff_new("release/allowlist.txt", "swarm/alpha.py\nREADME.md\ntools/verify.py"))
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(proposals="all", order=["alpha", "gamma"])
         u = rep["patches"][-1]["union"]["release/allowlist.txt"]
         self.assertEqual((u["present"], u["added"]), (["swarm/alpha.py"], ["README.md", "tools/verify.py"]))
         with open(os.path.join(rep["tree"], "release", "allowlist.txt")) as f:
@@ -153,12 +206,12 @@ class Integrate(RoundFixture):
         os.remove(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "allowlist.patch"))
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "readme-both.patch"), "w") as f:
             f.write("--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+alpha\n")  # what alpha already did
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(order=["alpha", "gamma"], proposals="all")
         self.assertEqual(rep["patches"][-1]["result"], "ok (already in the merged copy)")
         self.assertEqual(rep["conflicts"], [])
         with open(os.path.join(lanes["gamma"]["handoff_dir"], "proposals", "readme-both.patch"), "w") as f:
             f.write("--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+other\n")
-        rep = self.run_it(order=["alpha", "gamma"])
+        rep = self.run_it(order=["alpha", "gamma"], proposals="all")
         self.assertEqual(rep["patches"][-1]["result"], "CONFLICT")
 
     def test_cli(self):

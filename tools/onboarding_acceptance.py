@@ -400,14 +400,14 @@ def main(argv=None):
         TIMES["doctor"] = round(time.time() - setup, 1)
 
         def answer(prompt):
-            return "1" if prompt.startswith("Default agent") else ""  # 1 = claude; Enter everywhere else
+            return "claude" if prompt.startswith("Default agent") else ""  # Enter everywhere else
         rc, out = interactive(["bash", "-ic", "pai init"], env0, repo, answer)
         cfgs = [os.path.join(r, f) for r, _, fs in os.walk(os.path.join(home, ".config", "pai-workbench")) for f in fs
                 if f.endswith(".toml")]
         check("pai init in a terminal saves with Enter for every default but the agent", rc == 0 and cfgs and
               sum(1 for p in PROMPTS if p["typed"]) == 1, out[-800:])
-        check("pai init ends with the next commands for this setup", "pai task new" in out and "pai run --dry-run" in out,
-              out[-600:])
+        check("pai init lists the files before writing and ends with the next command",
+              "Write these?" in out and "Next: pai doctor demo" in out, out[-1500:])
         rc, o2, e2 = fresh('pai task new "Add a smoke line" --body "Append the line smoke to NOTES.md and commit it."',
                            cwd=repo)
         tasks = os.path.join(home, ".local", "share", "pai-workbench", "tasks", "demo")

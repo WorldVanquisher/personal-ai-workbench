@@ -54,7 +54,8 @@ class RoundFixture(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="pai-round-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": self.tmp,
-                    "PAI_ROUND_CONFIG": "", "VAULT": "", "PAI_ROUND": "", **IDENT}
+                    "PAI_ROUND_CONFIG": "", "VAULT": "", "PAI_ROUND": "",
+                    "PAI_CONFIG": os.path.join(self.tmp, "pai-core.toml"), **IDENT}  # R7-RUL-033: round new writes the core config
         self._old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.addCleanup(self._restore)

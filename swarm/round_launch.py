@@ -7,6 +7,14 @@ launch LANE [--write] [--paste-prompt]
   and keeps the login shell when Claude exits (so the window stays and `status` says exited).
   A window whose Claude is still running is never touched. A window left with only its shell
   is restarted in place (`respawn-pane`) only with --write.
+  Model and effort (R7-RUL-028): `--model` and `--effort` come from the lane's `model` / `effort` in LANES.toml,
+  else [routing.lanes.<lane>] or default_model / default_effort in round.toml; none set = claude's default.
+  The values used go into ROUND.json (the lane's `events`, kind launch). Every lane also gets `--add-dir` for
+  its handoff and work folders, with or without a LANES.toml (R7-RUL-029).
+  Guard (R7-RUL-034): claude gets `--settings <work_dir>/guard-settings.json`, PreToolUse hooks (swarm/guard.py via
+  swarm/round_guard.py) that block git/gh writes, writes outside the worktree (the lane's handoff and work folders and /tmp
+  are allowed) and, when LANES.toml gives the lane a scope, writes outside it. `--no-guard` starts without. `pai round
+  status` shows `guard on|off` from the running process.
   Folder trust: when the dialog shows, launch reports it and stops. It never answers it.
 
   --paste-prompt (off by default) pastes the lane's rendered prompt once Claude's input box is
@@ -46,10 +54,39 @@ def login_shell():
     return os.environ.get("PAI_ROUND_SHELL") or os.environ.get("SHELL") or "/bin/bash"
 
 
-def window_command(ln):
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort <level>` (claude 2.1.330 --help)
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")
+
+
+def launch_settings(r, ln, cfg=None):
+    """{"model", "effort", "model_source", "effort_source"} for a lane (R7-RUL-028, F17). Order: the lane's
+    definition in LANES.toml (its own key, then [defaults]; ROUND.json lane `def`), [routing.lanes.<lane>] in
+    round.toml, [routing] default_model / default_effort. A key nowhere set stays None: claude's own default."""
+    out = {"model": None, "effort": None, "model_source": None, "effort_source": None}
+    routing = (cfg or {}).get("routing") or {}
+    by_lane = (routing.get("lanes") or {}).get(ln["name"]) or {}
+    sources = (("LANES.toml", ln.get("def") or {}), ("round.toml [routing.lanes.%s]" % ln["name"], by_lane),
+               ("round.toml [routing]", {"model": routing.get("default_model"), "effort": routing.get("default_effort")}))
+    for key in ("model", "effort"):
+        for src, d in sources:
+            v = d.get(key) if isinstance(d, dict) else None
+            if v:
+                out[key], out[key + "_source"] = str(v), src
+                break
+    if out["model"] and not MODEL_RE.match(out["model"]):
+        raise rnd.RoundError("model %r (%s) is not a model name claude accepts" % (out["model"], out["model_source"]))
+    if out["effort"] and out["effort"] not in EFFORTS:
+        raise rnd.RoundError("effort %r (%s): one of %s" % (out["effort"], out["effort_source"], ", ".join(EFFORTS)))
+    return out
+
+
+def window_command(ln, add_dirs=(), model=None, effort=None, settings=None):
     sh = login_shell()
-    inner = "%s --remote-control --name %s; exec %s -l" % (
-        shlex.quote(claude_program()), shlex.quote(ln["session_name"]), shlex.quote(sh))
+    extra = "".join(" --add-dir %s" % shlex.quote(d) for d in add_dirs)  # R7-RUL-013 (A3 P13)
+    extra += (" --model %s" % shlex.quote(model) if model else "") + (" --effort %s" % shlex.quote(effort) if effort else "")
+    extra += " --settings %s" % shlex.quote(settings) if settings else ""  # R7-RUL-034: the guard hooks
+    inner = "%s --remote-control --name %s%s; exec %s -l" % (
+        shlex.quote(claude_program()), shlex.quote(ln["session_name"]), extra, shlex.quote(sh))
     return "%s -lc %s" % (shlex.quote(sh), shlex.quote(inner))
 
 
@@ -237,7 +274,28 @@ def deliver(tmux, ln, text, kind, enter=True, wait=60.0, log=print, queue_ok=Fal
 
 
 # -- launch ----------------------------------------------------------------------------------
-def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False):
+def l2_gate(r, ln, log, allow_stale_l2=False):
+    """(add_dirs, refused) for a lane with a LANES.toml definition (R7-RUL-013): its existing add_dirs, and whether
+    its L2 has an error (missing, stale, dirty, ...) that refuses the start; a pre-R7 lane gets ([], False)."""
+    if ln.get("def") is None:  # no LANES.toml for this round (R7-RUL-029, F10): the two folders a worker writes to
+        dirs = [d for d in (ln.get("handoff_dir"), ln.get("work_dir")) if d]
+        for d in dirs:
+            if not os.path.isdir(d):
+                log("  add-dir  %s does not exist; left out" % d)
+        return [d for d in dirs if os.path.isdir(d)], False
+    import lane_l2
+    dirs = lane_l2.l2_add_dirs(r, ln["name"])
+    for d in dirs:
+        if not os.path.isdir(d):
+            log("  add-dir  %s does not exist; left out" % d)
+    errors = [p for p in lane_l2.check_l2(r, ln["name"]) if p["level"] == "error"]
+    for p in errors:
+        log("  %s L2 %s: %s" % ("ALLOWED " if allow_stale_l2 else "REFUSED:", p["code"], p["message"]))
+    return [d for d in dirs if os.path.isdir(d)], bool(errors) and not allow_stale_l2
+
+
+def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbracketed=False, allow_stale_l2=False, cfg=None,
+           guard=True):
     tmux = tmux or tmux_for()
     if not tmux.bin:
         raise rnd.RoundError("tmux is not installed")
@@ -246,8 +304,17 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
             ln["worktree"], r["project"], r["round"]))
     sess, _, win = ln["tmux_target"].partition(":")
     row, w = lane_state(tmux, ln)
-    cmd = window_command(ln)
     log("pai round launch %s%s" % (ln["name"], "" if write else "  (preview: add --write)"))
+    add_dirs, l2_refused = l2_gate(r, ln, log, allow_stale_l2)
+    st = launch_settings(r, ln, cfg)
+    import round_guard
+    gpath = round_guard.settings_path(ln) if guard else None
+    cmd = window_command(ln, add_dirs, st["model"], st["effort"], gpath)
+    log("  guard    %s" % ("%s (swarm/guard.py hooks: no git/gh writes, no writes outside the worktree except the handoff and work "
+                           "folders%s)" % (gpath, ", none outside the lane's scope" if round_guard.scope_allow(ln) else "")
+                           if guard else "OFF (--no-guard)"))
+    log("  model    %s%s" % (st["model"] or "(claude's default)", " (%s)" % st["model_source"] if st["model"] else ""))
+    log("  effort   %s%s" % (st["effort"] or "(claude's default)", " (%s)" % st["effort_source"] if st["effort"] else ""))
     log("  window   %s  in %s" % (ln["tmux_target"], ln["worktree"]))
     log("  command  %s" % cmd)
     if w and row["agent_pid"]:
@@ -258,12 +325,17 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         if paste_prompt and write:
             return paste_lane_prompt(tmux, ln, wait, log, allow_unbracketed)
         return 0
+    if l2_refused:
+        log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
+        return 1
     action = "respawn the shell-only window" if w else ("new window" if tmux.has_session(sess) else "new session")
     log("  action   %s" % action)
     if not write:
         if paste_prompt:
             log("  then     paste %s once Claude is idle (bracketed, recorded, never twice)" % (ln.get("prompt_file") or "(no prompt file)"))
         return 0
+    if gpath:
+        round_guard.write_settings(r, ln)  # the lane's own file in its work folder; nothing in the worktree or global settings
     if w:
         p = tmux.run("respawn-pane", "-k", "-t", w["pane_id"], "-c", ln["worktree"], cmd)
     elif tmux.has_session(sess):
@@ -273,6 +345,8 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
     if p.returncode != 0:
         raise rnd.RoundError("tmux could not start the window: %s" % p.stderr.strip())
     log("  started  %s" % ln["tmux_target"])
+    record_event(r, ln["name"], {"kind": "launch", "model": st["model"], "model_source": st["model_source"], "effort": st["effort"],
+                                 "effort_source": st["effort_source"], "add_dirs": add_dirs, "guard": gpath, "state": "started"})
     deadline = time.time() + min(max(wait, 0.0), 15.0)
     while time.time() < deadline:
         row, _ = lane_state(tmux, ln)
@@ -323,7 +397,7 @@ def next_message(r, ln):
     text = data.decode("utf-8", "replace")
     m = re.search(r"(?:下一个|next)[^\n]{0,40}?" + ID_RE.pattern, text, re.I) or ID_RE.search(text)
     nid = m.group(1) if m else None
-    queue = os.path.join(ln.get("work_dir") or "", "queue")
+    queue = ln.get("queue") or os.path.join(ln.get("work_dir") or "", "queue")
     msg = "继续 %s %s 线%s：先完整读 %s（sha256 %s）%s，按里面的续跑开场白接着做%s。规则仍以本线最初的 prompt 为准。" % (
         r["round"], ln["name"], "（%s 之后）" % cp if cp else "", path, hashlib.sha256(data).hexdigest()[:12],
         "，再跑 pai queue status %s" % queue if os.path.isfile(queue) else "",
@@ -342,12 +416,59 @@ def inject(r, ln, text, queue_ok=False, dry_run=False, again=False, enter=True, 
                    dry_run=dry_run, r=r, again=again, allow_unbracketed=allow_unbracketed)
 
 
+def clear_draft(r, ln, write=False, log=print, tmux=None, wait=3.0):
+    """pai round inject LANE --clear-draft [--write]: remove the text left in a lane's input box (the mastermind's job, A16: the owner
+    never clears it). Only when the lane is idle with unsent text and no dialog; one Ctrl-U (clears the line Claude's input box is on),
+    then the box is read again and must be empty. Text of several lines may need a second run (reported, never looped)."""
+    tmux = tmux or tmux_for()
+    log("pai round inject %s --clear-draft%s" % (ln["name"], "" if write else "  (preview: add --write)"))
+    row, w = lane_state(tmux, ln)
+    if not w or not row.get("agent_pid"):
+        log("  NOT CLEARED: no Claude runs in %s" % ln["tmux_target"])
+        return 1
+    if row["state"] != "owner-draft":
+        log("  NOT CLEARED: the lane is %s, not holding unsent text (%s)" % (row["state"], row["why"]))
+        return 1
+    log("  draft    %d character(s) in the input box of %s (Claude pid %s)" % (row.get("draft_chars", 0), row["window"], row["agent_pid"]))
+    if not write:
+        return 0
+    pid = row["agent_pid"]
+    if tmux.run("send-keys", "-t", w["pane_id"], "C-u").returncode != 0:
+        log("  NOT CLEARED: tmux send-keys failed")
+        return 1
+    deadline = time.time() + max(0.0, wait)
+    while True:
+        row2, _ = lane_state(tmux, ln)
+        if row2["agent_pid"] == pid and row2["state"] != "owner-draft":
+            break
+        if time.time() >= deadline:
+            log("  NOT CLEARED: %d character(s) are still in the box after Ctrl-U; run it again, or look at the lane" % row2.get("draft_chars", 0))
+            record_event(r, ln["name"], {"kind": "clear-draft", "state": "unconfirmed", "pid": pid})
+            return 1
+        time.sleep(READY_POLL)
+    record_event(r, ln["name"], {"kind": "clear-draft", "state": "cleared", "pid": pid, "chars": row.get("draft_chars", 0)})
+    log("  cleared  the input box is empty (state %s)" % row2["state"])
+    return 0
+
+
 def main(a, r, cfg, out):
     log = lambda s: print(s, file=out, flush=True)  # noqa: E731
     ln = rnd.lane(r, a.lane)
+    if a.cmd == "launch" and getattr(a, "headless", False):  # NIGHT-20261130 PFX-011
+        import round_headless
+        if a.timeout is None:
+            a.timeout = round_headless.DEFAULT_TIMEOUT
+        return round_headless.launch(r, ln, a, cfg, log)
     if a.cmd == "launch":
-        return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed)
+        if getattr(a, "max_budget_usd", None) is not None or getattr(a, "resume", False) or getattr(a, "timeout", None) is not None:
+            raise rnd.RoundError("--max-budget-usd, --resume and --timeout go with --headless; nothing was started")
+        return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
+                      allow_stale_l2=getattr(a, "allow_stale_l2", False), cfg=cfg, guard=not getattr(a, "no_guard", False))
+    if a.cmd == "inject" and getattr(a, "clear_draft", False):
+        return clear_draft(r, ln, a.write, log)
     if a.cmd == "inject":
+        if not a.file:
+            raise rnd.RoundError("pai round inject: give --file F (the message), or --clear-draft")
         try:
             with open(a.file, encoding="utf-8") as f:
                 text = f.read()

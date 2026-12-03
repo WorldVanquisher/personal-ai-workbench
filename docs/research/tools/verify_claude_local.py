@@ -9,6 +9,11 @@ the project instructions?", and records whether the answer contains it:
   agents-shadowed   CLAUDE.md exists (no import), AGENTS.md has the word -> expect NOT FOUND (docs: AGENTS.md skipped)
   agents-imported   CLAUDE.md is "@AGENTS.md", AGENTS.md has the word    -> expect FOUND (L0 via import)
   local-plus-claude CLAUDE.md exists, CLAUDE.local.md has the word       -> expect FOUND (L2 next to L0)
+  agents-blocked    no CLAUDE.md, CLAUDE.local.md (no import), AGENTS.md has the word
+                                                                         -> expect NOT FOUND (docs: CLAUDE.local.md
+                                                                            also turns off the AGENTS.md fallback)
+  agents-via-local  no CLAUDE.md, CLAUDE.local.md starts with @AGENTS.md, AGENTS.md has the word
+                                                                         -> expect FOUND (R7 L2 rule, R7P-DES-002)
 
     python3 -B verify_claude_local.py --dry-run          # fake claude modelled on the docs; no network
     python3 -B verify_claude_local.py --out DIR          # real: claude -p, model haiku, stop at $0.20 total
@@ -32,6 +37,10 @@ CASES = [
     ("agents-shadowed", {"CLAUDE.md": "# Project\n\nNo code word here.\n", "AGENTS.md": "# Agents\n\nThe code word is {w}.\n"}, False),
     ("agents-imported", {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "# Agents\n\nThe code word is {w}.\n"}, True),
     ("local-plus-claude", {"CLAUDE.md": "# Project\n\nNo code word here.\n", "CLAUDE.local.md": "The code word is {w}.\n"}, True),
+    ("agents-blocked", {"CLAUDE.local.md": "# Lane\n\nNo code word here.\n", "AGENTS.md": "# Agents\n\nThe code word is {w}.\n"},
+     False),
+    ("agents-via-local", {"CLAUDE.local.md": "@AGENTS.md\n\n# Lane\n", "AGENTS.md": "# Agents\n\nThe code word is {w}.\n"},
+     True),
 ]
 FAKE = r'''#!/usr/bin/env python3
 # fake claude -p: models the documented loading rules (code.claude.com/docs/en/memory, 2026-11-22)

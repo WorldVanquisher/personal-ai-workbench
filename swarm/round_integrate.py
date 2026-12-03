@@ -1,14 +1,16 @@
 """pai round integrate: put every lane's work together on a scratch copy of the base, and say what
 breaks, before anything is merged.
 
-    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|none] [--test] [--write]
+    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--test] [--write]
 
 --plan
   For each lane, in --order (default: ROUND.json's lane order):
     patch       the newest checkpoint folder's cumulative.patch. A checkpoint without one (some
                 lanes seal only HANDOFF.md) falls back to the lane's worktree: `git diff BASE` plus
                 its untracked files, read-only, labelled `worktree` (not sealed)
-    proposals   then every proposals/*.patch of every lane, lane by lane (--proposals none skips them)
+    proposals   not applied unless you ask: a proposal is a change nobody has approved. --proposals all
+                applies every proposals/*.patch of every lane, lane by lane, after the lanes' patches; the
+                output and INTEGRATION.md name each proposal that was applied, or that was left out
   The base is exported (`git archive BASE`, no repository, nothing to commit) into
   <work_root>/integrate/<UTC time>/tree, and each patch is applied there with `git apply`. A patch
   that does not apply cleanly is applied with --reject: what applies stays, each rejected hunk is
@@ -19,6 +21,9 @@ breaks, before anything is merged.
   skipped and listed; a change that removes lines stays a CONFLICT. Reported as `ok (line union)`.
   A rejected patch whose result for every rejected file equals the merged copy (a proposal written
   "base -> both lanes' changes") is `ok (already in the merged copy)`, not a conflict.
+  Likewise a file the lane declares in LANES.toml scope.append_only: when it is in the base and both
+  the copy and this patch only added lines to it, both sides' lines are kept, in --order
+  (`ok (append-only union)`; INTEGRATION.md names the file: read it, a union can be wrong code).
   Hot files: every path two or more patches touch, the known hot spots (pai/launch.py, pai/cli.py,
   swarm/workbench.py, release/allowlist.txt, pyproject.toml) first.
   Open dependencies: the Blockers section of each lane's newest HANDOFF.md and the lines of its
@@ -35,9 +40,12 @@ Stale data (refused): a lane whose queue (<work_dir>/queue.log) records a checkp
   resolved content at "path", checked against "sha256" when given). "patch" (optional) limits the
   entry to one patch name. A settled file is `ok (resolved: HOW)` and listed in INTEGRATION.md.
 --test
-  On the merged copy: `tools/verify.py` (which runs tests/ and swarm/tests strictly, and the rest
-  this machine can run), with a test-only git identity (example.invalid). The summary and exit
-  code are kept; the full logs stay in .../verify/.
+  On the merged copy, the project's approved test check: the `test` entry of the project's
+  [review.checks] (what `pai init --check test=COMMAND` sets), with a test-only git identity
+  (example.invalid). Without one, a tree with tools/verify.py (PAI's own repository) still runs
+  `tools/verify.py` (tests/ and swarm/tests strictly, and the rest this machine can run); otherwise it
+  stops and prints the command that sets one. The summary and exit code are kept; verify's full logs
+  stay in .../verify/ (another check's output is in test.out).
 --write
   INTEGRATION.md (a managed note, kind integration/1) and INTEGRATION.json in the round's state
   folder: patch sha256s, order, conflicts, hot files, test results, open dependencies, and a merge
@@ -54,6 +62,7 @@ import time
 
 import gitprep
 import round as rnd
+import wbconfig
 import round_status as rs
 
 LINE_SETS = ("release/allowlist.txt",)  # files that are a set of lines: a conflict is merged as a union
@@ -291,18 +300,53 @@ def apply_patch(tree, item, rejects_dir, base_tree=None, resolutions=None):
                              "ok": why is None, "why": why})
             if why is None:
                 open_files.remove(rel)
-    if not open_files and (unions or resolved):
+    appended = []
+    if base_tree:
+        for rel in list(open_files):
+            if declared_append_only(item, rel) and append_union(tree, base_tree, rel, item["path"], before.get(rel)):
+                appended.append(rel)
+                open_files.remove(rel)
+    if not open_files and (unions or resolved or appended):
         hows = sorted({x["how"] for x in resolved if x["ok"]})
-        return {"result": "ok (resolved: %s)" % ", ".join(hows) if resolved else "ok (line union)",
+        return {"result": "ok (resolved: %s)" % ", ".join(hows) if resolved else
+                          "ok (append-only union)" if appended else "ok (line union)",
                 "files": sorted(set(kept) | set(exists)), "union": unions or None, "resolved": resolved or None,
+                "appended": appended or None,
                 "detail": "; ".join(["%s: +%d, already there %d, skipped (file not in the copy) %d" % (
                     k, len(u["added"]), len(u["present"]), len(u["missing_file"])) for k, u in unions.items()] +
                     ["%s: approved resolution %s%s" % (x["file"], x["how"], " (%s)" % x["note"] if x.get("note") else "")
-                     for x in resolved])}
+                     for x in resolved] +
+                    ["%s: append-only (LANES.toml scope.append_only): both sides' added lines kept; read the file" % rel
+                     for rel in appended])}
     if p.returncode == 0 and not kept and not exists:
         return {"result": "ok", "files": [], "detail": ""}
     return {"result": "CONFLICT", "files": open_files or kept, "detail": "; ".join(msgs[:6])[-800:],
             "union": unions or None, "resolved": resolved or None}
+
+
+def declared_append_only(item, rel):
+    """True when this lane patch's lane declares REL in LANES.toml scope.append_only (a file, or a folder ending in /)."""
+    return any(rel == a or (a.endswith("/") and rel.startswith(a)) for a in item.get("append_only") or [])
+
+
+def _only_adds(base, new):
+    """True when every line of BASE is still in NEW, in order (NEW only adds lines)."""
+    rest = iter(new.splitlines())
+    return all(any(line == other for other in rest) for line in base.splitlines())
+
+
+def append_union(tree, base_tree, rel, patch_path, before):
+    """B3 F-b3-3: two lanes each added lines at the same place of an append-only file. When the file exists in the base
+    and neither side removed or changed a base line, keep both sides' lines (git merge-file --union). True when done."""
+    src = os.path.join(base_tree, rel)
+    theirs = patched_base(base_tree, rel, patch_path)
+    if before is None or theirs is None or not os.path.isfile(src):
+        return False
+    with open(src, "rb") as f:
+        base = f.read()
+    if not (_only_adds(base, before) and _only_adds(base, theirs)):
+        return False
+    return resolve(tree, base_tree, rel, patch_path, before, {"how": "both"}) is None
 
 
 def patch_lines(patch_path, rel):
@@ -417,6 +461,48 @@ def _specials(folder, names):
     return out
 
 
+def test_command(r, tree):
+    """(label, argv) of the check `--test` runs on the merged copy (R7-RUL-025, F27).
+    The `test` entry of the project's approved [review.checks] (pai init --check test=COMMAND) wins;
+    without one, a tree that has tools/verify.py (PAI's own repository) runs that; else a RoundError that
+    names the command to set."""
+    path = wbconfig.project_path(r["project"])
+    try:
+        argv = (wbconfig.get(wbconfig.load(path), "review", "checks") or {}).get("test")
+    except Exception:  # an unreadable config is the same as no approved check here; the message names the file
+        argv = None
+    if isinstance(argv, str):
+        import shlex
+        argv = shlex.split(argv)
+    if not argv and os.path.isfile(os.path.join(tree, "tools", "verify.py")):
+        return "tools/verify.py", ["python3", "-B", "tools/verify.py"]
+    if not argv or not isinstance(argv, list):
+        raise rnd.RoundError(
+            "--test: project %s has no approved test check (review.checks.test in %s), and the merged copy has no "
+            "tools/verify.py (PAI's own repository).\n  Set it, then run again:  pai init --check 'test=COMMAND'   (for example "
+            "test=make test)\n  Or run the tests yourself in the merged copy and leave --test out." % (r["project"], path))
+    return " ".join(str(x) for x in argv), [str(x) for x in argv]
+
+
+def run_check(tree, out_dir, label, argv, timeout=3600):
+    """A project's own approved test command on the merged copy: exit code, seconds, output tail."""
+    env = dict(_git_env(tree), **IDENT)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    t0 = time.time()
+    try:
+        p = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=timeout)
+        code, text = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        code, text = None, "timed out after %ds" % timeout
+    except OSError as e:
+        code, text = 127, "cannot run %s: %s" % (label, e)
+    with open(os.path.join(out_dir, "test.out"), "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"command": label, "exit": code, "seconds": round(time.time() - t0),
+            "steps": {label: {"status": "PASS" if code == 0 else "FAIL", "seconds": round(time.time() - t0), "summary": None}},
+            "summary": text.splitlines()[-25:]}
+
+
 def run_tests(tree, out_dir, timeout=3600):
     env = dict(_git_env(tree), **IDENT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -455,7 +541,7 @@ def run_tests(tree, out_dir, timeout=3600):
     except (OSError, ValueError):
         pass
     tail = [l for l in text.splitlines() if re.search(r"\b(PASS|FAIL|SKIPPED|passed|failed|skipped)\b", l)][-25:]
-    return {"exit": code, "seconds": round(time.time() - t0), "steps": steps, "summary": tail}
+    return {"command": "tools/verify.py", "exit": code, "seconds": round(time.time() - t0), "steps": steps, "summary": tail}
 
 
 def last_checkpoint_event(ln):
@@ -515,7 +601,18 @@ def stale_reasons(r, order, items):
     return out
 
 
-def integrate(r, order=None, proposals="all", test=False, log=print, resolutions=None):
+def proposal_patches(r, order):
+    """Every lane's proposals/*.patch, lane by lane, as integration items."""
+    out = []
+    for n in order:
+        pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
+        for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
+            out.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
+                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+    return out
+
+
+def integrate(r, order=None, proposals="none", test=False, log=print, resolutions=None):
     names = [l["name"] for l in r["lanes"]]
     order = order or names
     for n in order:
@@ -541,17 +638,25 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
             items.append(dict(it, kind="lane", name="%s-lane" % n))
         else:
             log("  %-10s nothing to apply (no checkpoint patch, no worktree changes)" % n)
-    if proposals != "none":
-        for n in order:
-            pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
-            for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
-                items.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
-                              "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+    found = proposal_patches(r, order)
+    names_of = ["%s/%s" % (it["lane"], it["source"]) for it in found]
+    not_applied = [] if proposals == "all" else names_of
+    if proposals == "all":
+        items += found
+        if found:
+            log("  proposals: applied %d (this command does not approve them): %s" % (len(found), ", ".join(names_of)))
+        else:
+            log("  proposals: none found")
+    elif found:
+        log("  proposals: none applied; %d not applied: %s  (--proposals all applies them to the copy)"
+            % (len(found), ", ".join(names_of)))
     seen = {}
     for it in items:
         it["paths"] = sorted(touched(it["path"]))
         for pth in it["paths"]:
             seen.setdefault(pth, []).append(it["name"])
+        if it.get("kind") == "lane":  # never a proposal: only what the lane's definition allows it to append to
+            it["append_only"] = ((rnd.lane(r, it["lane"]).get("def") or {}).get("scope") or {}).get("append_only") or []
         res = apply_patch(tree, it, os.path.join(out_dir, "rejects"), base_tree, resolutions)
         it.update(res)
         log("  %-9s %-40s %s%s" % (it["result"], it["name"], it["sha256"][:12],
@@ -559,9 +664,9 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
     hot = sorted(((p, ns) for p, ns in seen.items() if len(ns) > 1 or p in HOT), key=lambda x: (x[0] not in HOT, x[0]))
     deps = [d for n in order for d in dependencies(rnd.lane(r, n))]
     report = {"format": "pai-integration", "version": 1, "round": r["round"], "base_sha": r["base_sha"], "at": rnd.now(),
-              "order": order, "proposals": proposals, "tree": tree,
+              "order": order, "proposals": proposals, "proposals_not_applied": not_applied, "tree": tree,
               "patches": [{k: it.get(k) for k in ("name", "lane", "kind", "source", "checkpoint", "sha256", "result", "files", "union",
-                                                  "resolved", "detail", "paths")} for it in items],
+                                                  "resolved", "appended", "detail", "paths")} for it in items],
               "stale": stale_reasons(r, order, items),
               "resolutions": {k: resolutions[k] for k in ("path", "sha256", "approved_by")} if resolutions else None,
               "resolved": [dict(x, patch=it["name"]) for it in items for x in (it.get("resolved") or [])],
@@ -569,6 +674,7 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
                             for it in items if not it["result"].startswith("ok")],
               "unions": [{"patch": it["name"], "detail": it.get("detail"), "union": it.get("union")}
                          for it in items if it["result"] == "ok (line union)"],
+              "appended": [{"patch": it["name"], "files": it["appended"]} for it in items if it.get("appended")],
               "contained": [{"patch": it["name"], "files": it.get("files")} for it in items
                             if it["result"] == "ok (already in the merged copy)"],
               "hot_files": [{"path": p, "patches": ns} for p, ns in hot], "dependencies": deps, "pr_plan": pr_plan(r, order),
@@ -577,9 +683,10 @@ def integrate(r, order=None, proposals="all", test=False, log=print, resolutions
         log("  STALE     %s" % why)
     leftover = [p for p in glob.glob(os.path.join(glob.escape(tree), "**", "__pycache__"), recursive=True)]
     if test:
-        log("  running tools/verify.py on the merged copy (this takes a while)")
-        report["test"] = run_tests(tree, out_dir)
-        log("  verify exit %s in %ss%s" % (report["test"]["exit"], report["test"]["seconds"], "  (WARNING: %d conflict(s) were "
+        check = test_command(r, tree)  # after the patches: tools/verify.py may come from one of them
+        log("  running %s on the merged copy (this takes a while)" % check[0])
+        report["test"] = run_tests(tree, out_dir) if check[0] == "tools/verify.py" else run_check(tree, out_dir, *check)
+        log("  %s exit %s in %ss%s" % (check[0], report["test"]["exit"], report["test"]["seconds"], "  (WARNING: %d conflict(s) were "
             "applied partially; failures may come from that)" % len(report["conflicts"]) if report["conflicts"] else ""))
     report["pycache_before_tests"] = len(leftover)
     with open(os.path.join(out_dir, "INTEGRATION.json"), "w", encoding="utf-8") as f:
@@ -608,6 +715,9 @@ def render(r, rep):
     L += ["- **%s**：%s%s" % (x["patch"], c(x["detail"]), "；跳过：" + "、".join(
         v for u in (x["union"] or {}).values() for v in u["missing_file"]) if any(
         u["missing_file"] for u in (x["union"] or {}).values()) else "") for x in rep.get("unions", [])] or ["（没有）"]
+    if rep.get("appended"):
+        L += ["", "## 追加合并（LANES.toml 声明的 append_only 文件：两边加的行都保留，请打开看一眼）", ""]
+        L += ["- **%s**：%s" % (x["patch"], c("、".join(x["files"]))) for x in rep["appended"]]
     if rep.get("resolutions"):
         rz = rep["resolutions"]
         L += ["", "## 按已审定的解决方式处理", "",
@@ -623,19 +733,26 @@ def render(r, rep):
     t = rep.get("test")
     L += ["", "## 测试（合并后的副本）", ""]
     if t:
-        L += ["`tools/verify.py` 退出码 **%s**，%s 秒。" % (t["exit"], t["seconds"])]
+        L += ["`%s` 退出码 **%s**，%s 秒。" % (t.get("command") or "tools/verify.py", t["exit"], t["seconds"])]
         if rep["conflicts"]:
             L += ["", "> [!warning] 副本里还有 %d 个冲突：有冲突的补丁只打上了一部分（--reject），测试失败可能只是部分打上造成的，"
                   "不代表合并后的真实结果。先解决冲突，或者换一个不含冲突补丁的 --order 再测。" % len(rep["conflicts"])]
         L += ["", "| 步骤 | 结果 | 说明 |", "|---|---|---|"]
         L += ["| %s | %s | %s |" % (c(k), c(v.get("status")), c(v.get("summary") or v.get("reason") or "")) for k, v in t["steps"].items()] \
-            or ["| （verify-report.json 读不到） | | |"]
+            or ["| （没有步骤报告） | | |"]
         if t["summary"]:
             L += ["", "```"] + t["summary"][-12:] + ["```"]
     else:
         L.append("没跑（加 `--test`）。")
     L += ["", "## 还没解决的依赖", ""]
     L += ["- %s（%s）：%s" % (d["lane"], d["from"], c(d["text"])) for d in rep["dependencies"]] or ["（没有）"]
+    applied = [x for x in rep["patches"] if x.get("kind") == "proposal"]
+    L += ["", "## 提议补丁", ""]
+    L += ["- 打进了合并副本（打进副本不等于批准）：`%s/proposals/%s`" % (x["lane"], x["name"][len(x["lane"]) + 1:] + ".patch")
+          for x in applied]
+    L += ["- 没有打：`%s`" % x for x in rep.get("proposals_not_applied") or []]
+    if not applied and not rep.get("proposals_not_applied"):
+        L.append("（没有）")
     L += ["", "## 合并计划（草稿，等 owner 批准；PAI 不会 push）", ""]
     for i, p in enumerate(rep["pr_plan"], 1):
         L.append("%d. **%s**：分支 `%s`，%s" % (i, p["lane"], p["branch"], "NEXT-PR sha `%s`" % p["next_pr_sha256"][:12]

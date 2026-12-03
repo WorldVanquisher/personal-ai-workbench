@@ -121,6 +121,17 @@ def check(path, kind):
     return "managed", fm, body
 
 
+TOUCH_AFTER = None  # seconds: a note whose content is unchanged is rewritten when its `updated` is older (R7-RUL-036, AC-4)
+
+
+def _age(stamp):
+    import calendar
+    try:
+        return time.time() - calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError):
+        return None
+
+
 def write_note(path, kind, fm, body, log=lambda s: None, now=None):
     """created | updated | unchanged | SKIPPED <why>. `body` must hold the managed markers."""
     assert markers_ok(body), "a managed note's body needs exactly one pair of markers"
@@ -151,7 +162,9 @@ def write_note(path, kind, fm, body, log=lambda s: None, now=None):
                 fm[k] = old_fm[k]
         # unchanged when everything PAI writes is the same (the owner's fields are theirs, as typed)
         if content_sha(dict(fm, pai_managed=kind), body, kind) == old_fm.get("pai_sha256"):
-            return "unchanged"
+            age = _age(old_fm.get("updated")) if TOUCH_AFTER is not None else None
+            if TOUCH_AFTER is None or (age is not None and age < TOUCH_AFTER):
+                return "unchanged"
     text = render(dict(fm, updated=now or rnd.now()), body, kind)
     rnd.write_atomic(path, text)
     log("  %-8s %s" % ("updated" if old_text is not None else "created", rel))
@@ -184,18 +197,22 @@ def lane_facts(row, col):
     cp = row.get("checkpoint") or {}
     why, blockers = [], ["%s: %s" % (b["id"], b.get("reason") or "") for b in q.get("blocked_items") or []]
     if row["state"] == "blocked-on-dialog":
-        why.append("folder-trust dialog is waiting for you" if row.get("dialog") == "trust"
+        why.append("folder-trust dialog is waiting for you: pai round answer %s --trust yes|no --write" % row["lane"] if row.get("dialog") == "trust"
                    else "a Claude Code dialog (%s) is waiting for you" % row.get("dialog"))
     if row["state"] == "owner-draft":
         why.append("unsent text in the input box (%d characters)" % row.get("draft_chars", 0))
     if col and str(col.get("jev_verdict", "")).startswith("DISAGREES"):
         why.append("JEV: the handoff's claims and its evidence disagree")
     if col and col.get("sums") == "MISMATCH":
-        why.append("SHA256SUMS mismatch in %s" % col.get("checkpoint"))
+        why.append("seal check (SEAL.json / SHA256SUMS) mismatch in %s" % col.get("checkpoint"))
     if blockers:
         why.append("%d blocked item(s)" % len(blockers))
     if q.get("owner-only"):
         why.append("%d owner-only item(s)" % q["owner-only"])
+    if row.get("guard") == "off":  # R7-RUL-034
+        why.append("the worker runs without the guard hooks (started with --no-guard, or by hand)")
+    if row.get("l2") in ("missing", "dirty", "stale", "error"):  # R7-RUL-012
+        why.append("L2 %s: pai round l2 %s --write" % (row["l2"], row["lane"]))
     if row["state"] in ("exited", "no-window") and q.get("todo"):
         why.append("session %s with %d item(s) left" % (row["state"], q["todo"]))
     totals = {k: q.get(k, 0) for k in ("done", "prototype", "blocked", "owner-only", "doing", "todo")} if q else {}
@@ -213,6 +230,8 @@ def lane_note(r, ln, row, col):
             if f["needs_owner"] else "否"), ("当前条目", f["current_id"]), ("最近 checkpoint", f["last_cp"]),
             ("queue", ", ".join("%s %d" % (k, v) for k, v in f["totals"].items()) if f["totals"] else "-"),
             ("worktree", row.get("worktree")), ("tmux", row.get("window") or ln.get("tmux_target")),
+            ("L2", "%s%s" % (row.get("l2", "-"), "（%s）" % "；".join(p["code"] for p in row.get("l2_problems") or [])
+                             if row.get("l2_problems") else "")),
             ("会话名", ln.get("session_name")), ("分支", ln.get("branch")),
             ("交接目录", link(r, ln["handoff_dir"], os.path.basename(ln["handoff_dir"])) if ln.get("handoff_dir") else "-")]
     if col:
@@ -358,8 +377,19 @@ def home_note(r, log):
     return write_note(os.path.join(base, "Home.md"), "home/1", fm, "\n".join(body), log)
 
 
-def write_vault(r, rows, collect=None, log=print):
-    """Write the round's notes, its decision notes and PAI/Home.md. Returns {path: result}."""
+def write_vault(r, rows, collect=None, log=print, touch_after=None):
+    """Write the round's notes, its decision notes and PAI/Home.md. Returns {path: result}. With touch_after (seconds) a
+    note whose content is unchanged is still rewritten when its `updated` stamp is older: `--watch` keeps every stamp
+    fresh (AC-4: PAI/Home.md and the lane notes are never more than 15 minutes old)."""
+    global TOUCH_AFTER
+    TOUCH_AFTER = touch_after
+    try:
+        return _write_vault(r, rows, collect, log)
+    finally:
+        TOUCH_AFTER = None
+
+
+def _write_vault(r, rows, collect, log):
     col = {x["lane"]: x for x in (collect or {}).get("lanes", [])} if collect else {}
     res, facts = {}, []
     folder = os.path.join(pai_dir(r), "rounds", r["round"])

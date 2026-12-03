@@ -14,7 +14,7 @@ PAI 把平常堆在这一个文件里的东西拆成四层。每一层的负责�
 | --- | --- | --- | --- | --- |
 | **L0 宪法** | 对这个仓库里每个会话都成立的少数几条规则：agent 绝对不能做的事、完成的定义、证据和范围的规则 | owner | 仓库根目录的 `AGENTS.md`（目标是不超过 250 行） | 直到 owner 修改 |
 | **L1 契约** | 一个子系统怎么工作、必须保持哪些行为：数据模型、不变量、命令、测试 | owner，或者经 owner 批准的 worker | 每个领域一份，例如 `docs/contracts/extraction.md` | 和子系统一样长 |
-| **L2 本线指令** | 这条 lane 的目标、范围、分支和 base、检查命令、其他 lane 负责的区域、worker 可以自己做的决定 | PAI（`pai worktree init`），根据这一轮的计划 | Claude Code 的 lane：lane worktree 里的 `CLAUDE.local.md`，不进 git；Codex 的 lane：`AGENTS.md` 里的托管段 | 一轮 |
+| **L2 本线指令** | 这条 lane 的目标、范围、分支和 base、检查命令、其他 lane 负责的区域、worker 可以自己做的决定 | PAI（`pai worktree init`），根据这一轮的计划 | Claude Code 的 lane：lane worktree 里的 `CLAUDE.local.md`，不进 git；Codex 的 lane：worktree 里被 git 排除的 `AGENTS.override.md`（嵌入 L0 全文；未实测） | 一轮 |
 | **L3 提议** | 有人建议的规则改动：JEV 排过序的规则、prompt 的改进、"这条规则不对"的发现 | worker、mastermind、JEV | `pai worktree init --jev` 的提议输出、决策单、NEXT-PR 里的备注 | 直到 owner 接受或拒绝 |
 
 没有任何东西会自己升层。L3 的提议只有在 owner 接受之后，才会变成 L1 或 L0 的规则。
@@ -71,8 +71,8 @@ PAI 把平常堆在这一个文件里的东西拆成四层。每一层的负责�
 
 | agent | L2 放在哪里 | 命令 | 状态 |
 | --- | --- | --- | --- |
-| Claude Code | lane worktree 里的 `CLAUDE.local.md`。Claude Code 会和 `CLAUDE.md` 一起读它；PAI 把它加进仓库的 `info/exclude`，所以 git 看不到它，worktree 保持干净 | `pai worktree init PATH --target claude-local --write` | 文件处理用 fake 测过；真实的 Claude Code 会话会读它（上面第 1 条，mastermind 2026-11-22 real run，Claude Code 2.1.330，haiku） |
-| Codex | worktree 里 `AGENTS.md` 的托管段（Codex 不读 `CLAUDE.local.md`） | `pai worktree init PATH --write`（默认目标） | 真实的 Codex 运行**待核实**；托管段会让 worktree 变成 dirty，续做流程要能容忍这一点 |
+| Claude Code | lane worktree 里的 `CLAUDE.local.md`。Claude Code 会和 `CLAUDE.md` 一起读它；PAI 把它加进仓库的 `info/exclude`，所以 git 看不到它，worktree 保持干净 | `pai round new --write`、`pai round l2 LANE [--write|--check]`；单个 worktree：`pai worktree init PATH --target claude-local --write` | 文件处理用 fake 测过；真实的 Claude Code 会话会读它（上面第 1 条，mastermind 2026-11-22 real run，Claude Code 2.1.330，haiku） |
+| Codex | worktree 里被 git 排除的 `AGENTS.override.md`：L0 全文的副本加 L2（Codex 读它而不读 `AGENTS.md`；合计不能超过 32 KiB） | `pai round new --write` / `pai round l2 LANE --write` | **未实测**：只有文档说法；第一周由 mastermind 真跑一次 Codex，不行则这一部分降为实验性（R7-D2） |
 
 `pai context --worktree PATH` 按 agent 的方式读一条 lane 的指令：先读 `CLAUDE.local.md`，再读 `AGENTS.md`。
 
@@ -90,7 +90,7 @@ PAI 把平常堆在这一个文件里的东西拆成四层。每一层的负责�
 | --- | --- | --- | --- | --- |
 | `pai init` | 读它（`--instructions`，也就是 `pai context` 会传下去的文件） | — | — | — |
 | `pai worktree init` | 在 lane 托管段里引用它的规则，附 `file:line` | — | **写它**（AGENTS.md 的托管段；加 `--target claude-local` 时写 CLAUDE.local.md） | `--jev` 提议，`--accept` 采纳 |
-| `pai round new` | prompt 的共享部分会重复这一轮的规则 | — | 为每条 lane 渲染 prompt；**还不会**写 CLAUDE.local.md（未实现） | 决策写进 `DECISIONS.md` 和决策笔记 |
+| `pai round new` | prompt 的共享部分会重复这一轮的规则 | — | 为每条 lane 渲染 prompt，并**写**每条 lane 的 L2（CLAUDE.local.md 或 AGENTS.override.md；`--no-l2` 跳过） | 决策写进 `DECISIONS.md` 和决策笔记 |
 | `pai context` | 传给 agent | — | `--worktree PATH` 先读这条 lane 的 L2 | — |
 | 网页工作台（`pai worktree web`、`pai round web`） | 显示 worktree 的 AGENTS.md | — | 显示托管段 | 显示还没回答的决策 |
 | doc_check / lint | — | — | — | —（还没有分层检查） |

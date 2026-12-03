@@ -37,11 +37,11 @@ Which document answers which question. Chinese versions sit beside the English o
 | What changed, and what was tested | [RELEASE_NOTES.md](../RELEASE_NOTES.md) |
 | The prompt for an agent session | [SESSION_START.md](../SESSION_START.md) |
 
-Formats and commands added in 0.5.0 (in a Git clone and on GitHub; not in the archive):
+Formats and commands added in 0.5.0 (`ROUND.md` and `HANDOFF-V2.md` are in the archive; the others are in a Git clone and on GitHub):
 
-- [`docs/ROUND.md`](https://github.com/WorldVanquisher/personal-ai-workbench/blob/v0.5.0/docs/ROUND.md): `pai round` and ROUND.json.
+- [`docs/ROUND.md`](ROUND.md): `pai round` and ROUND.json.
 - [`docs/PROMPTS.md`](https://github.com/WorldVanquisher/personal-ai-workbench/blob/v0.5.0/docs/PROMPTS.md): the prompt library and `pai prompt`.
-- [`docs/HANDOFF-V2.md`](https://github.com/WorldVanquisher/personal-ai-workbench/blob/v0.5.0/docs/HANDOFF-V2.md): the handoff format `pai-handoff/2` and NEXT-PR.md.
+- [`docs/HANDOFF-V2.md`](HANDOFF-V2.md): the handoff format `pai-handoff/2` and NEXT-PR.md.
 - [`docs/FRONTMATTER.md`](https://github.com/WorldVanquisher/personal-ai-workbench/blob/v0.5.0/docs/FRONTMATTER.md): the front matter of PAI's notes, and [`docs/frontmatter.schema.json`](https://github.com/WorldVanquisher/personal-ai-workbench/blob/v0.5.0/docs/frontmatter.schema.json).
 
 ## For maintainers

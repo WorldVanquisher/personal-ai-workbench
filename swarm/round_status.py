@@ -287,11 +287,11 @@ def latest_checkpoint(handoff_dir):
     has = lambda n: os.path.isfile(os.path.join(e.path, n))  # noqa: E731
     restart = os.path.join(e.path, "RESTART.md") if has("RESTART.md") else None
     return {"name": e.name, "path": e.path, "handoff": has("HANDOFF.md"), "next_pr": has("NEXT-PR.md"),
-            "restart": restart, "sums": has("SHA256SUMS")}
+            "restart": restart, "sums": has("SEAL.json") or has("SHA256SUMS")}
 
 
-def queue_totals(work_dir):
-    path = os.path.join(work_dir, "queue")
+def queue_totals(work_dir, queue=None):
+    path = queue or os.path.join(work_dir, "queue")  # ROUND.json's lane `queue` (pai round new), else the usual place
     if not os.path.isfile(path):
         return None
     try:
@@ -343,10 +343,22 @@ def totals_text(c):
 
 
 # -- status ----------------------------------------------------------------------------------
+def needs_owner(ln, kind, window):
+    """What the owner has to look at when a dialog holds a lane's screen (R7-RUL-035): the exact command for the folder-trust
+    dialog (`pai round answer`, the owner's own command: no mastermind or worker runs it), the window for any other dialog."""
+    sess = (ln.get("tmux_target") or window or "").split(":")[0]
+    attach = "tmux attach -t %s" % sess if sess else None
+    if kind == "trust":
+        return {"kind": "trust", "what": "the folder-trust dialog",
+                "commands": ["pai round answer %s --trust yes --write" % ln["name"], "pai round answer %s --trust no --write   (declines: Claude exits)" % ln["name"]],
+                "attach": attach}
+    return {"kind": kind, "what": "a Claude Code dialog (%s): pai answers only the folder-trust dialog" % kind, "commands": [], "attach": attach}
+
+
 def lane_status(ln, tmux, procs):
     row = {"lane": ln["name"], "target": ln.get("tmux_target"), "session_name": ln.get("session_name"),
            "window": None, "state": "no-window", "why": "no tmux window %s" % ln.get("tmux_target"),
-           "agent_pid": None, "agent_name": None, "name_ok": None}
+           "agent_pid": None, "agent_name": None, "name_ok": None, "guard": "-", "needs_owner": None}
     w = window(tmux, ln["tmux_target"]) if ln.get("tmux_target") else None
     if w:
         row["window"] = w["window"]
@@ -363,6 +375,7 @@ def lane_status(ln, tmux, procs):
         row["busy"] = busy(screen) if agents else False
         row["draft_chars"] = len(draft(screen) or "") if agents else 0
         row["input"] = input_box(screen) is not None if agents else False
+        row["needs_owner"] = needs_owner(ln, row["dialog"], w["window"]) if row.get("dialog") else None
         row.update(screen_flags(screen) if agents else {"fresh": False, "update": False})
         if row["state"] != "idle":
             row["fresh"] = False
@@ -370,6 +383,8 @@ def lane_status(ln, tmux, procs):
             row["why"] = "the start screen: Claude runs but has had no prompt yet"
         row["quiet_seconds"] = max(0, int(time.time()) - w["activity"]) if w.get("activity") else None
         row["record"] = claude_record(agents[0]) if agents else None
+        import round_guard  # R7-RUL-034
+        row["guard"] = round_guard.guard_state(ln, procs[agents[0]]["argv"] if agents else None)
     wt = ln.get("worktree")
     if wt and os.path.isdir(wt):
         d = gitprep.dirty(wt)
@@ -379,7 +394,12 @@ def lane_status(ln, tmux, procs):
         row["worktree"], row["changed"] = "missing", None
     cp = latest_checkpoint(ln.get("handoff_dir") or "")
     row["checkpoint"] = cp
-    row["queue"] = queue_totals(ln.get("work_dir") or "")
+    row["queue"] = queue_totals(ln.get("work_dir") or "", ln.get("queue"))
+    if ln.get("headless") or os.path.isfile(os.path.join(ln.get("work_dir") or "", "headless.lock")):
+        import round_headless  # NIGHT-20261130 PFX-011: a run without a window
+        h = ln.get("headless") or {}
+        row["headless"] = {"running": round_headless.running(ln), "runs": h.get("runs", 0), "usd": h.get("usd", 0.0),
+                           "unknown_cost_runs": h.get("unknown_cost_runs", 0), "last_exit": h.get("last_exit")}
     return row
 
 
@@ -388,7 +408,8 @@ def status(r, tmux=None, proc="/proc"):
         import rc
         tmux = rc.Tmux(os.environ.get("PAI_ROUND_TMUX_SOCKET") or None)
     procs = processes(proc)
-    return [lane_status(ln, tmux, procs) for ln in r["lanes"]]
+    import lane_l2  # R7-RUL-012: the l2 column
+    return [dict(lane_status(ln, tmux, procs), **lane_l2.status_of(r, ln)) for ln in r["lanes"]]
 
 
 def as_json(r, rows):
@@ -400,13 +421,21 @@ def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     for x in rows:
         cp = x["checkpoint"]
-        out.append("  %-10s %-13s %-16s %-11s cp %-8s queue %s" % (
-            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"],
+        out.append("  %-10s %-13s %-16s %-11s l2 %-7s guard %-3s cp %-8s queue %s" % (
+            x["lane"], x["state"], x["window"] or x["target"] or "-", x["worktree"], x.get("l2", "-"), x.get("guard", "-"),
             (cp["name"] + ("+R" if cp["restart"] else "")) if cp else "-", totals_text(x["queue"])))
+        for pr in [y for y in x.get("l2_problems") or [] if y["level"] == "error"][:2]:
+            out.append("             L2 %s: %s" % (pr["code"], pr["message"]))
         flags = [f for f, on in (("fresh: no prompt yet", x.get("fresh")), ("update waiting", x.get("update")),
                                  ("RC on", (x.get("record") or {}).get("rc"))) if on]
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):
             flags.append("Claude's record: %s" % x["record"]["status"])
+        h = x.get("headless")
+        if h:
+            flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (
+                "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
+                " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
+                h["last_exit"] if h["last_exit"] is not None else "-"))
         q = x.get("queue") or {}
         if q.get("since_checkpoint", 0) >= CHECKPOINT_EVERY:
             flags.append("checkpoint overdue: %d item(s) finished since the %s" % (
@@ -418,8 +447,12 @@ def render(r, rows):
         if x["agent_name"] and x["name_ok"] is False:
             out.append("             session name %r, expected %r" % (x["agent_name"], x["session_name"]))
         if x["state"] == "blocked-on-dialog":
-            out.append("             %s: answer it yourself in %s (pai never answers it)" % (
-                "TRUST" if x.get("dialog") == "trust" else "DIALOG %s" % x.get("dialog"), x["window"] or x["target"]))
+            n = x.get("needs_owner") or {}
+            out.append("             NEEDS THE OWNER: %s in %s" % (n.get("what") or "a dialog", x["window"] or x["target"]))
+            for c in n.get("commands") or []:
+                out.append("               run: %s" % c)
+            if n.get("attach"):
+                out.append("               or answer it in the window: %s" % n["attach"])
         if x["state"] == "owner-draft":
             out.append("             DRAFT: unsent text in the input box; send or clear it yourself")
     return "\n".join(out)

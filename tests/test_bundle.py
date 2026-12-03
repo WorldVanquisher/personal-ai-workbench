@@ -214,7 +214,7 @@ class BuildTests(unittest.TestCase):
                          "pai.example.toml", "pai/templates/handoff.md"):
             self.assertIn(required, files)
         for bad in ("pai.local.toml", "trial-evidence", ".git", "__pycache__", "tests/", "tools/", "dist/", ".pyc",
-                    "HANDOFF", "context-"):
+                    "HANDOFF.md", "context-"):
             self.assertFalse(any(bad in f for f in files), bad)
         for name in os.listdir(self.tmp / "o1"):
             path = self.tmp / "o1" / name

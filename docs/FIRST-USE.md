@@ -2,11 +2,14 @@
 
 English | [简体中文](FIRST-USE.zh-CN.md)
 
+
 This page takes you from an empty machine to one finished round with one worker. Every step gives
 the command, what you should see, and what to do if you see something else. New users with no
 background walked sections 1 to 5 from the pai 0.5.0 archive in an empty home folder, on Linux
-without Claude Code or Codex installed (2026-11-23): every step worked as written. Where they were
-confused, this page now says more.
+without Claude Code or Codex installed (2026-11-23). Sections 2a and 5 were then rewritten for the
+one-step `pai init`, which now creates the repository, its local remote and every configuration
+file itself (R7, 2026-11-24; checked by an automated test from an empty folder, not yet walked by a
+person).
 
 Words like *lane*, *worker*, *handoff* and *trusted root* are in the [glossary](GLOSSARY.md). Which
 platforms this has really run on: [FIRST-USE-PLATFORMS.md](FIRST-USE-PLATFORMS.md).
@@ -140,49 +143,39 @@ Expected: `pai 0.5.0`. If you get **`pai: command not found`**, open a new termi
 
 ## 2a. A Git checkout with a remote
 
-pai works inside a Git checkout whose `origin` has a `main` branch, because each run starts from a
-fetched `origin/main`. Use a clone of your project:
+pai works inside a Git checkout whose `origin` has a base branch (usually `main`), because each run
+starts from it. You do not have to prepare that by hand: `pai init` (step 5) creates what is
+missing.
 
-```sh
-git clone https://github.com/YOU/yourproject.git ~/code/yourproject
-cd ~/code/yourproject
-```
+- **Your own project**: use a clone of it.
 
-To practise without touching a real project, make a throw-away one with a local "remote". On a new
-machine, first make sure git knows your name, or the first commit stops with
-`Author identity unknown`. Each line prints the value you already have, or sets one (use your own):
+  ```sh
+  git clone https://github.com/YOU/yourproject.git ~/code/yourproject
+  cd ~/code/yourproject
+  ```
+
+- **To practise without touching a real project**: an empty folder is enough. In step 5, `pai init`
+  makes it a Git repository, gives it a "remote" that is a folder on this machine, writes the
+  starting files and makes the first commit.
+
+  ```sh
+  mkdir -p ~/code/practice && cd ~/code/practice
+  ```
+
+On a new machine, make sure git knows your name, or `pai init` stops before the first commit and
+prints these two lines. Each line prints the value you already have, or sets one (use your own):
 
 ```sh
 git config --global user.name  || git config --global user.name "Your Name"
 git config --global user.email || git config --global user.email "you@example.com"
 ```
 
-Then make the repository:
-
-```sh
-git init -q --bare -b main ~/code/practice-origin.git
-git clone -q ~/code/practice-origin.git ~/code/practice && cd ~/code/practice
-echo '# practice' > README.md && git add README.md && git commit -qm init && git push -q origin main
-```
-
-Git saying `You appear to have cloned an empty repository` is expected here. With a local remote,
-pai cannot open a GitHub PR. Everything else in this page works.
-
-Check it:
-
-```sh
-git remote -v && git log --oneline -1 origin/main
-```
-
-Success: two `origin` lines and one commit (`init`). If `origin/main` is unknown, the push did not
-happen: run `git push -u origin main`. If `git commit` said `Please tell me who you are` (the name
-was not set), run the two `git config` lines above, then run the third line of the block again, the
-one that starts with `echo '# practice'`.
+With a remote on this machine, pai cannot open a GitHub PR. Everything else in this page works.
 
 ## 3. Check your machine: `pai doctor`
 
 ```sh
-cd ~/code/practice        # your checkout
+cd ~/code/practice        # your checkout, or the empty practice folder
 pai doctor
 ```
 
@@ -190,11 +183,14 @@ Expected: an `ESSENTIAL` block whose lines say `ok` (pai, pai on PATH, git, tmux
 `OPTIONAL` block (gh), a `FOR YOUR FIRST RUN` block if claude or codex is missing, and at the end:
 
 ```
-info           project                …/practice is a Git checkout without pai defaults yet   -> pai init
+info           project                …/practice is not inside a Git checkout   -> cd /path/to/your/checkout && pai init
 doctor changed nothing. (No pai project here: `pai init` in your checkout.)
 Next: …/docs/FIRST-USE.md, section 5 "Save this checkout's defaults: pai init".
 中文：…/docs/FIRST-USE.zh-CN.md 第 5 节「保存这个仓库的默认设置」。
 ```
+
+(In a clone of your own project the `project` line says `… is a Git checkout without pai defaults
+yet   -> pai init` instead.)
 
 The `Next:` line names the installed copy of this page, and the `中文：` line below it the Chinese
 one. It skips the rehearsal in step 4, which is
@@ -244,20 +240,57 @@ If it does not end with `Done:`:
 ## 5. Save this checkout's defaults: `pai init`
 
 ```sh
+cd ~/code/practice
 pai init
 ```
 
-It asks a few questions. Enter keeps the value in `[brackets]`. Answer like this:
+`pai init` sets up the folder for pai in one go. It asks a few questions; Enter keeps the value in
+`[brackets]`. Nothing is written until you have seen the list of files and said yes. Answer like
+this:
 
 | Question | What to type |
 | --- | --- |
-| `Default agent [not set yet]` | `1` for claude or `2` for codex. The menu says `not installed` until you install one; choosing it now is fine |
-| `Default model …`, `Reasoning effort …` | Enter (the agent's own default) |
-| `Remote [origin]`, `Base branch [main]` | Enter |
-| `Task notes folder (an Obsidian folder, or Enter for pai's own …)` | Enter. Obsidian is **not** needed; notes are plain Markdown |
-| `Review checks, NAME=COMMAND …  [-]` | the practice repository: `test=test -f CONTRIBUTING.md`; your own project: the command that runs its tests, for example `test=make test` (see below) |
-| `Save to …/projects/<name>.toml? [Y/n]` | Enter |
-| `Enter JEV API key (optional)` | Enter. JEV is an optional second opinion ([glossary](GLOSSARY.md#jev)) |
+| `No Git repository here (…). new here / clone URL / cancel [new]` | Enter. (Only in a folder that is not a repository yet; `clone URL` clones one instead, after asking `Clone … into …?`) |
+| `Project name [practice]` | Enter |
+| `No origin remote. local (a bare repository at …) / url / none [local]` | Enter: a remote in a folder on this machine. (Only when there is no `origin`) |
+| `Base branch [main]` | Enter |
+| `Default agent (claude, codex, none) [none]` | `claude` (or `codex`). Not installed yet is fine; you install it before section 6 |
+| `Review check NAME=COMMAND (- for none) [-]` | the practice folder: `test=test -f CONTRIBUTING.md`; your own project: the command that runs its tests, for example `test=make test` (see below) |
+| `Notes folder: own (pai's own folder …) or the absolute path of your Obsidian vault [own]` | Enter. Obsidian is **not** needed; notes are plain Markdown |
+| `Where to keep the JEV key (optional): none, store, file, env [none]` | Enter. JEV is an optional second opinion ([glossary](GLOSSARY.md#jev)) |
+| `Write these? (y/n) [y]` | Enter, after reading the list above it (see below) |
+| `Make the first commit with AGENTS.md, CLAUDE.md, .env.example, .gitignore and push it to the local remote? (y/n) [y]` | Enter. (Only in a repository `pai init` just created) |
+
+Before `Write these?` it shows every file it would write, in three groups, each marked `new`,
+`exists` (left alone) or `update` (only the named lines are added):
+
+```
+repository  …/practice
+  new      AGENTS.md                    constitution skeleton (L0)
+  new      CLAUDE.md                    @AGENTS.md
+  new      .env.example                 variable names only
+  new      .gitignore                   ignores .env
+  new      CLAUDE.local.md              mastermind manual (untracked; .git/info/exclude)
+  update   .git/config                  [pai] config, roundconfig, workbenchhome
+configuration  ~/.config/pai
+  new      config.toml                  core: [projects.practice]
+  new      round.toml                   round: [project.practice]
+  new      ~/.config/pai-workbench/projects/practice.toml workbench project practice
+vault  ~/.local/share/pai/vault   (pai's own folder)
+  new      Agent Inbox/                 folder
+  …
+```
+
+- `AGENTS.md` is a short skeleton of rules for every agent; fill in its "Goal" yourself.
+  `CLAUDE.md` contains only `@AGENTS.md`, so Claude Code reads it. `.env.example` holds variable
+  names, never values; `.gitignore` keeps `.env` out of Git. A file that already exists is never
+  overwritten.
+- `CLAUDE.local.md` holds the mastermind manual. It is not committed, and lane worktrees do not
+  get it, so only the session you open in this folder reads it.
+- The three configuration files are explained in [CONFIG.md](CONFIG.md). Each one names the other
+  two at its top.
+- With your own Obsidian vault, pai writes only below `PAI/` in it, and asks once more before it
+  does.
 
 **Set a review check now.** `pai pr` refuses to publish anything without one
 (`BLOCKED no approved check is configured`). A run copies the checks when it starts, so a check
@@ -269,37 +302,62 @@ worker created the file step 6 asks for. In your own project, use the command th
 Expected end:
 
 ```
-saved       ~/.config/pai-workbench/projects/practice.toml
-Next:
-  pai doctor
-  pai task new "What the agent should do" --body "How to check it" --write
-  …
+config      core      ~/.config/pai/config.toml
+config      round     ~/.config/pai/round.toml
+config      workbench ~/.config/pai-workbench/projects/practice.toml
+Edit any of them with nano; `pai doctor practice` checks every field (docs/CONFIG.md).
+JEV key: none (change it with `pai init --api`).
+Next: pai doctor practice; then open Claude Code here (`claude`) and say what you want in one sentence.
 ```
 
-`pai init` does not ask how many workers to run: it saves `workers = 2` as this project's default.
-`pai run --workers N` overrides it for one run (step 6 uses 1), and `pai config edit` changes it.
+The last line is the shortest way in: a Claude Code session opened in this folder reads the
+mastermind manual and plans the work with you. This page goes the step-by-step way instead
+(section 6). `pai init` also saves `workers = 2` as this project's default; `pai run --workers N`
+overrides it for one run (step 6 uses 1).
 
-Then run `pai doctor` again. It now also shows `ok  remote access` and `ok  project  practice: …`. From now on
-the agent you chose is `ESSENTIAL`: if it is not installed or not logged in yet, doctor exits with 1
-and its last line is `Next: install and log in to claude …`. That is the step before section 6.
+Then check it, twice:
+
+```sh
+pai doctor practice
+pai doctor
+```
+
+`pai doctor practice` checks every field of the three configuration files and that they agree. It
+ends with `NO PROBLEMS FOUND`. A mistake is one `PROBLEM` line with the file, the line number and
+the field, and a `→` line that says how to fix it; doctor then exits with 1.
+
+`pai doctor` checks your tools again. It now also shows `ok  remote access` and
+`ok  project  practice: …`. From now on the agent you chose is `ESSENTIAL`: if it is not installed
+or not logged in yet, doctor exits with 1 and its last line is `Next: install and log in to
+claude …`. That is the step before section 6.
 
 If `pai init` stops instead:
 
-- `the base branch of origin is not recorded locally`: add `--base main` (see below).
-- `… is not inside a Git repository. Run it in your checkout, or pass --repo PATH.`: `cd` into
-  your checkout (step 2a) and run it again.
-- To change an answer later: `pai init --update` with only the values you want to change, for
-  example `pai init --update --check "test=make test"`. `pai config edit` opens the whole file.
+- `… is a linked worktree. Run pai init in the main clone (…)`: `cd` to the folder it names.
+- `git does not know who you are, so pai init made no commit.`: run the two `git config` lines of
+  step 2a, then `pai init` again. What it already wrote is kept and shown as `exists`.
+- `... Agent Inbox exists and is not a folder`: your vault has a file of that name; rename it, then run `pai init` again
+  (a missing `Agent Inbox/` folder is created, and listed before anything is written).
+- `not a terminal, so pai init cannot ask`: add `--yes` (below).
 
-Without a terminal (scripts), use (here for your own project; for the practice repository, put
-the `test -f` check in `--check`):
+Later:
+
+- See where the three files are: `pai init --where`. Open the main one: `pai init --edit` prints
+  the path and the `nano` line.
+- Change one answer: `pai init --update` with only that value, for example
+  `pai init --update --check "test=make test"`. `pai config edit` opens the whole workbench file.
+- Add or change the JEV key: `pai init --api` (a hidden prompt; the key is never printed or
+  written into a configuration file).
+
+Without a terminal (scripts), take every default and say only what differs (here for the
+practice folder):
 
 ```sh
-pai init --default-agent claude --base main --check "test=make test" --no-input
+pai init --yes --default-agent claude --check "test=test -f CONTRIBUTING.md"
 ```
 
-`--base main` is required when the clone started empty. Otherwise it stops with
-`the base branch of origin is not recorded locally. Pass --base BRANCH.`
+For an existing remote repository, `pai init --clone URL` in an empty folder clones it first; in a
+repository without `origin`, `pai init --remote-url URL` adds that one (pai never pushes to it).
 
 ## 6. Your first round: one worker
 
@@ -469,3 +527,41 @@ round, in `<vault>/Agent Inbox/<round>/` ([REFRESH.md](REFRESH.md#b-every-round)
 If a command refuses, nothing was written. The message names the reason: an edited note, a
 choice that is not an option, or a decision text that changed. [OBSIDIAN.md](OBSIDIAN.md) section 5
 says what to do for each.
+
+## 10. See the rules and approve one proposal
+
+Rules live in `AGENTS.md` (the constitution) and `docs/contracts/` (contracts). A worker never edits them: it
+**proposes** a change, and you approve it on one page. This section rehearses that with no agent and no account,
+in about 5 seconds. It needs only git and Python (no tmux).
+
+1. Make a demo round: two lanes and one proposal waiting for you.
+
+   ```sh
+   pai guide --round
+   ```
+
+   Success: the last lines are `Done: two lanes, one sealed proposal waiting for you.` and
+   `Remove this demo: pai guide --cleanup /tmp/pai-guided-demo-XXXX`. Above them you saw `pai round new` list two
+   lanes (each with an `l2 claude -> CLAUDE.local.md` line: the instructions for that lane only) and
+   `pai agents inbox` list `DEM-A-P001  sealed  alpha`.
+2. Start the page. Copy the `pai worktree web --repo … --round … --no-browser` line from the output and run it.
+
+   Success: it prints `open: http://127.0.0.1:PORT/open?t=…`. Open that link once (it signs you in), then open
+   `http://127.0.0.1:PORT/rules`. On a remote machine, forward the port first: `ssh -N -L PORT:127.0.0.1:PORT you@host`.
+3. Read the page. At the top is a table with one row per lane: is it done, can you accept it, what is yours to do.
+   Under it, **Pending**: the card `DEM-A-P001` shows the change as a diff (the "no git commands" rule becomes "read-only
+   git"), the lanes it affects, and its sha256. The right-hand panel shows the rules a worker in that worktree really
+   loads.
+4. Click **Approve** (批准) and confirm the dialog. The button approves exactly the bytes whose sha256 the card shows:
+   if the proposal changed meanwhile, it refuses and you reload. Success: the status line says
+   `DEM-A-P001: approved` and the card leaves the list. Approving changes no rule file by itself; a PR plan
+   (`pai agents prplan`) does that later, one commit per proposal, for you to review.
+5. Optional: write a note on a sealed handoff (the **Notes** box on its card). It is a separate Markdown file in the
+   round folder; it never changes the handoff.
+6. Remove the demo with the `pai guide --cleanup …` line, and stop the page with Ctrl-C.
+
+If the page shows no proposal, you started it without `--round`; use the printed line. If `pai guide --round` stops
+early, it keeps the folder and names the failing step; report that line.
+
+In a real round, `pai round new` writes each lane's rule file for you, and the same page lists every decision of the
+round: proposals, sealed handoffs and decision-sheet questions ([RULES-PAGE.md](https://github.com/WorldVanquisher/personal-ai-workbench/blob/main/docs/RULES-PAGE.md)).

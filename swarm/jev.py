@@ -24,7 +24,8 @@ Every call site (R6-COR-031):
 Outside this repository's core: the prompts lane's `pai prompt ... --jev` calls ask() through the workbench.
 
 Usage: every reply's `usage` (tokens, no content) is appended to a JSON-lines log, PAI_JEV_USAGE_LOG or
-$PAI_SWARM_HOME/jev-usage.jsonl (default ~/.cache/pai-swarm/jev-usage.jsonl); `pai jev usage` sums it
+$PAI_SWARM_HOME/jev-usage.jsonl (PAI_SWARM_HOME defaults to ~/.cache/pai-swarm; `pai round route --jev`'s older
+~/.cache/pai-round-jev-usage.jsonl is read, never written, only at that default); `pai jev usage` sums it
 (R6-COR-034). The same ledger holds worker runs (kind `agent`, with claude -p's cost_usd; R6-COR-071), and
 usage_lines / usage_day / usage_markdown are the query API for daily logs (R6-COR-070). `last_usage` holds the last reply's usage for callers that log their own.
 
@@ -132,6 +133,16 @@ def usage_log_path():
     return os.path.join(os.path.expanduser(home), "jev-usage.jsonl")
 
 
+def legacy_usage_logs():
+    """F15: older default homes of the usage lines, read only (never written), so earlier numbers still add up.
+    Only when the ledger is at its default place: an explicit PAI_JEV_USAGE_LOG or an isolated PAI_SWARM_HOME
+    means the caller wants exactly that one file."""
+    if os.environ.get("PAI_JEV_USAGE_LOG") or os.environ.get("PAI_SWARM_HOME"):
+        return []
+    old = os.path.expanduser(os.path.join("~", ".cache", "pai-round-jev-usage.jsonl"))  # `pai round route --jev` before R7
+    return [old] if os.path.isfile(old) and os.path.abspath(old) != os.path.abspath(usage_log_path()) else []
+
+
 def record_usage(kind, usage, seconds, http=None, state="ok", model=None):
     """Append one line {at, kind, model, state, http, seconds, input_tokens, output_tokens, ...}: numbers
     only, never the request, the answers or the key. A log that cannot be written is skipped."""
@@ -201,6 +212,12 @@ def usage_summary(path=None, since=None, until=None):
     out = {"log": path, "requests": 0, "by_kind": {}, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
            "seconds": 0.0, "first": None, "last": None, "unreadable": 0}
     rows, out["unreadable"] = usage_lines(path, since, until)
+    out["legacy_logs"] = []
+    for old in (legacy_usage_logs() if path == usage_log_path() else []):  # read only, see legacy_usage_logs
+        more, bad = usage_lines(old, since, until)
+        out["legacy_logs"].append(old)
+        out["unreadable"] += bad
+        rows += [dict(e, kind=e.get("kind") or "round (legacy log)") for e in more]
     for e in rows:
         at = str(e.get("at") or "")
         k = out["by_kind"].setdefault(str(e.get("kind") or "?"), {"requests": 0, "input_tokens": 0, "output_tokens": 0,
@@ -244,7 +261,15 @@ def ask(state, questions, timeout=None, kind="ask"):
             data = json.load(r)
     except urllib.error.HTTPError as e:
         record_usage(kind, None, time.time() - t0, e.code, "error")
-        raise RuntimeError("Jev HTTP %s: %s" % (e.code, e.read()[:300].decode("utf-8", "replace")))
+        try:
+            raise RuntimeError("Jev HTTP %s: %s" % (e.code, e.read()[:300].decode("utf-8", "replace")))
+        finally:
+            e.close()
+    except (urllib.error.URLError, socket.timeout, TimeoutError, ValueError) as e:
+        # F28: a call that never got a reply (timeout, refused, torn JSON) was still a call; the ledger counts it
+        slow = isinstance(e, (socket.timeout, TimeoutError)) or "timed out" in str(getattr(e, "reason", e))
+        record_usage(kind, None, time.time() - t0, None, "timeout" if slow else "error")
+        raise
     record_usage(kind, data.get("usage") if isinstance(data, dict) else None, time.time() - t0, 200)
     return data.get("answers", {})
 
@@ -404,7 +429,7 @@ def extend_parser(jv):
     for action in jv._actions:  # the positional `jev_cmd` defined in workbench.py
         if action.dest == "jev_cmd" and action.choices is not None:
             action.choices = tuple(action.choices) + tuple(v for v in EXTRA_VERBS if v not in action.choices)
-    jv.add_argument("--log", help="usage: the usage log (default PAI_JEV_USAGE_LOG or ~/.cache/pai-swarm/jev-usage.jsonl)")
+    jv.add_argument("--log", help="usage: the usage log (default PAI_JEV_USAGE_LOG, else $PAI_SWARM_HOME/jev-usage.jsonl)")
     jv.add_argument("--since", help="usage: only lines at or after this UTC time (2026-11-22 or 2026-11-22T10:00:00Z)")
     jv.add_argument("--until", help="usage: only lines before this UTC time")
     jv.add_argument("--json", action="store_true", help="usage: the summary as JSON")
@@ -426,6 +451,8 @@ def run_extra(a, log=print):
     for k, v in sorted(s["by_kind"].items()):
         log("  %-8s %4d request(s), %d input, %d output%s" % (k, v["requests"], v["input_tokens"], v["output_tokens"],
                                                             ", $%.4f" % v["cost_usd"] if v["cost_usd"] else ""))
+    for old in s.get("legacy_logs") or []:
+        log("note       also read (read only): %s" % old)
     if s["unreadable"]:
         log("note       %d unreadable line(s) skipped" % s["unreadable"])
     return 0

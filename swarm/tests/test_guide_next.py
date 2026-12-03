@@ -52,6 +52,20 @@ class NextLines(unittest.TestCase):
             self.assertTrue(guide.manual("FIRST-USE.md").endswith("/blob/v%s/docs/FIRST-USE.md" % __version__))
 
 
+class Socket(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX socket paths")
+    def test_a_long_temporary_folder_does_not_make_the_tmux_socket_too_long(self):
+        """A Unix socket path holds at most 107 bytes; past that tmux makes no window and the guide stops."""
+        long = "/" + "t" * 90
+        with mock.patch.object(guide.tempfile, "gettempdir", return_value=long):
+            got = guide.socket_path("/" + "d" * 110, "0123abcd")
+        self.assertLessEqual(len(os.fsencode(got)), 107, got)
+        self.assertIn("pai-guided-0123abcd", got)
+        with mock.patch.object(guide.tempfile, "gettempdir", return_value="/short"):
+            self.assertEqual(guide.socket_path("/" + "d" * 110, "0123abcd"), "/short/pai-guided-0123abcd.sock")
+        self.assertEqual(guide.socket_path("/demo", "0123abcd"), "/demo/tmux.sock")
+
+
 @unittest.skipUnless(shutil.which("tmux") and shutil.which("git"), "pai guide needs tmux and git")
 class GuideEnds(unittest.TestCase):
     def test_a_real_guide_run_ends_with_the_first_use_step(self):

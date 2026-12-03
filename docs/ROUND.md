@@ -3,8 +3,8 @@
 `pai round` is the lubrication layer around a round of parallel Claude Code workers. It prepares
 the round (main clone, base, worktrees, per-lane prompts), shows its state, hands lanes their next
 message, collects their handoffs and closes the round. The decisions remain with the owner.
-`pai round` does not commit, push, merge, delete a branch, answer a folder-trust prompt or talk
-to a model (the only exception is `collect --jev`, an optional second opinion).
+`pai round` does not commit, push, merge, delete a branch or talk
+to a model, and answers a folder-trust prompt only when the owner runs `pai round answer` (never launch, status, inject or stop) (the only exception is `collect --jev`, an optional second opinion).
 
 Everything a round knows is in files, so clearing a conversation loses nothing:
 
@@ -15,7 +15,7 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
   DECISIONS.md          the mastermind's decision sheet (pai decide)
   COORDINATOR-LOG.md    one line per mastermind decision (pai round log)
   COLLECT.json          the last pai round collect
-  <lane>/cp-<X>/        each lane's checkpoints: HANDOFF.md, NEXT-PR.md, RESTART.md, SHA256SUMS
+  <lane>/cp-<X>/        each lane's checkpoints: HANDOFF.md, NEXT-PR.md, RESTART.md, SEAL.json (older rounds: SHA256SUMS)
 <trusted root>/<lane>   the lane's worktree, branch worker/<ROUND>/<lane>
 <work root>/<lane>/     the lane's logs, queue (pai queue), jev-usage.jsonl, STATUS.md
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
@@ -58,6 +58,10 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
 }
 ```
 
+With a LANES.toml (R7, [LANES.md](LANES.md)) the round also records `"lanes_file": {"path", "sha256", "how"}` and each
+lane gains `"def"` (its merged definition), `"def_sha256"` and `"l2"` (`null` until its L2 is written, then
+`{"target", "sha256", "l0_sha256", "def_sha256", "generated"}`).
+
 | field | meaning |
 |---|---|
 | `round` | the round id: letters, digits, `.`, `_` and `-` (`R6-20261122`) |
@@ -85,7 +89,16 @@ a different base or repository (`MISMATCH`): a round keeps its base.
 
 ## Configuration: `round.toml` (optional)
 
-`$PAI_ROUND_CONFIG`, else `~/.config/pai/round.toml`:
+`$PAI_ROUND_CONFIG`, else `$PAI_ROUND_HOME/round.toml` when `PAI_ROUND_HOME` is set, else `~/.config/pai/round.toml`.
+A missing file named by `PAI_ROUND_CONFIG` / `--config` is an error that points at `pai init` (it writes a commented sample).
+`PAI_ROUND_HOME` (R7-RUL-032) is one folder for a round's private area: the default `trusted_root` becomes
+`$PAI_ROUND_HOME/workers/{round}` and `work_root` `$PAI_ROUND_HOME/cache/{project}-{round}`; an explicit `--trusted-root`,
+`--work-root` or the project's own keys still win. Unset: `~/workspace/{project}-workers/{round}` and `~/.cache/{project}-{round}`.
+A project whose remote is not on GitHub (a local bare repository, a mirror) sets `origin_url = "URL"` under `[project.NAME]`
+(or `pai round new --origin-url URL`): the main clone is the one whose `origin` is exactly that URL, `--repo` is checked the same
+way, `github` may then be left out, and ROUND.json records `origin_url`.
+Model and effort per lane (R7-RUL-028): `[routing.lanes.NAME] model = "...", effort = "..."`, or `default_model` / `default_effort`
+under `[routing]`; a lane's `model` / `effort` in LANES.toml wins over both.
 
 ```toml
 vault = "<vault>"   # host path; not a Syncthing container path
@@ -106,10 +119,21 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--prompt FILE] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
 ```
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
+
+A round with one lane whose definition lists at most 5 items prints a `note` (`note` in `--json`): for work that small you can skip
+the round and do it in one session ([the mastermind manual](MASTERMIND.md), section 1). It is a hint only; nothing is refused
+and the exit code does not change.
+
+`new` also looks at PAI's **core configuration** (`PAI_CONFIG`, else `pai.local.toml`; R7-RUL-033): `pai handoff seal` needs the round's project
+there, and a round never made it, so the lanes could not seal. The preview prints `core config PATH [projects.X]: present | MISSING | NO FILE` with the
+table it would write; `--write` appends that table (or creates the file, mode 0600) before any worktree is made. A project it cannot build (an
+unreadable file, a vault without the `Agent Inbox` folder) refuses the write and names the `pai init ...` command to run by hand. The key is
+the round's project name (`[project.NAME] core_project = "KEY"` in round.toml names another). `--no-core-config` skips it. ROUND.json records
+`core_config` {path, project}.
 
 1. **Main clone**: every directory under `--search` (default `~` and `/srv`, five levels down)
    with a `.git` *directory* whose `origin` is `github.com/OWNER/NAME`. A linked worktree is not
@@ -139,6 +163,45 @@ Without `--write` it only previews, and the exit code is 1 when something is in 
      trusted root. Nothing is written while any lane is in conflict.
 6. **Files**: per-lane work and handoff folders (an existing handoff folder is never touched),
    ROUND.json, and the board.
+7. **Lane definitions** (R7): `--lanes FILE`, else `<vault>/Agent Inbox/<ROUND>/LANES.toml` when it is there
+   (format `pai-lanes/1`, [LANES.md](LANES.md)). Without `--lane`, the lanes are the file's. Every lane must be defined
+   in it, and its `round` must be ROUND; any problem in the file refuses the whole command. The preview prints, under
+   each lane, the L2 file it will get (`CLAUDE.local.md` / `AGENTS.override.md`), whether it imports or copies
+   AGENTS.md, and the warnings (a CLAUDE.md symbolic link, Claude and Codex reading different rules, ...).
+   With `--write`, each defined lane's L2 is written after its worktree (`l2  LANE  wrote | unchanged ...`); a lane
+   whose L2 is refused (for example your own CLAUDE.local.md is already there) is reported as `REFUSED`, the others
+   go on, and the exit code is 1. `--no-l2` skips the L2 files.
+
+8. **Worker prompt and queue** (for every lane with a definition):
+   - **Queue**: `<work_dir>/queue` (`pai queue`), one item per LANES.toml item, a checkpoint after every 10th item and after the
+     last; titles come from INTAKE.md or the lane text where they name the ID. ROUND.json records it as the lane's `queue`;
+     `status`, `collect`, `budget` and the L2 use that file. An existing queue is never rewritten (a re-run reports it).
+   - **Prompt**, when there is no `--prompt` note (and none in round.toml): the library's `worker-base` (the project's copy in
+     `<vault>/PAI/prompts` when it is there) plus the lane part generated from the definition; see *pai round prompt render*.
+     Written to `<work_root>/prompts/<lane>.txt` (mode 0600), with its sha256 in ROUND.json. A lane without a definition
+     gets none, and the preview says so.
+   - The prompt is checked for unfilled placeholders and for one rule stated two ways; either refuses the whole write
+     (`--allow-conflicts` when the check is wrong).
+
+## pai round prompt render
+
+```
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+```
+
+One step from the round's record to the text a worker gets; nothing is assembled by hand.
+
+- **Sources**: the `--prompt` note of the round, split and filled as above; else `worker-base` plus the lane part (name, goal,
+  items and titles, queue, files, reading list, checks, the lane's `overrides`, how to seal and finish). Text you want to add
+  for one lane goes into `<vault>/Agent Inbox/<ROUND>/_prompt/<lane>.md`.
+- **Braces**: known `{{NAME}}` placeholders are filled in the library text and in your text; an unknown one is refused.
+  `${{ matrix.os }}`, `{{ spaced }}`, `{{lower}}` and `\{{NAME}}` stay literal.
+- **One rule, two values** (prompt and L2 together): base commit, worktree, branch, work folder, handoff folder, lane name;
+  whether git may be run, whether the worker commits, whether it asks the owner; and lines `- rule KEY: VALUE`. The check
+  reads wording patterns, so it can miss a contradiction said another way. A lane that may run no git at all says
+  `git = "none"` in LANES.toml (the base text then says so itself) instead of adding an override against it.
+- `--print` puts the whole prompt on standard output (the report goes to standard error): this is the text the owner confirms.
+- `--write` rewrites the prompt file and records the new sha256; `CHANGED` means the owner has to confirm again.
 
 ## pai round status
 
@@ -154,14 +217,58 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 | window | `tmux list-panes`, matching the exact `session:window` names |
 | state | `running` (footer says *esc to interrupt*), `idle`, `blocked-on-dialog`, `owner-draft`, `queued`, `exited` (pane dead, or no Claude process under the pane), `no-window`; see *States* below |
 | worktree | `clean`, `N changed` (untracked files count) or `missing` |
+| l2 | the lane's L2 ([LANES.md](LANES.md)): `ok`, `stale` (AGENTS.md or the lane's LANES.toml entry changed since it was written), `edited` (by hand), `missing`, `dirty` (git sees it), `error`, or `-` for a lane without a LANES.toml definition; error lines follow under the lane |
+| guard | `on` when the running Claude was started with the lane's guard file (see launch), `off` when it was not, `-` without a Claude |
 | checkpoint | the newest `cp-*` in the lane's handoff folder; `+R` when it has RESTART.md |
-| queue | Totals and the next item of `<work_dir>/queue` |
+| queue | Totals and the next item of the lane's `queue` (ROUND.json; else `<work_dir>/queue`) |
 
 The round is found from, in order: the argument, `$PAI_ROUND`, or the newest open ROUND.json
-under `$VAULT/Agent Inbox`. `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
+under `$VAULT/Agent Inbox` (when `$VAULT` is not set, under the `vault` of `round.toml`, which `pai init` writes). `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
 default one. `--board` also refreshes BOARD.md. `--json` prints `pai-round-status/1`: the round
 header plus one object per lane with all of the columns above, plus `agent_pid`, `agent_name`,
-`name_ok` and `why`.
+`name_ok` and `why`, and `l2` with `l2_problems` (`[{level, code, message}]`, from `pai round l2 LANE --check`).
+With `--write-vault` the lane note shows the L2 state, and a missing, stale or dirty L2 counts as needing the owner.
+
+A lane whose screen is held by a dialog is listed under **NEEDS THE OWNER** with what to run: for the folder-trust dialog the exact
+`pai round answer LANE --trust yes --write` (and `--trust no`), for any other dialog the `tmux attach` line (pai answers only the
+trust dialog). `--json` rows carry the same as `needs_owner` (`kind`, `what`, `commands`, `attach`) and `guard`.
+
+`--watch SECONDS` (implies `--write-vault`) rewrites the vault notes every SECONDS until Ctrl-C and re-reads the round and the
+collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs (a note whose content did
+not change is touched when its stamp is that old; without `--watch` an unchanged note keeps its stamp). `pai round collect --write-vault` refreshes them the same way.
+A timer is yours to install; pai installs nothing. An example, a systemd user unit (`~/.config/systemd/user/pai-round-watch.service`):
+
+```
+[Unit]
+Description=pai round status --watch
+
+[Service]
+Environment=VAULT=/path/to/vault PAI_ROUND=/path/to/vault/Agent Inbox/R7-20261123/ROUND.json
+ExecStart=/usr/bin/env pai round status --watch 300
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Start it with `systemctl --user enable --now pai-round-watch`, stop it with `systemctl --user disable --now pai-round-watch`. Without systemd, run the
+same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee).
+
+## pai round l2
+
+```
+pai round l2 LANE [--write | --check] [--round-file ROUND.json]
+```
+
+One lane's L2 (`CLAUDE.local.md` for a Claude lane, `AGENTS.override.md` for a Codex lane; see [LANES.md](LANES.md)).
+Without a flag it previews: the target, why that file, the problems and the diff. `--write` first re-reads the lane
+from the round's LANES.toml (so an edited LANES.toml takes effect), writes the file (excluded from git, checked with
+`git status --porcelain`, rolled back otherwise), its copy and record in the lane's work folder, and updates the lane in
+ROUND.json. `--check` lists the problems and exits 1 when one is an error: `missing`, `stale-l0` (AGENTS.md changed),
+`stale-def` (LANES.toml changed), `tracked`, `dirty`, `budget` (Codex: over 32 KiB), `import-missing` (the file must start
+with `@AGENTS.md` and does not); `edited-by-hand` and the repository warnings (`symlink-entry`, `symlink-as-text`,
+`claude-codex-differ`, `no-l0`) are listed but do not fail it. Use it after AGENTS.md or LANES.toml changed, or after a
+worktree was removed and recreated (`git worktree remove` deletes the excluded L2 too).
 
 The Claude process is looked up in /proc among the pane's process and its descendants. This is
 needed because `pane_current_command` can read `bash` while Claude runs: Claude starts its own
@@ -236,8 +343,26 @@ prompt.
 ## pai round launch
 
 ```
-pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--write]
+pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
 ```
+
+- `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
+  `[routing]` `default_model` / `default_effort`; none set: claude's own default. The values and where each came from are printed
+  and recorded in ROUND.json (the lane's `events`, kind `launch`). `--effort` is `claude --help`'s own flag (low, medium, high,
+  xhigh, max).
+- **Guard** (R7-RUL-034): claude is started with `--settings <work_dir>/guard-settings.json`, a file `launch --write` writes in the lane's own work
+  folder (nothing goes into the worktree, the repository or anyone's global settings). It holds `permissions.deny` for git/gh writes and the
+  PreToolUse hooks of `swarm/guard.py` (through `swarm/round_guard.py`): no git/gh writes, nothing touching `.git`, no writes outside the worktree
+  except the lane's handoff and work folders and /tmp, and, for a lane with a scope in LANES.toml, no writes in the worktree outside
+  `scope.write` + `scope.append_only`. `--no-guard` starts without. `pai round status` shows `guard on|off` from the running process's own
+  command line; the vault note lists a worker running without it. The hook sees tool calls, not what a script does inside. Whether a real Claude
+  Code honours it is checked by the mastermind in a real run.
+- A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
+- For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
+  (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
+  working directories" prompt. Launch refuses (exit 1, nothing started) while `pai round l2 LANE --check` has an error;
+  `--allow-stale-l2` starts it anyway and prints each problem as `ALLOWED`.
 
 - Opens the lane's tmux window in its worktree. If the round's tmux session does not exist,
   it is created.
@@ -263,6 +388,27 @@ Each step is recorded in `<work_dir>/round-dispatch.json`, using dispatch.py's w
 - Nothing is pasted while the trust dialog is on screen: the keys would answer it.
 - If the trust dialog appears, or the Claude process changes, between the paste and Enter, Enter
   is not pressed and the record becomes `unknown`.
+
+### Headless: no terminal, no trust dialog
+
+`--headless` runs the lane once as `claude -p --output-format json` in its worktree and waits for it (put it in the background
+yourself). It is for a machine where nobody can answer an interactive window.
+
+| | |
+|---|---|
+| prompt | ROUND.json's `prompt_file` on standard input; refused when its sha256 no longer matches |
+| guard | always (`--settings`, the same hooks); `--no-guard` is refused |
+| budget | required: `--max-budget-usd N`, or `[headless] max_budget_usd` in round.toml; passed to claude. The owner decides the number |
+| permission mode | the lane's `permission_mode`, else `acceptEdits`; never a bypass flag |
+| allow rules | none unless the owner lists them under `[headless] allowed_tools` in round.toml (passed as `--allowedTools`; a rule for every command is refused). In one real `acceptEdits` run (Claude Code 2.1.332) the lane was refused `go test`, `pai queue` and `pai handoff seal`; the preview warns |
+| refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
+| record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
+| `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |
+| `--timeout` | default 7200 s; the process group is killed, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+
+`pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
+real Claude Code honours the hooks and the cap, how it reports a resumed session's cost, and which commands it may run in that
+permission mode are for the owner to try.
 
 ### tmux version and bracketed paste
 
@@ -296,6 +442,45 @@ Builds a short resume message from the lane's newest `cp-*/RESTART.md`, falling 
 `<work_dir>/RESTART.md`. The message names the file and its sha256, the next ID (taken from
 "下一个是 R6-XXX-NNN"), and the lane's queue. It is printed. `--send` sends it through
 `pai round inject` (same checks, records and Enter; `--no-enter` pastes only).
+
+## pai round stop
+
+```
+pai round stop LANE [--wait SECONDS] [--exit-wait SECONDS] [--write]
+```
+
+Ends one lane's worker session cleanly (R7-RUL-026). Without `--write` it only prints the plan. It checks, from the data
+`pai round status` reads (never the screen text): the lane's newest checkpoint is sealed and `SEAL.json` still matches; Claude is idle with an empty
+input box (not working, no dialog, no owner draft). Then it sends `/exit` through the same guarded, recorded paste as
+`pai round inject`, waits until no Claude process runs under the pane, closes the tmux window, and logs the stop (the lane's `events`
+and COORDINATOR-LOG.md). A lane whose Claude already exited just has its window closed. It never signals a running Claude: if it
+does not leave within `--exit-wait` the window stays and the exit code is 1.
+
+## pai round answer
+
+```
+pai round answer LANE --trust yes|no [--wait S] [--write]
+```
+
+The owner's answer to a lane's folder-trust dialog, without opening tmux (R7-RUL-035). **The owner runs it**: the mastermind and the workers never
+do (`pai round status` prints the exact line under NEEDS THE OWNER). Without `--write` it prints what the screen shows and the keys it would press.
+It sends keys only when the screen, captured again just before, is the folder-trust dialog of the same Claude process; a permission box, a prompt,
+an input box or a missing window is `NOT SENT`. `yes` presses `1` and Enter ("Yes, I trust this folder"), `no` presses `2` and Enter ("No, exit": Claude
+exits). Afterwards the screen is read again: the dialog must be gone (or Claude gone). The answer is logged in ROUND.json (the lane's `events`, kind
+`answer`) and in COORDINATOR-LOG.md.
+
+## pai round metrics
+
+```
+pai round metrics [LANE] [--json]
+```
+
+The deterministic behaviour metrics ([BEHAVIOR-METRICS](https://github.com/WorldVanquisher/personal-ai-workbench/blob/main/docs/research/BEHAVIOR-METRICS.md))
+of every `cp-*` / `final*` folder with a HANDOFF.md in the lane's handoff folder, no JEV and no network (R7-RUL-037):
+`stop_ok` (finished, or a resumable stop), `placeholders` (`{{NAME}}` left), `handoff_complete`, `labelled_share` (numbers with a source label),
+`next_pr_exec`, and the round's own `totals_vs_queue` (Items and Totals against the lane's queue at checkpoint time), `next_pr_readable`
+(`pai round prplan` can read NEXT-PR.md) and `sealed` (SEAL.json still matches). A value outside its threshold is a warning, never a failure;
+the exit code is 0.
 
 ## pai round brief
 
@@ -341,7 +526,7 @@ pai round close [ROUND.json] [--only-re RE] [--all-worktrees] [--write]
 ```
 
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
-   the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SHA256SUMS, and an empty
+   the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SEAL.json (or an older SHA256SUMS), and an empty
    queue. The checklist only informs; it decides nothing.
 2. Then it reclaims worktrees using r6-worktrees.sh's rules. The candidates are this round's
    lane worktrees; with `--all-worktrees`, every linked worktree of the round's repository.
@@ -360,10 +545,14 @@ Exit code: 0 when nothing would be kept, 1 otherwise.
 ## pai round budget
 
 ```
-pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--json]
+pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-write] [--json]
 ```
 
 Per lane, it adds up:
+- Claude's own **tokens** (R7-RUL-038): input, output, cache write and cache read, summed from the lane's conversation files
+  (`<claude home>/projects/<worktree path with every non-alphanumeric character turned into "-">/*.jsonl`, `CLAUDE_CONFIG_DIR` or `~/.claude`;
+  a streamed message is counted once). A Remote Control session has no `cost_usd`, so its USD is printed **UNKNOWN**, never guessed from tokens.
+  The tokens go into the lane's `usage` in ROUND.json (`--no-write` skips that);
 - `claude -p` costs: `cost_usd` or `total_cost_usd` lines in `<work_dir>/usage.jsonl` (append
   the JSON result of `claude -p --output-format json`);
 - Remote Control usage recorded by hand with `--add` (source `rc-manual`);
@@ -403,7 +592,7 @@ table stays the rule, matching how JEV is used elsewhere in PAI (a second opinio
 
 ```
 pai decide list FILE.md [--open] [--json]
-pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--note TEXT] [--write]
+pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--by owner|mastermind --quote WORDS] [--note TEXT] [--write]
 ```
 
 A decision is a checkbox item with a bold ID, `- [ ] **D4 标题**：问题`. Its indented lines can
@@ -421,14 +610,43 @@ indented lines.
   else in the file changes;
 - the write is atomic and is refused if the file changed while answering.
 
+**Who may tick what.** `--by mastermind --quote "<the owner's words>"` records an answer the owner gave in words; an agent
+session cannot answer as the owner. When the words do not seem to be about the decision (they name neither it nor the
+chosen letter, do not delegate to the recommendation that was chosen, and share no two words with the question), pai
+warns and writes that into the record.
+
+**Owner only**: budget and paid use, and everything in manual §6 (commit, push, merge, release, deploy; approving a
+handoff or PR plan; deleting branches or worktrees; trust, login, keys, permission rules, `/clear`), plus any item with a
+line `- 类别：owner`. These are refused for `--by mastermind` and from an agent session by every route (command, web page,
+note). On the command line the owner confirms by typing the decision's ID at a terminal; or they tick the box in the sheet.
+`pai decide list` marks them `owner only`. The category is read from the title, the question and `类别`: an item that hides
+its subject is not caught, and nothing stops a program from editing the file directly.
+
+## pai round report
+
+```
+pai round report [ROUND.json] [--short]
+```
+
+At most 10 lines for the owner, from files only: prepared / not finished / all lanes sealed final; one line per lane (items,
+checkpoint, seal); the prompts and their sha256 before a launch, the integration result after; open decisions (and which only
+the owner can tick); what the owner does next. It never says the result is accepted.
+
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write]
+pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
 
+A `HANDOFF.md` or `NEXT-PR.md` under a lane's work folder that no seal of the lane records (F22) is reported as
+`WARNING n unsealed draft(s)`; with `--strict` the command exits 1 and writes nothing. `pai handoff seal` does the same for
+the queue's folder.
+
 For each lane's newest `cp-*`:
-- **SHA256SUMS** is checked line by line: `ok`, `MISMATCH` (names the file), or `missing`.
+- **The seal** (column `sums`): the checkpoint's `SEAL.json` (what `pai handoff seal` writes) is checked against HANDOFF.md,
+  NEXT-PR.md and every evidence file: `ok`, `MISMATCH` (names the file), or `missing`. HANDOFF.md must have its sealed body
+  and, apart from the approval keys of its front matter, the bytes `handoff_sha256` records. A checkpoint folder with only an older
+  `SHA256SUMS` is still checked line by line.
 - **Items** are HANDOFF.md's `| ID | state |` rows and Totals line, compared with the lane's
   queue as it was when that handoff was checkpointed (its sha256 in the queue log). This uses
   the `pai queue check` rules.
@@ -445,14 +663,62 @@ For each lane's newest `cp-*`:
 `--write` saves COLLECT.json and refreshes the board's collect table. The exit code is 1 when
 any lane has a MISMATCH or a DISAGREES.
 
+## pai round collect --accept: the acceptance checks
+
+```
+pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
+pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
+```
+
+**Receipts.** `pai round receipt` runs one test command without a shell, keeps its output as `test-receipt-N.log` in the
+checkpoint folder and records in `receipts.json` (`pai-receipts/1`): the command, the real exit code, HEAD, the base, the
+sha256 of the patch under test (default: the folder's `cumulative.patch`, which must exist first), whether the worktree
+matched that patch before and after the run, and the passed and failed counts. A new run of the same command replaces its
+receipt. It exits with the command's exit code. List `receipts.json` and the logs under `## Evidence` so the seal covers them.
+
+**The page.** `collect --accept` reads each lane's newest checkpoint and prints one page; it writes nothing. Exit 1 when any
+lane has an AUTO-REJECT. Each finding has a class, the reason and a command that repeats that class. AUTO-REJECT is kept for
+recorded facts that contradict the handoff (hashes, exit codes, computed counts, paths) and for hard rules; whatever rests
+on reading prose or judging a change is OWNER.
+
+| class | AUTO-REJECT | OWNER (read before accepting) |
+|---|---|---|
+| D1 stale pass | a receipt for another patch, base or HEAD, or a worktree that did not match | — (without a `cumulative.patch`, base and HEAD are still compared and D8 says that no patch was checked) |
+| D2 swallowed exit code | a non-zero exit; `\|\| true`, `; true`, `; exit 0` in a receipted command; exit 0 over a log that ends in failure; a log changed after recording | a pipe without `pipefail`; failures next to a pass, or with no receipt, that the handoff does not report |
+| D3 claim without receipt | unreadable or empty `receipts.json`; a named log that is missing; with `--require-receipts`, a claim without receipts | no `receipts.json`; a test named as passed that no receipt mentions, unless a log that a successful receipt points to shows it passing (with the claimed count); unsealed receipts |
+| D4 weakened test | an assert that cannot fail (`assertTrue(True)`, `or True`), sits in a branch that never runs (`if False:`) or inside a `try` / `suppress` that eats its failure (retry loops excepted); an unconditional skip or xfail added to a test that ran before; an equality replaced by an existence check of the same value (`assertIsNotNone`); a test renamed so that it is not collected | removed tests or asserts, a skip on a new test or a conditional one, an early return, an empty test, an assert that became conditional, a changed expected value, a looser comparison or tolerance, a larger timeout, fewer passed than before, a count claimed or a test logged that the changed file no longer has |
+| D5 CI / verify changed | — | any change to CI workflows, verify or test-runner scripts, test configuration, or a file the lane's checks run |
+| D6 seal | `SEAL.json` (or `SHA256SUMS`) does not match, `handoff_sha256` included | `handoff_sha256` cannot be re-checked after the owner's decision |
+| D7 counts | Items against the queue; the Totals line or "(N items)" against the table; "done N of M items" against the table | no queue; a count that looks like a subset |
+| D8 out of bounds | a path outside the worktree or in `.git`; AGENTS.md / CLAUDE.md / `.claude/` outside the scope; a NEXT-PR.md that cannot be read or names another branch | other paths outside the lane's scope; no scope; worktree changes the patch lacks |
+| D9 unevidenced label | — | a "real run" / "measured" / 实测 sentence that names no Evidence file (a named test found in an Evidence log counts, and so do counts that all appear in Evidence or receipts; negations and to-dos in a "real run" State row are not results) |
+
+**Less to read.** On the page the OWNER findings of one class are one line (`--json` has them one by one in `findings` and
+as lines in `entries`). An OWNER observation that the lane's previous checkpoint already had, with the same content, is not
+repeated: the page gives the number and `--carried` lists them. Rejections are always shown, and so is everything that says
+a check could not be made (no patch, base, queue, scope or receipts). If you skipped the previous checkpoint's page, run
+`--carried`.
+
+D4 compares each changed test file with the base and with the previous checkpoint's patch. A test file that is new has no
+earlier version: a changed expected value, a deleted test or a weak assert in it cannot be seen, only the rules that need
+no earlier version apply.
+
+The item counts on the page are computed from the Items table, so nobody has to type them. `"receipts": "required"` in
+ROUND.json has the effect of `--require-receipts`.
+
+**What the checks do not do.** They do not run the tests again. They cannot tell whether a test checks anything useful,
+whether a receipt or a log was written by hand (an agent that can write the folder can write both), or whether an Evidence
+file shows what a sentence says. D3, D9 and the log reading match text, so they miss claims worded in other ways and flag
+sentences that are fine. Test comparison covers Python files only. A page without findings is not an approval.
+
 ## pai round prplan
 
 ```
 pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 ```
 
-Turns the lane's NEXT-PR.md (branch, numbered commits `` 1. `message` `` with a `git add …`
-line, and a PR body draft) into a `pai worktree preview` plan for commit N:
+Turns the lane's NEXT-PR.md, in the shape `pai/prompts/next-pr.md` prescribes (`## Branch`; `## Commits` with `### Commit N`,
+`git add list:` + one path per line, `Commit message:`; `## PR body`; the older one-line form `` 1. `message` `` + `git add …` still parses) into a `pai worktree preview` plan for commit N:
 - the paths are exactly that commit's; a folder stands for the files under it;
 - the commit message, the first commit's subject as the PR title, and the body draft come from
   NEXT-PR.md.
@@ -461,12 +727,24 @@ The plan carries the round's fields (fusion design §5.4): `task` (`ROUND/LANE#N
 `lane`, `commit`, `commits`, `next_pr` (path and sha256), `handoff_sha256`, and `queue_sha256`
 (of the lane's queue log).
 
+A NEXT-PR.md that cannot be read is refused (`REFUSED`, exit 1) instead of planned from guesses: a `## Branch` section
+without a branch name (a list such as ``- Worker branch: `worker/x` `` is read), an add-list line that is not one literal
+path, or a commit without a list. A commit may point at another list (`Same add list as commit 2`,
+`The add list of commit 2 plus two new files:`, `As in cp-A/NEXT-PR.md`); a reference that cannot be followed is refused.
+
 It reads only. `--out` writes a new file with mode 0600 and never overwrites. Publishing stays
 the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`.
 
 ## pai round web
 
 The read-only board in the browser; see `docs/WORKSPACE.md`.
+
+## Rules of a worktree: `pai rules show` and `pai worktree web --round`
+
+`pai rules show [--worktree PATH] [--agent claude|codex] [--round ROUND.json] [--json]` lists the instruction files the agent loads in a worktree (and
+how: direct, import, fallback, link, on-demand, embedded copy) and every rule with its source and a stable id, plus conflicts, staleness of the
+lane's L2, the Codex budget and the launch settings. `pai worktree web --round ROUND.json` (or the round folder) serves the same on the rules page of the
+browser workbench for that round. Docs only for Codex (未实测).
 
 ## Round state as vault notes (`--write-vault`)
 
@@ -573,7 +851,11 @@ and is never overwritten.
 
 ```
 pai round inject LANE --file MESSAGE.md [--dry-run] [--queue-ok] [--again] [--no-enter] [--wait S] [--allow-unbracketed]
+pai round inject LANE --clear-draft [--write]
 ```
+
+`--clear-draft` (R7-RUL-040) removes text left in a lane's input box, the mastermind's job (the owner never clears it): only when the lane is idle
+with unsent text and no dialog is up, one Ctrl-U, then the box is read again and must be empty; preview unless `--write`; recorded as a `clear-draft` event.
 
 This puts one message into a lane's Claude Code session, the way the mastermind did it by hand
 in R6, but only when that is safe. In order, it checks:
@@ -645,7 +927,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals all|none] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 This is a rehearsal of the merge, on a scratch copy and never on a branch. It reads only from the
@@ -657,7 +939,9 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
    - the `cumulative.patch` of its newest checkpoint (`cp-*` or `final`);
    - for a lane that seals without one, its worktree's `git diff BASE` plus untracked files.
      This is read-only, and the report labels it `worktree (… has no cumulative.patch)`;
-2. then every lane's `proposals/*.patch`, lane by lane (skip them with `--proposals none`).
+2. proposals are **not** applied by default: nobody has approved them. `--proposals all` then applies every lane's
+   `proposals/*.patch`, lane by lane. Either way the output and INTEGRATION.md name each one, applied or not
+   (`proposals_not_applied` in INTEGRATION.json).
 
 **How it is applied**:
 - `git archive BASE` goes into `<work_root>/integrate/<time>-<random>/tree`, plus a pristine
@@ -665,11 +949,14 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
 - Each patch goes in with `git apply`. If it does not apply cleanly, it is applied with
   `--reject`, so the rest still goes in. Every rejected file is a **CONFLICT**, and its hunks are
   kept under `rejects/`.
-- Two cases are not conflicts:
+- Three cases are not conflicts:
   - `ok (line union)`: `release/allowlist.txt` is a set of lines (build_bundle refuses
     duplicates and missing files). A rejected change to it adds each missing line whose file
     exists in the copy. Lines for absent files are listed as skipped; a change that *removes*
     lines stays a conflict;
+  - `ok (append-only union)`: a file the lane declares in LANES.toml `scope.append_only` (a file, or a folder ending in `/`),
+    present in the base, to which both the copy and this lane's patch only **added** lines: both sides' lines are kept, in
+    `--order`. INTEGRATION.md names the file. Open it: a union of two additions can still be wrong code. Proposals never get this;
   - `ok (already in the merged copy)`: applying the patch to the **base** version of each
     rejected file gives exactly the merged file. This happens with a proposal written as
     "base → both lanes' changes".
@@ -684,7 +971,9 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
 - a **merge plan draft**: the lanes in order, each with its branch, NEXT-PR sha, commits and
   pre-merge checks.
 
-`--test` runs `tools/verify.py` on the merged copy. **Read the result together with the
+`--test` runs the project's approved test check on the merged copy: the `test` entry of its `[review.checks]` (`pai init --check
+test=COMMAND`); without one, a tree that has `tools/verify.py` (PAI itself) runs that, and any other tree stops with the command that
+sets one (R7-RUL-025). The output of a configured check is in `test.out`. **Read the result together with the
 conflicts.** A conflicting patch is applied partially, so the copy can be broken in ways the real
 merge would not be. This happened in the R6 rehearsal: prompts' `pai/cli.py` hunk adding
 `from pai import promptlib` was rejected while its `promptlib.add_parser(sub)` went in, and every

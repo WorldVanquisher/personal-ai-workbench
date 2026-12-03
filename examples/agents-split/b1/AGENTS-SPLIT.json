@@ -1,0 +1,251 @@
+{
+ "format": "pai-agents-split",
+ "version": 1,
+ "generated_by": "hand (R7P-DES-005 example)",
+ "created": "2026-11-23T06:00:00Z",
+ "repo": {
+  "name": "example",
+  "head_sha": "0000000000000000000000000000000000000000"
+ },
+ "source": {
+  "path": "AGENTS.md",
+  "sha256": "12946b2f5e626dfa0da8e1764534de7caae903d6e009c258e58cc5ff0f914a06",
+  "lines": 25,
+  "bytes": 747
+ },
+ "entry": {
+  "files": [
+   {
+    "path": "AGENTS.md",
+    "form": "file",
+    "tracked": true,
+    "git_mode": "100644",
+    "lines": 25,
+    "bytes": 747,
+    "eol": "lf",
+    "bom": false,
+    "imports": []
+   },
+   {
+    "path": "CLAUDE.md",
+    "form": "symlink",
+    "tracked": true,
+    "git_mode": "120000",
+    "target": "AGENTS.md"
+   }
+  ],
+  "readers": {
+   "claude-code": {
+    "reads": [
+     "CLAUDE.md"
+    ],
+    "via_import_or_link": [
+     "AGENTS.md"
+    ],
+    "broken": [],
+    "evidence": "docs"
+   },
+   "codex": {
+    "reads": [
+     "AGENTS.md"
+    ],
+    "evidence": "docs"
+   }
+  },
+  "recommendation": {
+   "action": "replace-symlink-with-import",
+   "claude_md": "@AGENTS.md\n",
+   "why": "a symlink becomes a 9-byte text file where core.symlinks=false (Windows); an import works everywhere"
+  }
+ },
+ "budget": {
+  "constitution_max_lines": 250,
+  "codex_max_bytes": 32768
+ },
+ "segments": [
+  {
+   "id": "S001",
+   "lines": [
+    1,
+    2
+   ],
+   "heading": "Project rules",
+   "layer": "constitution",
+   "sha256": "ce48a3ee12867002e5f121eb4773c962b62866ec5127f7bed27977efa2cda046",
+   "kind": "heading",
+   "dest": {
+    "file": "AGENTS.md",
+    "order": 1
+   },
+   "transform": "verbatim",
+   "reason": "title",
+   "evidence": "推断"
+  },
+  {
+   "id": "S002",
+   "lines": [
+    3,
+    6
+   ],
+   "heading": "Safety",
+   "layer": "constitution",
+   "sha256": "ba189bfc437efa600ed4cc01275582985802f8e82f5bf04664540698b29840b1",
+   "kind": "rule",
+   "dest": {
+    "file": "AGENTS.md",
+    "order": 2
+   },
+   "transform": "verbatim",
+   "reason": "holds for every session: safety",
+   "evidence": "推断",
+   "jev": {
+    "ambiguity": 0.12,
+    "conflict": 0.08,
+    "lang": "en",
+    "state": "example values, not a JEV call"
+   }
+  },
+  {
+   "id": "S003",
+   "lines": [
+    7,
+    10
+   ],
+   "heading": "Definition of done",
+   "layer": "constitution",
+   "sha256": "635370c9524240dd5579af635fbbc372b225d54dcbc6a610f863c98dc36a7d94",
+   "kind": "rule",
+   "dest": {
+    "file": "AGENTS.md",
+    "order": 3
+   },
+   "transform": "verbatim",
+   "reason": "definition of done",
+   "evidence": "推断"
+  },
+  {
+   "id": "S004",
+   "lines": [
+    11,
+    13
+   ],
+   "heading": "Current stage",
+   "layer": "delete",
+   "sha256": "9dd98b2a12f88f11542152f34ef54785e3dd1fa01ddf1def2c618781d8e0a759",
+   "kind": "status-report",
+   "transform": "verbatim",
+   "reason": "dated status report with a local path; history lives in git and handoffs",
+   "evidence": "推断"
+  },
+  {
+   "id": "S005",
+   "lines": [
+    14,
+    18
+   ],
+   "heading": "Extraction",
+   "layer": "contract",
+   "sha256": "ba4bcd1f1a7a7667450dbc56f13dc04fcc30b05d512308e6453202565664ff03",
+   "kind": "rule",
+   "dest": {
+    "file": "docs/contracts/extraction.md",
+    "order": 1
+   },
+   "transform": "verbatim",
+   "reason": "only matters under internal/extractor/",
+   "evidence": "推断",
+   "conflicts": [
+    {
+     "kind": "rule-code",
+     "with": "code:internal/extractor/openai.go:29",
+     "line": 15,
+     "note": "rule says knowledge_extraction_v1, code uses v2",
+     "decision": "D-EX-1"
+    }
+   ]
+  },
+  {
+   "id": "S006",
+   "lines": [
+    19,
+    22
+   ],
+   "heading": "Speaking",
+   "layer": "contract",
+   "sha256": "9f797b7b0420f677ce8e40b335aa7c0c5e129dc38c06a7f88622856e1e86093c",
+   "kind": "conflict",
+   "dest": {
+    "file": "docs/contracts/speaking.md",
+    "order": 1
+   },
+   "transform": "edited",
+   "new_text": "## Speaking\n- Do not add new speech processing; maintain the existing transcription under this contract.\n- Transcription uses local Whisper in tools/speaking/.\n",
+   "reason": "line 20 forbids what line 21 describes",
+   "evidence": "推断",
+   "conflicts": [
+    {
+     "kind": "rule-practice",
+     "with": "S006:21",
+     "line": 20,
+     "note": "out of scope vs. existing Whisper tool",
+     "decision": "FLH-RULE-CONFLICTS F4",
+     "default": "A (keep and maintain)"
+    }
+   ]
+  },
+  {
+   "id": "S007",
+   "lines": [
+    23,
+    25
+   ],
+   "heading": "This round: lane extraction",
+   "layer": "lane",
+   "sha256": "af79a93510565658b82320de71b281226e4e4f1472f318abd711d36fdf02b6f9",
+   "kind": "rule",
+   "dest": {
+    "file": "@L2:extraction",
+    "key": "goal_and_scope"
+   },
+   "transform": "verbatim",
+   "reason": "one round, one lane: belongs in round.toml [lanes.extraction], rendered into that lane's L2",
+   "evidence": "推断"
+  }
+ ],
+ "dests": [
+  {
+   "file": "AGENTS.md",
+   "layer": "constitution",
+   "title": "Constitution",
+   "new": false
+  },
+  {
+   "file": "docs/contracts/extraction.md",
+   "layer": "contract",
+   "title": "Extraction contract",
+   "paths": [
+    "internal/extractor/"
+   ],
+   "referenced_from": "AGENTS.md:## Contracts",
+   "new": true
+  },
+  {
+   "file": "docs/contracts/speaking.md",
+   "layer": "contract",
+   "title": "Speaking contract",
+   "paths": [
+    "tools/speaking/"
+   ],
+   "referenced_from": "AGENTS.md:## Contracts",
+   "new": true
+  }
+ ],
+ "decisions": [
+  "D-EX-1",
+  "FLH-RULE-CONFLICTS F4"
+ ],
+ "outputs": {
+  "patch": null,
+  "line_map": "LINE-MAP.json"
+ }
+}

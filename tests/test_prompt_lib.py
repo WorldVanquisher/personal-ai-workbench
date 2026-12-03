@@ -199,7 +199,7 @@ class Lint(Base):
     def test_packaged_library_passes(self):
         r = pai("prompt", "lint")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("9 file(s), 0 error(s)", r.stdout)
+        self.assertIn("10 file(s), 0 error(s)", r.stdout)
 
     def findings(self, text, name="t", rendered=False):
         p = promptlib.Prompt(str(self.write(name + ".md", text)), text)
@@ -296,7 +296,7 @@ class Install(Base):
         dest = self.tmp / "vault" / "PAI" / "prompts"
         r = self.init(dest)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("9 file(s) would change", r.stdout)
+        self.assertIn("10 file(s) would change", r.stdout)
         self.assertFalse(dest.exists())
         self.assertEqual(self.init(dest, "--write").returncode, 0)
         files = sorted(os.listdir(dest))
@@ -467,9 +467,10 @@ class PaiInitHook(Base):
         r = pai(*self.args(repo, vault, "--write"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((vault / "PAI" / "prompts" / "COORDINATOR.md").is_file())
-        self.assertTrue((vault / "99 Templates" / "PAI" / "request.md").is_file())
-        self.assertTrue((vault / "99 Templates" / "PAI" / ".pai-templates.json").is_file())
-        self.assertLess(r.stdout.index("wrote 9 file(s)"), r.stdout.index("# Wrote "))
+        self.assertTrue((vault / "PAI" / "templates" / "request.md").is_file())  # F23: pai writes only below PAI/
+        self.assertTrue((vault / "PAI" / "templates" / ".pai-templates.json").is_file())
+        self.assertFalse((vault / "99 Templates").exists())
+        self.assertLess(r.stdout.index("wrote 10 file(s)"), r.stdout.index("# Wrote "))
 
     def test_custom_folder_and_skip(self):
         repo, vault = self.make()
@@ -537,4 +538,4 @@ class Registry(unittest.TestCase):
         self.assertIn("(default PAI/prompts;", init.replace("\n", " ").replace("  ", " "))
         p = subprocess.run(pai_m + ["prompt", "--help"], capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("{list,render,lint,diff,init,templates,eval,optimize}", p.stdout)
+        self.assertIn("{list,render,lint,diff,init,ask,templates,eval,optimize}", p.stdout)

@@ -226,7 +226,7 @@ class Status(unittest.TestCase):
         rows = rs.status(self.r, tmux=self.tmux)
         self.assertEqual(rows[0]["worktree"], "1 changed")
         text = rs.render(self.r, rows)
-        self.assertIn("TRUST: answer it yourself", text)
+        self.assertIn("NEEDS THE OWNER: the folder-trust dialog", text)  # R7-RUL-035
         self.assertIn("done 1, prototype 0", text)
         data = json.loads(json.dumps(rs.as_json(self.r, rows)))
         self.assertEqual(data["format"], "pai-round-status")

@@ -1,8 +1,12 @@
 """pai round collect / budget / route.
 
+collect --accept [--lane L] [--only Dn] [--require-receipts]
+  The one-page acceptance checks of each lane's newest checkpoint (swarm/round_accept.py); reads only.
+
 collect [--jev] [--write]
   For each lane's newest checkpoint folder (<handoff_dir>/cp-*):
-    sums       SHA256SUMS checked line by line: ok | MISMATCH (names the file) | missing
+    sums       the checkpoint's SEAL.json (what pai handoff seal writes: HANDOFF.md, NEXT-PR.md, evidence sha256),
+               else an older SHA256SUMS line by line: ok | MISMATCH (names the file) | missing
     items      HANDOFF.md's `| ID | state |` rows and Totals line against the lane's queue
                (pai queue check rules): ok | DIFFERS | no queue
     evidence   how many Evidence rows carry a 64-hex sha256, and whether a Totals line is there
@@ -17,7 +21,10 @@ collect [--jev] [--write]
                credential store); it is never printed or written.
   --write saves COLLECT.json and refreshes the board.
 
-budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT]
+budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-write]
+  Also per lane (R7-RUL-038): the tokens (input, output, cache write, cache read) of the lane's Claude sessions, summed from
+  Claude's own conversation JSONL (swarm/round_budget.py); a Remote Control session has no cost_usd, so its USD is UNKNOWN,
+  never guessed. The tokens go into the lane's `usage` in ROUND.json unless --no-write.
   Per lane: claude -p costs (`cost_usd` / `total_cost_usd` lines in <work_dir>/usage.jsonl),
   manual RC session usage (the same file, source rc-manual, added with --add), JEV requests and
   tokens (<work_dir>/jev-usage.jsonl and the round's), items done (queue). With --remaining it
@@ -32,6 +39,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -93,6 +101,10 @@ def jev_ask(state, questions, usage_file, what, timeout=None):
     rec["seconds"] = round(time.time() - t0, 3)
     usage = data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {}
     rec.update({k: v for k, v in usage.items() if isinstance(v, (int, float))})
+    # F28: also the one ledger (PAI_JEV_USAGE_LOG, else $PAI_SWARM_HOME/jev-usage.jsonl) that `pai jev usage` reads.
+    # This file's own lines stay: the per-lane and round totals read them.
+    jev.record_usage("collect", usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
+                     ("timeout" if rec.get("error") in ("timeout", "TimeoutError") else "error"))
     os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
     with open(usage_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -107,7 +119,93 @@ def noul(ans, k):
 
 
 # -- collect ---------------------------------------------------------------------------------
+def _core_handoff():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from pai import handoff
+    return handoff
+
+
+def handoff_sha_state(folder, seal):
+    """SEAL.json's handoff_sha256 (the sealed file's sha256) against HANDOFF.md: ok | MISMATCH | unverifiable.
+    Approval rewrites the front matter only (status, approved, approval), so those keys are put back before
+    the comparison. When the owner's decision is on file (DECISION.json for this body) and the file still
+    differs (for example Obsidian rewrote the properties), the value cannot be re-checked: unverifiable."""
+    want = seal.get("handoff_sha256")
+    path = os.path.join(folder, "HANDOFF.md")
+    if not want or not os.path.isfile(path):
+        return "MISMATCH"
+    if rnd.sha256_file(path) == want:
+        return "ok"
+    core = _core_handoff()
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
+        text = f.read()
+    try:
+        back = core.with_front_matter(text, {"status": "sealed", "approved": "false", "approval": "pending"})
+    except core.HandoffError:
+        return "MISMATCH"
+    if rnd.sha256_bytes(back.encode("utf-8")) == want:
+        return "ok"
+    try:
+        with open(os.path.join(folder, "DECISION.json"), encoding="utf-8") as f:
+            decided = json.load(f).get("body_sha256")
+    except (OSError, ValueError, AttributeError):
+        decided = None
+    return "unverifiable" if decided and decided == seal.get("body_sha256") == core.body_sha(text) else "MISMATCH"
+
+
+def check_seal(folder):
+    """The checkpoint folder against the SEAL.json `pai handoff seal` wrote (F25): HANDOFF.md, NEXT-PR.md and
+    every evidence file must still have the recorded sha256 (HANDOFF.md: its sealed body, and the recorded
+    handoff_sha256, see handoff_sha_state). -> (ok | MISMATCH | empty | missing, [bad names])."""
+    path = os.path.join(folder, "SEAL.json")
+    if not os.path.isfile(path):
+        return "missing", []
+    try:
+        with open(path, encoding="utf-8") as f:
+            seal = json.load(f)
+    except (OSError, ValueError):
+        return "MISMATCH", ["SEAL.json (unreadable)"]
+    if not isinstance(seal, dict):
+        return "MISMATCH", ["SEAL.json (not an object)"]
+    expect = {}
+    hand_body = None
+    if seal.get("body_sha256"):  # approval rewrites the front matter only: the sealed body is what counts (as pai handoff checks it)
+        hand_body = seal["body_sha256"]
+    elif seal.get("handoff_sha256"):
+        expect["HANDOFF.md"] = seal["handoff_sha256"]
+    if seal.get("next_pr_sha256"):
+        expect["NEXT-PR.md"] = seal["next_pr_sha256"]
+    ev = seal.get("evidence")
+    if isinstance(ev, dict):
+        expect.update({str(k): v for k, v in ev.items()})
+    bad = []
+    if hand_body:
+        hp = os.path.join(folder, "HANDOFF.md")
+        if not os.path.isfile(hp):
+            bad.append("HANDOFF.md (missing)")
+        else:
+            with open(hp, encoding="utf-8", errors="replace") as f:
+                if _core_handoff().body_sha(f.read()) != hand_body:
+                    bad.append("HANDOFF.md")
+            if not bad and seal.get("handoff_sha256") and handoff_sha_state(folder, seal) == "MISMATCH":
+                bad.append("HANDOFF.md (not the file SEAL.json's handoff_sha256 records)")
+    for rel, want in expect.items():
+        p = os.path.join(folder, rel)
+        if os.path.isabs(rel) or ".." in rel.split("/"):
+            bad.append("%s (outside the folder)" % rel)
+        elif not os.path.isfile(p):
+            bad.append("%s (missing)" % rel)
+        elif rnd.sha256_file(p) != want:
+            bad.append(rel)
+    return ("ok" if not bad and (expect or hand_body) else "MISMATCH" if bad else "empty"), bad
+
+
 def check_sums(folder):
+    """SEAL.json first (what pai handoff seal writes); an older SHA256SUMS list still works (R7-RUL-023)."""
+    if os.path.isfile(os.path.join(folder, "SEAL.json")):
+        return check_seal(folder)
     path = os.path.join(folder, "SHA256SUMS")
     if not os.path.isfile(path):
         return "missing", []
@@ -129,8 +227,8 @@ def check_sums(folder):
     return ("ok" if not bad and lines else "MISMATCH" if bad else "empty"), bad
 
 
-def check_items(handoff_text, work_dir):
-    qpath = os.path.join(work_dir or "", "queue")
+def check_items(handoff_text, work_dir, queue=None):
+    qpath = queue or os.path.join(work_dir or "", "queue")
     if not os.path.isfile(qpath):
         return "no queue", []
     try:
@@ -156,7 +254,25 @@ def check_items(handoff_text, work_dir):
     return label, problems[:5]
 
 
+def drafts(ln):
+    """F22: the lane's drafts that no seal records ([] without a work folder or without pai.handoff)."""
+    if not os.path.isdir(ln.get("work_dir") or ""):
+        return []
+    from pai import handoff
+    return handoff.unsealed_drafts(ln["work_dir"], ln.get("handoff_dir") or "")
+
+
 def collect_lane(r, ln, use_jev):
+    res = _collect_lane(r, ln, use_jev)
+    left = drafts(ln)
+    if left:
+        res["unsealed_drafts"] = left
+        warn = "WARNING %d unsealed draft(s) in the work folder: %s" % (len(left), ", ".join(left[:3]))
+        res["note"] = warn if res["note"] in ("ok", "no checkpoint yet") else res["note"] + "; " + warn
+    return res
+
+
+def _collect_lane(r, ln, use_jev):
     cp = rs.latest_checkpoint(ln.get("handoff_dir") or "")
     res = {"lane": ln["name"], "checkpoint": cp["name"] if cp else None}
     if not cp:
@@ -168,12 +284,12 @@ def collect_lane(r, ln, use_jev):
     with open(hpath, encoding="utf-8", errors="replace") as f:
         text = f.read()
     res["handoff_sha256"] = rnd.sha256_bytes(text.encode("utf-8"))
-    res["items"], res["items_problems"] = check_items(text, ln.get("work_dir"))
+    res["items"], res["items_problems"] = check_items(text, ln.get("work_dir"), ln.get("queue"))
     res["totals_line"] = bool(re.search(r"^\s*(\*\*)?totals?(\*\*)?\s*:", text, re.I | re.M))
     res["evidence_sha_rows"] = len(SHA64.findall(text))
     notes = []
     if res["sums"] != "ok":
-        notes.append("SHA256SUMS %s%s" % (res["sums"], ": " + ", ".join(res["sums_bad"][:3]) if res["sums_bad"] else ""))
+        notes.append("seal check %s%s" % (res["sums"], ": " + ", ".join(res["sums_bad"][:3]) if res["sums_bad"] else ""))
     if res["items"].startswith("DIFFERS"):
         notes.append("Items vs queue: " + "; ".join(str(p) for p in res["items_problems"][:2]))
     if not res["totals_line"]:
@@ -200,6 +316,13 @@ def collect_lane(r, ln, use_jev):
 
 
 def collect_main(a, r, out):
+    if getattr(a, "accept", False):
+        if a.write or a.jev or getattr(a, "write_vault", False):
+            raise rnd.RoundError("--accept only reads: leave out --write, --write-vault and --jev")
+        import round_accept
+        return round_accept.accept_main(a, r, out)
+    if getattr(a, "lane", None) or getattr(a, "only", None) or getattr(a, "require_receipts", False):
+        raise rnd.RoundError("--lane, --only and --require-receipts go with --accept")
     results = [collect_lane(r, ln, a.jev) for ln in r["lanes"]]
     if a.json:
         print(json.dumps({"format": "pai-round-collect", "version": 1, "round": r["round"], "at": rnd.now(),
@@ -210,6 +333,12 @@ def collect_main(a, r, out):
             print("  %-10s %-8s sums %-9s items %-9s jev %-12s %s" % (x["lane"], x["checkpoint"] or "-", x["sums"],
                                                                        x.get("items", "-"), str(x["jev_verdict"]).split(" (")[0],
                                                                        x.get("note", "")), file=out)
+    refused = getattr(a, "strict", False) and any(x.get("unsealed_drafts") for x in results)
+    if refused:
+        print("REFUSED: --strict: unsealed drafts (above)%s" % (
+            "; nothing was written" if a.write or getattr(a, "write_vault", False) else ""),
+            file=sys.stderr)
+        return 1
     if a.write:
         rnd.write_atomic(os.path.join(r["state_dir"], "COLLECT.json"),
                          json.dumps({"format": "pai-round-collect", "version": 1, "round": r["round"], "at": rnd.now(),
@@ -218,7 +347,7 @@ def collect_main(a, r, out):
         round_board.write_board(r, rs.status(r), lambda s: print(s, file=out))
     if getattr(a, "write_vault", False):
         import round_vault
-        round_vault.write_vault(r, rs.status(r), {"lanes": results}, lambda s: print(s, file=out))
+        round_vault.write_vault(r, rs.status(r), {"lanes": results}, lambda s: print(s, file=out), touch_after=300)  # R7-RUL-036: collect refreshes the stamps
     return 1 if any(x["sums"] == "MISMATCH" or x["jev_verdict"] == "DISAGREES" for x in results) else 0
 
 
@@ -248,7 +377,7 @@ def lane_usage(r, ln, jev_usd_per_mtok):
         u["jev_tokens"] += int(d.get("input_tokens") or 0) + int(d.get("output_tokens") or 0)
     u["jev_usd"] = u["jev_tokens"] * jev_usd_per_mtok / 1e6
     u["usd"] = round(u["claude_p_usd"] + u["rc_usd"] + u["jev_usd"], 4)
-    q = rs.queue_totals(ln["work_dir"]) or {}
+    q = rs.queue_totals(ln["work_dir"], ln.get("queue")) or {}
     u["done"] = int(q.get("done") or 0) + int(q.get("prototype") or 0)
     u["todo"] = int(q.get("todo") or 0) + int(q.get("doing") or 0)
     return u
@@ -266,6 +395,14 @@ def budget_main(a, r, out, cfg=None):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print("recorded %.4f USD for %s (rc-manual)" % (float(usd), name), file=out)
     rows = [lane_usage(r, ln, price) for ln in r["lanes"]]
+    import round_budget  # R7-RUL-038: tokens from Claude's own conversation files; money stays UNKNOWN without a cost_usd
+    for ln, x in zip(r["lanes"], rows):
+        tk = round_budget.lane_tokens(ln["worktree"]) if ln.get("worktree") else round_budget.lane_tokens("/nonexistent")
+        x["tokens"] = {k: tk[k] for k in ("input", "output", "cache_creation", "cache_read", "messages", "sessions")}
+        x["tokens_found"] = tk["found"]
+        x["usd_status"] = "UNKNOWN" if not (x["claude_p_usd"] or x["rc_usd"]) else "partial"
+        if not getattr(a, "no_write", False) and r.get("_path") and tk["found"]:
+            round_budget.save(r, ln["name"], round_budget.usage_record(tk, x["claude_p_usd"] + x["rc_usd"], rnd.now()))
     round_jev = list(read_jsonl(usage_path(r)))
     total = sum(x["usd"] for x in rows)
     done = sum(x["done"] for x in rows)
@@ -288,6 +425,10 @@ def budget_main(a, r, out, cfg=None):
         print("  %-10s claude -p %.4f  RC %.4f  JEV %d req / %d tok (%.5f)  = %.4f USD  done %d  left %d" % (
             x["lane"], x["claude_p_usd"], x["rc_usd"], x["jev_requests"], x["jev_tokens"], x["jev_usd"], x["usd"],
             x["done"], x["todo"]), file=out)
+        t = x["tokens"]
+        print("             Claude tokens: in %d, out %d, cache write %d, cache read %d (%d message(s), %d session(s)); USD %s" % (
+            t["input"], t["output"], t["cache_creation"], t["cache_read"], t["messages"], t["sessions"],
+            x["usd_status"] if x["tokens_found"] else "UNKNOWN (no conversation folder found)"), file=out)
     print("  round JEV (collect/route): %d request(s), %d token(s)" % (data["round_jev_requests"], data["round_jev_tokens"]), file=out)
     print("  total %.4f USD for %d item(s): %.4f USD per item (%s)" % (total, done, per_item, data["per_item_source"]), file=out)
     if suggest is not None:

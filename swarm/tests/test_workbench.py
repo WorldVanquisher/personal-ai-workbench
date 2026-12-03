@@ -244,7 +244,9 @@ class MixedBatch(WB):
         run = out.split("pai attach a --run ")[1].split()[0]
         starts = {s["lane"]: s for s in self.starts(2)}
         self.assertEqual((starts["a"]["agent"], starts["b"]["agent"]), ("claude", "codex"))
-        self.assertEqual(starts["a"]["argv"], ["--remote-control", "--name", "repo %s a" % run])
+        argv = starts["a"]["argv"]  # R7-FIX-010/011: --add-dir (the notes folder) and --settings (the guard) come first
+        self.assertEqual(argv[-3:], ["--remote-control", "--name", "repo %s a" % run])
+        self.assertEqual([argv[i] for i, x in enumerate(argv) if x in ("--add-dir", "--settings")], ["--add-dir", "--settings"])
         self.assertEqual(starts["b"]["argv"], ["--model", "gpt-test"])
         self.assertTrue(alive(starts["a"]["pid"]) and alive(starts["b"]["pid"]), "both agents run at the same time")
         self.assertLess(abs(starts["a"]["time"] - starts["b"]["time"]), 5)

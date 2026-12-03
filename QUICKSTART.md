@@ -38,12 +38,15 @@ manager. Agent logins stay yours (`claude`, then `/login`; or `codex login`).
 ## 3. Your first task
 
 ```sh
-pai init             # Enter keeps each suggested value; choose your agent when asked
+pai init             # Enter keeps each suggested value; type claude or codex when asked for the agent
 pai task new "Add a contributing note" --body "Create CONTRIBUTING.md with three lines on how to run the tests." --write
 pai run --dry-run    # shows what would happen; changes nothing
 pai run --workers 1 --yes   # one worktree, branch and agent window for this task
 pai status
 ```
+
+`pai init` lists every file before it writes it: the configuration, a short `AGENTS.md`, `CLAUDE.md`, `.env.example` and
+`.gitignore` where missing, and the untracked `CLAUDE.local.md` (the mastermind manual). It never overwrites a file of yours.
 
 `pai status` exits with 1 when a lane waits for you, has no task yet, or its agent has exited (a finished worker looks like that too); 0 while every agent runs with its task.
 If it says **waiting for folder trust**, the agent is asking whether to trust its folder: read

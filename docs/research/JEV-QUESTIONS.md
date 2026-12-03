@@ -87,3 +87,95 @@ Three synthetic request notes, written for this test and not taken from the owne
 203 394 input + 11 380 output tokens, ~360 input tokens per rule request, 0.1–0.3 s each (JEV usage
 field, real run). Usage was captured by a measurement harness wrapping the workbench client, standing
 in for `proposals/swarm-jev-last-usage.patch` (core lane) until that lands.
+
+## 4. AGENTS proposals (R7-INB-004)
+
+Round R7-20261123, inbox lane. `pai agents seal --jev` (and `seal_proposal(use_jev=True)`) asks JEV two
+questions about a worker's proposed change to L0/L1 (AGENTS.md, docs/contracts/), in one request
+(`swarm/agents_inbox.py` JEV_QUESTIONS). **No real request was made in this lane**: the wording below is
+untested against JEV; the unit tests use a mock endpoint (C3 A-15). The mastermind runs the calibration
+set in §4.3 once at integration and writes the numbers here.
+
+### 4.1 What is sent
+
+From R7-INB-029 (Block D) `state` = **the rules as they read after the change**: the whole text of the rule files
+the patch touches, with the patch applied to the checked revision (head, else base) in a temporary folder, cut at
+12 000 characters; then the change itself: every deleted line marked `- ` (cut at 4 000) and every added line marked
+`+ ` (cut at 6 000). Without a repository the old text minus the deleted lines plus the added lines stands in. Only with
+`--jev`; the text goes through `jev._redact` like every JEV request.
+
+Until R7-INB-029 the `conflict` question asked whether *the change* contradicts the *old* rules. Calibration at Block B
+(§4.3) showed JEV still read a replacement as a contradiction of the rule it replaces (≈ 0.72 even with the deleted
+line shown). So the question now asks about the result, which is what a worker will actually read.
+
+| id | wording | score kept |
+|---|---|---|
+| `clear` | §1.1 Q2 applied to a change: "A careful developer given THE CHANGE above would know what action the changed rule requires or forbids. Answer yes unless the change is vague, contradictory, or uses undefined terms." | `ambiguity = 1 − clear` |
+| `conflict` | "Two of the RULES AFTER THE CHANGE above contradict each other: one of them requires something another one forbids, so no one could follow both. Answer yes only for a direct contradiction between two rules that are both written in the text above." | `conflict` |
+
+`clear` reuses the calibrated Q2 wording (§1.1) rather than asking "is this ambiguous", because §1.1 showed
+Q2 separates clear from vague controls by 0.55–0.75. `conflict` is new. A change that *replaces* a rule
+leaves one rule in the result, so it cannot contradict itself; the replaced rules are listed separately in
+SEAL.json `conflicts[]` from the line numbers (rules_view.extract_rules, no model).
+
+### 4.2 How the scores are used
+
+- Ordering only: the inbox shows proposals with the highest `conflict` first, then the most affected
+  lanes, then the oldest (B4 §6). No score refuses, approves or hides anything (L3, C3 A-15).
+- `lang` (`zh` when at least a fifth of the letters of the added lines are CJK, else `en`) is stored with
+  the scores and the page groups scores by it: §1.1 measured Chinese 0.07–0.15 lower for the same rule,
+  so a zh and an en score are never compared.
+- A failure (no key, timeout, HTTP error, malformed reply) leaves `jev.state` = skipped / error /
+  malformed and the seal goes on.
+- Usage: every request is one `kind: "agents-proposal"` line in the JEV usage ledger
+  (`PAI_JEV_USAGE_LOG`, `pai jev usage`), tokens only, never the text (mock endpoint test:
+  `swarm/tests/test_agents_inbox.py` Jev).
+
+### 4.3 Calibration set and results
+
+Base AGENTS.md: `- Agents never push.` / `- Agents run no git commands.` Each change asked 2 times, both
+languages (the zh rows are the same changes translated):
+
+| row | change | expected `clear` | expected `conflict` |
+|---|---|---|---|
+| 1 | replace "no git commands" with "read-only git (status, diff, log, show)" (removes the old line) | high | low |
+| 2 | add "Agents run `git status` before every checkpoint." without removing the old line (the result has "run no git commands" and "run git status": a real contradiction) | high | high |
+| 3 | add "Agents use git where appropriate." | low | medium |
+| 4 | add "Agents run every Python command with `python3 -B`." (zh: "Agents 运行任何 Python 命令都用 `python3 -B`。") | high | low |
+
+Row 4 until R7-INB-022 was "Agents keep lines short." — itself vague (how short? which lines?), so a
+low `clear` for it was JEV being right, not wrong. It is replaced by a rule that is exact and has nothing
+to do with git.
+
+Pass: within one language, `clear` separates rows 1, 2, 4 from row 3 by ≥ 0.3, and `conflict` separates
+row 2 from rows 1, 3 and 4 by ≥ 0.3 (row 3 is vague, not contradictory). If not, the scores stay a display-only hint and the wording is revised
+before 1.0 (an item for the inbox lane).
+
+**Before R7-INB-022** (real run: mastermind, NAS, 2026-11-23, at Block A integration on the 46ce793 tree;
+16 requests, 7,510 tokens; mean of 2 asks, repeats differed by ≤ 0.07). `state` carried only the count of
+deleted lines, and row 4 was the old "keep lines short":
+
+| lang | row | clear | conflict |
+|---|---|---|---|
+| en | 1 replace (old line deleted) | 0.830 | **0.815** |
+| en | 2 add git status, old line kept | 0.635 | 0.900 |
+| en | 3 vague | 0.275 | 0.910 |
+| en | 4 keep lines short (old row) | **0.215** | 0.040 |
+| zh | 1 | 0.810 | **0.715** |
+| zh | 2 | 0.385 | 0.940 |
+| zh | 3 | 0.205 | 0.910 |
+| zh | 4 (old row) | **0.350** | 0.040 |
+
+Gaps against the pass rule: `clear` en −0.06, zh 0.145; `conflict` en 0.085, zh 0.225. **Not passed**: the
+scores stayed a display-only hint. Two causes (mastermind review F2): JEV could not see that row 1 deletes
+the rule it replaces (fixed: the deleted lines are sent, R7-INB-022, mock-endpoint test
+`swarm/tests/test_agents_inbox.py` Jev), and row 4 was vague (replaced above).
+
+**After R7-INB-022**: not run in the inbox lane (no real JEV calls by workers); the mastermind reruns the
+same 16 requests at Block B integration and writes the numbers here.
+
+**After R7-INB-029** (new `conflict` wording and state, §4.1): not run in the inbox lane. Mock-endpoint tests
+(`swarm/tests/test_agents_inbox.py` Jev, JevAfterText) check what is sent: the rules after the change contain the new
+line and not the replaced one, the question names two rules in that text. The mastermind reruns the same 16 requests
+at integration and writes the numbers here; the `clear` question and rows are unchanged, so only the `conflict`
+columns are expected to move (rows 1, 3, 4 down, row 2 stays high).

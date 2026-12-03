@@ -1,0 +1,33 @@
+{
+ "base_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
+ "body_sha256": "1080bd1d3d53603cc782f1dccf0183e0187c3f92886986ec08d5c3a37ef2a148",
+ "checkpoint": "cp-A",
+ "checks": [
+  "pai-handoff/2 form",
+  "privacy filter and AI attribution",
+  "NEXT-PR.md sections and item ids",
+  "items and totals against the queue log"
+ ],
+ "evidence": {
+  "evidence/dispersion.py.txt": "6eb81336a2b29f090486d2e9278c5346c6fbc46b6e1eaa6abfcafe25646b41eb",
+  "evidence/dsp001-check.txt": "f1ed13a737bc8f10da21be02e0e1c2db6b6baad1a067bfa04e7537537265b377",
+  "evidence/full-test.txt": "090bc7523f5dd6d3499c371d202d764402d61938493e95933ef5eff4f1bcf894",
+  "evidence/test_dispersion.py.txt": "977b95a61015ebd4da51f0013659eeeada468255376f2718d4d8643217f3bba8"
+ },
+ "format": "pai-seal/1",
+ "generator": "pai 0.5.0",
+ "handoff_sha256": "54cb5d8de0bea3792216efd765f3ec3120ccc335b4c72b30e2b10bee937e80df",
+ "head_sha": "cbe4c4c7f7b303d878558908363f5bf8f5a8b6ab",
+ "items": 4,
+ "lane": "dispersion",
+ "next_pr_sha256": "fe7a94ac144823250ad808ae656310da51e6311ee30fb4e7b4eca7dc08993d67",
+ "notes": [],
+ "project": "practice",
+ "queue": "<DOGFOOD_HOME>/cache/practice-DF1-20261123/dispersion/queue",
+ "queue_item": "DF1-DSP-004",
+ "round": "DF1-20261123",
+ "sealed_at": "2026-11-24T00:32:59Z",
+ "source": "<DOGFOOD_HOME>/cache/practice-DF1-20261123/dispersion/draft/HANDOFF.md",
+ "source_sha256": "a53279b685285518f9a15a4f0c9d5a41f4b45e74ff21196701750574f155fa9c",
+ "task": null
+}

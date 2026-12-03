@@ -26,12 +26,15 @@ pai doctor           # 不做任何改动；每个问题都附带修复它的命
 ## 3. 第一个任务
 
 ```sh
-pai init             # 回车保留每个建议值；被问到时选择你的 agent
+pai init             # 回车保留每个建议值；问到 agent 时输入 claude 或 codex
 pai task new "Add a contributing note" --body "Create CONTRIBUTING.md with three lines on how to run the tests." --write
 pai run --dry-run    # 显示将会发生什么；不做任何改动
 pai run --workers 1 --yes   # 为这个任务开一个 worktree、一个分支、一个 agent 窗口
 pai status
 ```
+
+`pai init` 写之前先列出每个文件：配置、简短的 `AGENTS.md`，缺少时的 `CLAUDE.md`、`.env.example`、`.gitignore`，以及不提交的
+`CLAUDE.local.md`（mastermind 手册）。它从不覆盖你已有的文件。
 
 有 lane 在等你、还没拿到任务，或者 agent 已经退出（干完活的 worker 也是这样）时，`pai status` 以 1 退出；每个 agent 都在运行、都拿到了任务时以 0 退出。如果它显示 **waiting for folder trust**，说明 agent 在问是否信任它的文件夹：阅读问题后由你自己回答（`pai trust` 会在这个终端里打开它，也可以在下面的 `pai web` 里直接输入）；之后 pai 才会发送任务。agent 完成后，`pai pr plan a` 显示将要发布的内容和还缺什么（它需要一个审阅检查，`pai init` 会问你）；只有你运行 `pai pr open a` 时才会 push。
 

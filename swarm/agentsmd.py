@@ -452,7 +452,22 @@ def plan(path, goal, scope=(), owner=None, lane=None, checks=(), file="AGENTS.md
                      "CLAUDE.md yourself, or run with --file CLAUDE.md")
     if tracked:
         notes.append("%s is tracked by Git: the managed section will show as a change; leave it out of PR paths" % file)
-    return {"worktree": wt, "file": file, "target": target, "how": how if new != raw else "unchanged",
+    l2 = None
+    if file == LOCAL_FILE:  # R7-RUL-014: the lane's L2, rendered by lane_l2.plan_l2 (no rule-by-rule copy of L0)
+        import lane_l2
+        try:
+            l2 = lane_l2.plan_l2(lane_l2.worktree_round(wt, goal_clean, info["scope"], lane, info["checks"], reserve,
+                                                        remote, base, accepted), lane or "worktree")
+        except lane_l2.L2Error as e:
+            raise InitError(str(e))
+        new, raw = l2["text"], disk
+        diff = l2["diff"]
+        how = "unchanged" if l2["unchanged"] else ("replaced the L2" if disk else "created")
+        notes += ["%s: %s" % (x["code"], x["message"]) for x in l2["problems"]]
+        if l2["target"]["import_agents"]:
+            notes.append("CLAUDE.local.md starts with @AGENTS.md: without a CLAUDE.md, a CLAUDE.local.md turns off Claude's "
+                         "AGENTS.md fallback (A2 R-1)")
+    return {"l2": l2, "worktree": wt, "file": file, "target": target, "how": how if new != raw else "unchanged",
             "unchanged": new == raw, "old_sha256": hashlib.sha256(disk.encode("utf-8")).hexdigest(),
             "sections": sections(new),
             "new": new, "diff": diff, "inherited": rules, "instruction_files": files, "conflicts": conflicts(rules),
@@ -469,9 +484,10 @@ TARGETS = {"agents": "AGENTS.md", "claude-local": "CLAUDE.local.md"}
 LOCAL_FILE = "CLAUDE.local.md"
 
 
-def exclude_local(wt, name=LOCAL_FILE):
+def exclude_local(wt, name=LOCAL_FILE, why="per-worktree Claude instructions, never committed (R6-COR-059)"):
     """Add `/NAME` to the repository's info/exclude (shared by its worktrees) unless git already ignores
-    it; returns True when a line was added. NAME is then never staged by `git add -A` either."""
+    it; returns True when a line was added. NAME is then never staged by `git add -A` either. WHY is the
+    comment line written above it (lane_l2 names its own, R7-RUL-008)."""
     if subprocess.run([gitprep.git_bin(), "-C", wt, "check-ignore", "-q", "--no-index", name],
                       capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
         return False  # already ignored (an earlier run, or the repository's own .gitignore)
@@ -484,7 +500,7 @@ def exclude_local(wt, name=LOCAL_FILE):
             old = f.read()
     with open(path, "a", encoding="utf-8") as f:
         f.write(("" if not old or old.endswith("\n") else "\n") +
-                "# pai: per-worktree Claude instructions, never committed (R6-COR-059)\n/%s\n" % name)
+                "# pai: %s\n/%s\n" % (why, name))
         f.flush()
         os.fsync(f.fileno())
     return True
@@ -501,6 +517,12 @@ def write(p):
         raise InitError("%s changed since the preview; nothing written" % p["file"])
     if p["unchanged"]:
         return False
+    if p.get("l2"):  # R7-RUL-014: lane_l2 writes it (exclude first, atomic, porcelain check, rollback)
+        import lane_l2
+        try:
+            return lane_l2.write_l2(p["l2"])["written"]
+        except lane_l2.L2Error as e:
+            raise InitError(str(e))
     if p["file"] == LOCAL_FILE:  # excluded before it exists: there is no moment git could see it
         exclude_local(p["worktree"])
     tmp = p["target"] + ".pai-%d.tmp" % os.getpid()

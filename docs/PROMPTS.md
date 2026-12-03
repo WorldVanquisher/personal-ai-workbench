@@ -15,10 +15,10 @@ Packaged in `pai/prompts/`; installed by default into `<vault>/PAI/prompts/`.
 
 | File | kind | Who reads it | What it is |
 |---|---|---|---|
-| `COORDINATOR.md` | coordinator | mastermind | handbook: routing table (script → JEV → small sub-agent → worker → mastermind → separate session), /clear rule, where reports go, decision sheets, budget, what only the human does |
-| `worker-base.md` | worker | every worker | shared rules (the generic Part 0): start check and first reply, rules, progress and stop rule, evidence labels, handoff and final reply |
+| `COORDINATOR.md` | coordinator | mastermind | handbook: routing table (script → JEV → small sub-agent → worker → mastermind → separate session), /clear rule, where reports go, decision sheets, budget, what only the human does; v5 (R7): the owner is the boss, a switchable question-frequency block, unattended workers, the input box read through `pai round status`, no agent memory for rules, /clear typed by the owner ([MASTERMIND.md](MASTERMIND.md)) |
+| `worker-base.md` | worker | every worker | shared rules (the generic Part 0): start check and first reply, rules (unattended: questions go to the mastermind; drafts only in the work dir; no agent memory for rules; JEV only keeps accounts; the guard is not bypassed), progress and stop rule, evidence labels, handoff and final reply |
 | `lane.md` | lane | mastermind (writes), worker | one lane: files, item format with done criteria, evidence and dependencies |
-| `checkpoint.md` | checkpoint | worker | what a checkpoint delivers: HANDOFF.md (`pai-handoff/2`), NEXT-PR.md, SHA256SUMS |
+| `checkpoint.md` | checkpoint | worker | what a checkpoint delivers: HANDOFF.md (`pai-handoff/2`), NEXT-PR.md, SEAL.json (written by `pai handoff seal`) |
 | `restart.md` | restart | worker | the resume message after /clear (≤ 800 characters) |
 | `decision-sheet.md` | decision-sheet | mastermind, worker | one decision: question, options, trade-offs, recommendation, default, blocked items |
 | `research-report.md` | research | sub-agent | a one-off research report: conclusions, evidence (file:line, link, arXiv id), inferences kept apart |
@@ -105,6 +105,7 @@ pai prompt lint [NAME|PATH ...] [--library DIR] [--rendered [--vars A,B]] [--jso
                 [--jev [--jev-below 0.6]]
 pai prompt diff [NAME ...] --dest DIR [--library DIR]
 pai prompt init --dest DIR [--library DIR] [--write]
+pai prompt ask [--dest DIR | --file F] [--level human-only|batch|every] [--write] [--message-out F]
 pai init PROJECT --repo ... --vault ... [--prompts PAI/prompts | --prompts ""] [--write]
 pai prompt eval ARTIFACT --contract NAME [--jev [--repeat N]] [--json] [--out DIR]
 pai prompt optimize --dry-run [NAME ...] [--jev] [--budget-requests N]
@@ -136,6 +137,8 @@ Checks, per file (errors fail the run, warnings do not):
 | `placeholder` | error | used but not declared; in `--rendered` files, a declared library name left unfilled |
 | `placeholder` | warn | declared but unused; looks like a placeholder but is not; an escape that uses a declared name |
 | `drift` | warn | the managed text was edited by hand |
+| `ask` | error | a coordinator manual (`pai-prompts/2`) without exactly one `pai-ask` block, with an unknown level, or whose block text differs from the level's canonical text |
+| `rule` | error | `pai-prompts/2` required sentences missing (worker, checkpoint, coordinator v5: boss view, `pai prompt ask`, unattended workers, `pai round status`, agent memory, `/clear` by the owner, launch ways), or a worker prompt that tells the worker to ask the owner |
 | `section` | error | a required part is missing for the kind (worker: start check, rules, stop rule, evidence labels, handoff/final reply; coordinator: routing, /clear, reports, decision sheets, budget, human-only; lane: items, done criteria, evidence, dependencies; checkpoint: HANDOFF, NEXT-PR, Items/Totals) |
 | `length` | warn/error | managed text over the kind's limit (worker 9 000 / 16 000 characters; restart 800 / 1 600; others 6 000 / 12 000); lines over 400 characters |
 | `session-link`, `ai-attribution`, `private-path` | error | agent session links, AI attribution lines, private local paths such as `/home/<user>/` (a library must use placeholders; `--rendered` skips the path check, since rendered prompts are meant to contain them) |
@@ -163,6 +166,18 @@ ok    pai/prompts/next-pr.md
     0.55  next-pr#6  列出这个 commit 实现的条目 ID。
 1 file(s), 0 error(s)
 ```
+
+### render without a lane
+
+From Python: `promptlib.render_coordinator({"PROJECT":…, "RUN_ID":…, "VAULT":…}, level=None)` returns the filled manual (the text `pai init` installs into the main clone's `CLAUDE.local.md`).
+
+A `kind=coordinator` prompt has no lane (R7-MAN-010, F12): `pai prompt render COORDINATOR --round R --var PROJECT=… --var VAULT=…` works without `--lane`, and the default output is `COORDINATOR-<round>.md`. Every other kind still needs `--lane`.
+
+### ask (the question-frequency block)
+
+The mastermind manual carries one inner managed block, `<!-- pai-ask begin level=… -->` … `<!-- pai-ask end -->`, that says how often the mastermind asks the owner: `human-only` (default: only the human-only list of manual §6), `batch` (decisions collected into one sheet at the fixed report points), `every` (each decision asked first). The block text of each level is fixed in `pai/promptlib.py`; lint compares it.
+
+`pai prompt ask --dest <vault>/PAI/prompts` shows the level; `--level L` previews the switch; `--write` applies it: only the bytes between the two marker lines change, plus the `sha256=` of the begin marker, so the copy does not look hand-edited. It prints a short message for a mastermind that is already running (`--message-out F` writes it). `--file F` switches any manual copy instead, including a rendered one. A hand-edited managed text is refused. `pai prompt init` and `pai prompt diff` carry the project's level into an upgraded manual: choosing a level is not a difference from the library.
 
 ### diff and init
 
@@ -291,8 +306,11 @@ State is Markdown + front matter; PAI and agents read and write files directly. 
 queries only display; every page PAI generates also reads without plugins. PAI never edits a note
 it did not generate.
 
+A vault that already has `99 Templates/PAI/` keeps it (nothing is moved or deleted); point Obsidian's Templates plugin at
+`PAI/templates/` to use the new copies.
+
 **Templates** (`pai/prompts/obsidian/`, installed by `pai init PROJECT --vault PATH ... --write` into
-`<vault>/99 Templates/PAI/`, or `pai prompt templates --dest DIR [--write]`):
+`<vault>/PAI/templates/`, or `pai prompt templates --dest DIR [--write]`):
 
 | Template | front matter | For |
 |---|---|---|
@@ -306,7 +324,7 @@ it did not generate.
 - **Why no managed markers inside templates.** The Templates plugin copies the whole file into each
   new note, so begin/end markers would end up in the owner's own notes. A template instead carries
   `template: pai-<kind>/<n>`, which tells PAI the type of a note made from it. Its managed state
-  is the manifest `99 Templates/PAI/.pai-templates.json` (sha256 per file). A file whose sha differs
+  is the manifest `PAI/templates/.pai-templates.json` (sha256 per file). A file whose sha differs
   from the manifest, or that PAI never wrote, is a CONFLICT and is never overwritten.
 - `pai prompt lint --templates [--schema FILE]` checks front matter (`template:` present; with a
   `pai-frontmatter-schema/1` file, every field known and fixed values allowed), the absence of PAI

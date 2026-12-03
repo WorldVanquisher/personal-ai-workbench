@@ -1,0 +1,94 @@
+# LANES.toml：一轮的各条 lane（`pai-lanes/1`）
+
+[English](LANES.md) | 简体中文
+
+一轮的各条 lane 只在 `LANES.toml` 里定义一次，由拆分工作的人来写（day 0 的 mastermind）。`pai round new` 把每条 lane 的定义
+复制进 ROUND.json，并生成这条 lane 的 **L2**：只对这一轮、这一条 lane 有效的指令，放在 lane worktree 里一个被 git 排除的文件中
+（L0–L3 见 [AGENTS-LAYERS.zh-CN.md](AGENTS-LAYERS.zh-CN.md)）。
+
+放在哪里：`<vault>/Agent Inbox/<ROUND>/LANES.toml`。`pai round new` 在它存在时从这里读取，也可以用
+`--lanes PATH` 指定。worker 只读不改：要改动就写成提议（`<handoff_dir>/proposals/LANES.toml.patch`）。
+
+## 示例
+
+```toml
+format = "pai-lanes/1"
+round = "R7-20261123"
+
+[defaults]                       # merged into every lane; a lane's own key wins
+agent = "claude"                 # claude | codex
+permission_mode = "acceptEdits"
+decisions_worker = ["implementation", "testing", "design"]
+add_dirs = ["{handoff_dir}", "{work_dir}"]          # passed to `claude --add-dir`
+overrides = ["Unattended: decide by the recommended option, mark it 'by recommendation, pending owner'."]
+
+[lanes.rules]
+prefix = "R7-RUL"
+goal = "L2 generation, pai round wiring, rules-page data"
+items = "R7-RUL-001..R7-RUL-020"
+scope.write = ["swarm/lane_l2.py", "swarm/rules_view.py", "docs/LANES.md"]
+scope.append_only = ["release/allowlist.txt"]       # hot files: add your own lines only
+checks = [["unit", "python3 -B -m unittest discover -s swarm/tests -p 'test_lane_l2.py'"]]
+contracts = []                                       # empty: taken from AGENTS-SPLIT.json (dests[].paths x scope.write)
+```
+
+## 各个 key
+
+| Key | 位置 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| `format` | 顶层 | 是 | `"pai-lanes/1"` |
+| `round` | 顶层 | 是 | 这一轮的 id；必须等于 `pai round new` 的 ROUND |
+| `[defaults]` | 顶层 | 否 | 任何 lane 的 key；合并进每条 lane（`scope` 这样的表合并一层） |
+| `prefix` | lane | 是 | 条目 ID 的前缀，各 lane 之间不能重复：用短横线分隔的若干段，由大写字母和数字组成（`R7-RUL`） |
+| `goal` | lane | 是 | 一行：这条 lane 要交付什么 |
+| `items` | lane | 是 | `"PREFIX-001..PREFIX-020"`（前缀相同、位数相同），或者完整 ID 的列表 |
+| `scope.write` | lane | 是* | 这条 lane 可以改动的、相对仓库根目录的文件或文件夹（*或者填 `scope.append_only`） |
+| `scope.append_only` | lane | 否 | 热点文件，这条 lane 只能加自己的行（注册项、allowlist） |
+| `scope.read` | lane | 否 | 值得读的参考路径 |
+| `checks` | lane | 否 | `[["name", "command"], ...]`，每个 checkpoint 之前都要运行 |
+| `contracts` | lane | 否 | 这条 lane 的 L1 契约文件；为空 = 从仓库的 `AGENTS-SPLIT.json` 推出 |
+| `agent` | lane | 否 | `claude`（默认）或 `codex` |
+| `git` | lane | 否 | `read-only`（默认：worker prompt 允许只读 git）或 `none`（prompt 写明任何 git、gh 都不运行） |
+| `permission_mode`, `model`, `effort` | lane | 否 | 给 `pai round launch` 用 |
+| `decisions_worker` | lane | 否 | implementation、testing、design 三类里，worker 可以自己决定哪几类；其余归 owner |
+| `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径。默认只有交接目录和工作目录：lane 读不到本轮的 INTAKE.md、DECISIONS.md、别的 lane 的交接，也读不到 prompt 库里的格式文件（`checkpoint.md`、`next-pr.md`、`decision-sheet.md`），需要的话在这里加上 `{state_dir}` 和 `{vault}/PAI/prompts`（守卫仍然拦截 lane 自己文件夹以外的写入；a12 F2） |
+| `overrides` | lane | 否 | owner 为这一轮定的临时规则，在 L2 里排在最后 |
+
+`pai round new` 会拒绝这个文件，并一次列出所有问题，情形包括：某个 scope 路径是绝对路径、含有 `..` 或反斜杠、指向 `.git`，或带有
+`{placeholder}`；`items` 不是这条 lane 前缀的完整 ID；两条 lane 共用同一个前缀；出现未知的 key（`scope.wirte` 这样的拼写错误是错误，不会被忽略）；
+`agent` 不是 claude 或 codex。
+
+## 它会变成什么
+
+`pai round new` 还按 `items` 建这条 lane 的 queue（`<work_dir>/queue`，ROUND.json 的 `queue`）；没有轮次 prompt 笔记时，按这个定义渲染 worker prompt（见 [ROUND.md](ROUND.zh-CN.md) 的 *pai round prompt render*）。
+
+ROUND.json 里每条 lane 的内容（格式 `pai-round/1`，见 [ROUND.md](ROUND.md)）：
+
+```json
+"def": { ...the lane's merged definition, without "name"... },
+"def_sha256": "sha256 of the canonical JSON of def (sorted keys, no spaces, UTF-8)",
+"l2": {"target": "CLAUDE.local.md", "sha256": "…", "l0_sha256": "…", "def_sha256": "…", "generated": "UTC"}
+```
+
+以及轮级别的 `"lanes_file": {"path", "sha256", "how"}`。在 L2 写出之前，`l2` 一直是 `null`。
+
+L2 本身（`pai-lane-l2/1`）：
+
+| lane 的 agent | worktree 里的文件（被 git 排除） | 第一部分 | 依据 |
+| --- | --- | --- | --- |
+| claude | `CLAUDE.local.md` | 当仓库没有 `CLAUDE.md` / `.claude/CLAUDE.md` 时是 `@AGENTS.md`（有了 CLAUDE.local.md，Claude 就不再回退去读 AGENTS.md），或者当 CLAUDE.md 读不出来时（符号链接被 checkout 成了文本） | 文档 + 真实运行（Claude Code 2.1.330） |
+| codex | `AGENTS.override.md` | `AGENTS.md` 的逐字副本（override 会取代它），后面接 L2；总共最多 32 KiB，超过就拒绝 | 仅文档：**没有经过真实运行验证** |
+
+然后是一个由模板 `pai/prompts/lane-l2.md` 生成的受管区块（标题 `## This worktree (pai): lane LANE, round
+ROUND`；包括目标、lane、条目、范围——写成 `Change only files under: ...`，让 `pai plan` 能看到它——契约、检查命令、handoff 和提议放在哪里、决定权、owner 的 overrides），
+位于 `<!-- pai:managed:begin pai-lane-l2/1 round=… lane=… l0=… def=… -->`
+和 `<!-- pai:managed:end -->` 之间。仓库自己的规则不会被逐条复制。
+
+文件名会在文件出现之前，先写进仓库共享的 `info/exclude`，所以 `git status` 保持为空，`git add -A` 也永远不会把它暂存；pai 写完之后会检查 `git status --porcelain -- FILE`，如果 git 仍然看得到它，就回滚。
+同样的字节还保存在 worktree 之外的 `<work_dir>/L2.md`，记录保存在 `<work_dir>/L2.json`，所以 worktree 被删掉之后（`git worktree remove` 连被排除的文件也一起删），可以用 `pai round l2 LANE --write` 把 L2 找回来。
+
+当目标文件被 git 跟踪、是符号链接、或者存在但没有 pai 标记时，pai 拒绝写入（你自己的 CLAUDE.local.md 永远不会被替换）；pai 写的文件如果被手动改过，会被替换，而改过的那份会保存为 `<work_dir>/L2.replaced-<time>.md`。
+
+命令：`pai round new --write` 写出每条已定义 lane 的 L2（`--no-l2` 跳过），`pai round l2 LANE [--write |
+--check]` 重新生成或检查其中一条，`pai round status` 显示 `l2` 列，而当某条 lane 的 L2 缺失或已过期时，`pai round launch` 会拒绝运行（见 [ROUND.md](ROUND.md)）。没有 round 时，`pai worktree init PATH --target claude-local`
+会为单个 worktree 渲染同样的 L2（没有 LANES.toml：目标、范围、检查命令和已接受的规则来自它的参数）。

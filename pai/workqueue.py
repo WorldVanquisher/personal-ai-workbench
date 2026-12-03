@@ -51,6 +51,14 @@ ITEM_ID = re.compile(ID)  # use with fullmatch
 UNIFIED_ID = re.compile(r"(?:([A-Z][A-Z0-9]{0,15})-)?(R\d+[A-Za-z0-9]{0,8})-([A-Z][A-Z0-9]{0,15})-(\d{3,5})")
 
 
+def round_id_prefix(round_id):
+    """The default item-ID prefix of a round (R7-RUL-030, F16): its first segment. Round IDs carry a pure-digit date
+    segment (R6-20261122, DF1-20261123) and an ID segment must start with a letter (ID above), so R6-20261122-COR-001
+    is refused by every queue; R6-COR-001 is the form. A round ID whose first segment is not a valid prefix gives None."""
+    first = (round_id or "").split("-", 1)[0]
+    return first if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", first) else None
+
+
 def parse_id(text):
     """{project, round, lane, number} of a unified task ID, or None for another form (R2-001)."""
     mt = UNIFIED_ID.fullmatch(text or "")

@@ -1,0 +1,19 @@
+# pai local configuration, created by `pai init`. It holds this machine's paths: keep it private.
+# Edit by hand to add more projects; `pai init` never overwrites it.
+
+[projects.practice]
+name = "practice"
+repo = "<DOGFOOD_HOME>/practice"
+instructions = ["README.md"]
+repo_docs = []
+instruction_always = []
+vault = "<DOGFOOD_VAULT>"
+memory = "Agent Inbox/DF1-20261123"
+inbox = "Agent Inbox"
+markdown_roots = []
+project_notes = []
+proposal_files = ["knowledge-proposals.md"]
+exclude = []
+budget_chars = 24000
+max_section_chars = 2500
+required_section_chars = 1500

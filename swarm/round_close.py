@@ -61,7 +61,7 @@ def checklist(r, rows):
                  ("分支上有提交", bool(ahead), "%s 个" % ahead if ahead is not None else "无分支"),
                  ("最新 checkpoint 有 HANDOFF.md", bool(cp.get("handoff")), cp.get("name") or "-"),
                  ("有 NEXT-PR.md", bool(cp.get("next_pr")), ""),
-                 ("有 SHA256SUMS", bool(cp.get("sums")), ""),
+                 ("有 SEAL.json（或旧的 SHA256SUMS）", bool(cp.get("sums")), ""),
                  ("queue 没有 todo/doing", bool(q) and not q.get("todo") and not q.get("doing"),
                   rs.totals_text(q) if q else "没有 queue")]
         out.append((ln["name"], items))

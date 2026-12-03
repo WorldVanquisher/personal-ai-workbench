@@ -31,9 +31,10 @@ class Tools(unittest.TestCase):
         with open(os.path.join(self.tmp, "RESULT.json"), encoding="utf-8") as f:
             r = json.load(f)
         self.assertEqual(r["format"], "pai-verify-claude-local/1")
-        self.assertEqual([c["case"] for c in r["cases"]], ["local-only", "agents-shadowed", "agents-imported", "local-plus-claude"])
+        self.assertEqual([c["case"] for c in r["cases"]], ["local-only", "agents-shadowed", "agents-imported", "local-plus-claude",
+                                                       "agents-blocked", "agents-via-local"])  # R7-RUL-019 patch
         self.assertTrue(r["all_pass"])
-        self.assertEqual([c["expect_found"] for c in r["cases"]], [True, False, True, True])
+        self.assertEqual([c["expect_found"] for c in r["cases"]], [True, False, True, True, False, True])
 
     def test_experiment_e2_dry_run_resumes_and_respects_budget(self):
         out = os.path.join(self.tmp, "e2")

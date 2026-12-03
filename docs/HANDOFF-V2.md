@@ -97,10 +97,12 @@ draft ──seal──▶ sealed ──approve --expect-sha──▶ approved �
                   └──a later checkpoint──▶ superseded
 ```
 
-- `pai handoff seal PROJECT FILE [--queue Q] [--item ID] [--next-pr FILE] [--jev-verify] [--dry-run]`: checks the format, checks
+- `pai handoff seal PROJECT FILE [--queue Q] [--item ID] [--next-pr FILE] [--jev-verify] [--dry-run] [--strict]`: checks the format, checks
   NEXT-PR.md item IDs, compares Items/Totals with the queue when given, records the sha256 in the
   queue log (`pai queue checkpoint`), and copies HANDOFF.md, NEXT-PR.md and SEAL.json into
   `<inbox>/<round>/<lane>/<checkpoint>/`. The files and the directory are fsynced. It is idempotent
+  A `HANDOFF.md` or `NEXT-PR.md` under the queue's folder (the work folder) that no seal of the lane records is
+  reported as `WARNING unsealed draft`; `--strict` refuses and writes nothing (F22). It is idempotent
   by (task, sha256): sealing the same bytes again changes nothing. Different bytes for a
   checkpoint that is already sealed are refused; write the correction into the next checkpoint.
 - `pai handoff approve PROJECT DIR --expect-sha SHA256 [--by NAME]` (or `--from-vault`, after `approved: true` in

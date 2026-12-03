@@ -137,3 +137,55 @@ swarm/round_prplan.py
 swarm/round_status.py
 swarm/round_vault.py
 swarm/round_web.py
+# R7 inbox lane (R7-INB): the rules page and the one decision page on `pai worktree web`.
+swarm/rules_web.py
+swarm/mdserver/static/rules.html
+swarm/mdserver/static/rules.js
+swarm/mdserver/static/rules.css
+# R7 day 0: interface stubs (split plan, L2, rules page, proposal inbox); the R7 lanes fill them in.
+swarm/agents_plan.py
+swarm/lane_l2.py
+swarm/rules_view.py
+swarm/agents_inbox.py
+# R7 rules lane (RUL): the workbench command registry (R7-RUL-001), the L2 template and its contract (R7-RUL-004).
+swarm/subcommands.py
+pai/prompts/lane-l2.md
+pai/prompts/contracts/lane-l2.json
+# R7 agents lane (AGT): the split-plan manual and its schema (pai agents plan --check --schema reads it).
+docs/AGENTS-PLAN.md
+docs/AGENTS-PLAN.zh-CN.md
+docs/agents-split.schema.json
+# R7 rules lane (RUL) Block C: pai round stop.
+swarm/round_stop.py
+swarm/review_notes.py
+# R7 agents lane, Block B: the mastermind manual in the main clone CLAUDE.local.md (P-D4 = A; pai init calls it).
+pai/mastermind_local.py
+swarm/round_guard.py
+swarm/round_answer.py
+swarm/round_metrics.py
+swarm/round_budget.py
+swarm/round_headless.py
+swarm/round_prompt.py
+swarm/round_report.py
+docs/ROUND.zh-CN.md
+docs/LANES.zh-CN.md
+swarm/rules_vault.py
+docs/MASTERMIND.md
+# R7-FIX-006 (F11): the two documents that `pai round --help` and the checkpoint/handoff templates point at.
+docs/ROUND.md
+docs/HANDOFF-V2.md
+# docs/ROUND.md links it, and a bundled manual may link only what is bundled (tools/doc_check.py, R7-FIX-008).
+docs/LANES.md
+# R7 init lane (INIT): the one-step `pai init` templates (docs/INIT.md).
+pai/templates/init/example.config
+pai/templates/init/round.example.config
+pai/templates/init/AGENTS.md.template
+pai/templates/init/CLAUDE.md.template
+pai/templates/init/env.example
+pai/templates/init/gitignore.template
+# R7 init lane (INIT): the configuration reference that pai doctor's messages point to.
+docs/CONFIG.md
+docs/CONFIG.zh-CN.md
+# NIGHT-20261201 gates: acceptance checks and test receipts.
+swarm/round_accept.py
+swarm/round_testdiff.py

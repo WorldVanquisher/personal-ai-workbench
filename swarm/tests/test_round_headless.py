@@ -1,0 +1,224 @@
+"""NIGHT-20261130 PFX-011 (cold start P11): `pai round launch LANE --headless` runs `claude -p` with the guard and a
+budget cap and records the cost. A stand-in claude written by the test; no model, no network, no tmux needed."""
+import json
+import os
+import stat
+import sys
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_round_l2 import L2Fixture, read_text  # noqa: E402
+from test_round_new import needs_git, rnd  # noqa: E402
+import round_collect  # noqa: E402
+
+FAKE = '''#!%s
+import json, os, sys, time
+d = os.environ["FAKE_HEADLESS"]
+text = sys.stdin.read()
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": text,
+                        "agent_env": sorted(k for k in os.environ if k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}) + "\\n")
+b = {}
+if os.path.exists(os.path.join(d, "behavior.json")):
+    b = json.load(open(os.path.join(d, "behavior.json")))
+time.sleep(b.get("sleep", 0))
+if not b.get("silent"):
+    print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
+                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": "done"}))
+sys.exit(b.get("exit", 0))
+'''
+
+
+@needs_git
+@unittest.skipIf(os.name == "nt", "headless launch uses POSIX process groups and file locks")
+class Headless(L2Fixture):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.new("--lanes", self.lanes_file())[0], 0)
+        self.file = os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json")
+        self.fake = os.path.join(self.tmp, "fake")
+        os.makedirs(self.fake)
+        prog = os.path.join(self.fake, "claude")
+        with open(prog, "w") as f:
+            f.write(FAKE % sys.executable)
+        os.chmod(prog, os.stat(prog).st_mode | stat.S_IXUSR)
+        env = mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": prog, "FAKE_HEADLESS": self.fake, "CLAUDECODE": "1",
+                                           "PAI_ROUND_TMUX_SOCKET": os.path.join(self.tmp, "no-tmux.sock")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def go(self, *extra, lane="alpha"):
+        return self.run_round("launch", lane, "--round-file", self.file, "--headless", *extra)
+
+    def calls(self):
+        p = os.path.join(self.fake, "calls.jsonl")
+        return [json.loads(x) for x in read_text(p).splitlines()] if os.path.exists(p) else []
+
+    def behave(self, **b):
+        with open(os.path.join(self.fake, "behavior.json"), "w") as f:
+            json.dump(b, f)
+
+    def lane(self):
+        return rnd.load_round(self.file)["lanes"][0]
+
+    def test_a_budget_is_required_and_must_be_positive(self):
+        for extra in ((), ("--max-budget-usd", "0"), ("--max-budget-usd", "-1"), ("--max-budget-usd", "nan")):
+            code, out, err = self.go(*extra, "--write")
+            self.assertEqual(code, 2, (extra, out, err))
+            self.assertIn("budget", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_preview_starts_nothing(self):
+        code, out, err = self.go("--max-budget-usd", "2")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("--max-budget-usd 2", out)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.lane()["work_dir"], "guard-settings.json")))
+
+    def test_a_run_gets_the_prompt_the_guard_and_the_cap_and_the_cost_is_recorded(self):
+        code, out, err = self.go("--max-budget-usd", "2.5", "--write")
+        self.assertEqual(code, 0, out + err)
+        ln = self.lane()
+        (call,) = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[:3], ["-p", "--output-format", "json"])
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
+        guard = argv[argv.index("--settings") + 1]
+        self.assertIn("round_guard.py", read_text(guard))
+        self.assertIn(ln["handoff_dir"], argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        self.assertFalse([a for a in argv if "dangerously" in a or "bypass" in a])
+        self.assertEqual(call["stdin"], read_text(ln["prompt_file"]))
+        self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(ln["worktree"]))
+        self.assertEqual(call["agent_env"], [])
+        self.assertEqual((ln["headless"]["session_id"], ln["headless"]["usd"], ln["headless"]["runs"]), ("s-1", 0.25, 1))
+        self.assertEqual([e["kind"] for e in ln["events"]], ["headless-start", "headless"])
+        self.assertIn("0.2500 USD", out)
+        r = rnd.load_round(self.file)
+        self.assertEqual(round_collect.lane_usage(r, r["lanes"][0], 0.0)["claude_p_usd"], 0.25)
+
+    def test_a_resume_continues_the_session_and_counts_only_the_new_cost(self):
+        code, out, err = self.go("--max-budget-usd", "2", "--resume", "--write")
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.go("--max-budget-usd", "2", "--write")[0], 0)
+        self.behave(cost=0.4)  # the session's total so far
+        code, out, err = self.go("--max-budget-usd", "2", "--resume", "--write")
+        self.assertEqual(code, 0, out + err)
+        call = self.calls()[-1]
+        self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], "s-1")
+        self.assertIn("继续", call["stdin"])
+        ln = self.lane()
+        self.assertEqual((ln["headless"]["usd"], ln["headless"]["runs"]), (0.4, 2))
+        r = rnd.load_round(self.file)
+        self.assertAlmostEqual(round_collect.lane_usage(r, r["lanes"][0], 0.0)["claude_p_usd"], 0.4)
+
+    def test_without_allow_rules_the_preview_warns_and_passes_none(self):
+        code, out, err = self.go("--max-budget-usd", "1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("WARNING  permission mode acceptEdits and no allow rule", out)
+        self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 0)
+        self.assertNotIn("--allowedTools", self.calls()[-1]["argv"])
+
+    def test_the_owners_allow_rules_are_passed_and_a_rule_for_everything_is_refused(self):
+        import round_headless
+        ln = self.lane()
+        st = {"model": None, "effort": None}
+        rules = ["Bash(go test:*)", "Read(//a folder/**)"]
+        argv = round_headless.command(ln, [], st, 1.0, "s.json", None, round_headless.allowed_of(
+            {"headless": {"allowed_tools": rules}}))
+        i = argv.index("--allowedTools")
+        self.assertEqual(argv[i + 1:i + 4], rules + ["--permission-mode"])
+        for bad in ("Bash", "Bash(*)", "--dangerously-skip-permissions"):
+            with self.assertRaises(rnd.RoundError):
+                round_headless.allowed_of({"headless": {"allowed_tools": [bad]}})
+
+    def test_no_result_is_unknown_cost_and_a_failure(self):
+        self.behave(silent=True, exit=2)
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("UNKNOWN", out)
+        h = self.lane()["headless"]
+        self.assertEqual((h["unknown_cost_runs"], h["usd"], h["last_exit"]), (1, 0.0, 2))
+
+    def test_a_budget_stop_is_not_ok_and_keeps_the_cost(self):
+        self.behave(subtype="error_max_budget_usd", is_error=True, cost=1.01, exit=1)
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("error_max_budget_usd", out)
+        self.assertEqual(self.lane()["headless"]["usd"], 1.01)
+
+    def test_a_timeout_kills_the_run(self):
+        self.behave(sleep=30)
+        code, out, err = self.go("--max-budget-usd", "1", "--timeout", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("timeout after 1s", out)
+
+    def test_terminating_the_command_ends_claude_too(self):
+        import signal
+        import subprocess
+        import time
+        self.behave(sleep=30)
+        env = dict(os.environ)
+        p = subprocess.Popen([sys.executable, "-B", rnd.__file__, "launch", "alpha", "--round-file", self.file, "--headless",
+                              "--max-budget-usd", "1", "--write"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.kill)
+        import round_headless
+        deadline = time.time() + 20
+        while time.time() < deadline and not self.calls():
+            time.sleep(0.05)
+        self.assertTrue(self.calls(), "claude did not start")
+        started = time.time()
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=15)
+        self.assertLess(time.time() - started, 10)
+        self.assertFalse(round_headless.running(self.lane()))
+        h = self.lane()["headless"]
+        self.assertEqual((h["unknown_cost_runs"], p.returncode), (1, 1))
+
+    def test_changed_prompt_no_guard_and_a_second_run_are_refused(self):
+        code, out, err = self.go("--max-budget-usd", "1", "--no-guard", "--write")
+        self.assertEqual(code, 1, out + err)
+        import round_headless
+        held = round_headless.lock(self.lane())
+        try:
+            code, out, err = self.go("--max-budget-usd", "1", "--write")
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("already going", out)
+        finally:
+            held.close()
+        with open(self.lane()["prompt_file"], "a") as f:
+            f.write("changed\n")
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("changed since", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_budget_may_come_from_round_toml_and_a_codex_lane_is_refused(self):
+        cfg = os.path.join(self.tmp, "round.toml")
+        with open(cfg, "w") as f:
+            f.write("[headless]\nmax_budget_usd = 3\n")
+        code, out, err = self.run_round("--config", cfg, "launch", "alpha", "--round-file", self.file, "--headless")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("round.toml [headless]", out)
+        code, out, err = self.go("--max-budget-usd", "1", lane="beta")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("claude only", err)
+
+    def test_headless_flags_without_headless_are_refused(self):
+        code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, "--max-budget-usd", "1")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("--headless", err)
+
+    def test_status_says_a_headless_run_happened(self):
+        import round_status
+        self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 0)
+        r = rnd.load_round(self.file)
+        rows = round_status.status(r)
+        text = round_status.render(r, rows)
+        self.assertIn("headless: 1 run(s), 0.2500 USD, last exit 0", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

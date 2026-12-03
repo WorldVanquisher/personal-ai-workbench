@@ -19,6 +19,7 @@ import gc
 import glob
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -85,7 +86,28 @@ def parallel(folder, jobs, verbose, pattern):
     return 1 if failed else 0
 
 
+# The caller's own setup, which must not decide a test result: an agent session (`pai decide` answers differently in
+# one) and pai's configuration variables (a test that wants one sets it itself).
+CALLER_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CODEX_SANDBOX", "PAI_CONFIG",
+              "PAI_HOME", "PAI_WORKBENCH_HOME", "PAI_ROUND_HOME", "PAI_ROUND_CONFIG", "PAI_VAULT_DIR", "PAI_ROUND_CLAUDE",
+              "PAI_ROUND_TMUX_SOCKET", "PAI_SWARM_HOME", "PAI_JEV_USAGE_LOG")
+
+
+def drop_caller_env(environ=os.environ):
+    for k in CALLER_ENV:
+        environ.pop(k, None)
+
+
+def default_sigint():
+    """A job started with `&` from a script ignores Ctrl-C, and every child inherits that: the tests that press Ctrl-C
+    would then wait for a command that cannot be interrupted. Put Python's own handler back (children get the default)."""
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 def main(argv=None):
+    default_sigint()
+    drop_caller_env()
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = 2 if any(a in ("-v", "--verbose") for a in argv) else 1
     jobs, pattern, dirs, i = 1, "test*.py", [], 0

@@ -28,6 +28,12 @@ manual), and a #anchor must match a heading of that file, using GitHub's rules (
 punctuation removed; spaces become hyphens; a repeated heading gets -1, -2, ...).
 http(s) and mailto links are not fetched.
 
+Bundled manuals (R7-FIX-008): a manual that release/allowlist.txt packages may link only to files that are
+packaged too (or to a folder with packaged files in it), or to an explicit https:// address (the GitHub
+page). A relative link to a file that exists in the checkout but not in the bundle is a dead link for
+whoever unpacked the archive, so it fails. Without release/allowlist.txt under --root nothing is bundled
+and the rule is not applied.
+
 Translations: for every checked FILE.md that has a FILE.zh-CN.md beside it (both checked), the two
 must correspond section by section: the same headings at the same levels, with the same
 numbering ("6.", "2a.", "(b)"); and in each section the same number of code blocks and tables
@@ -62,6 +68,7 @@ MANUALS = (
     "docs/REFRESH.md", "docs/REFRESH.zh-CN.md", "docs/GLOSSARY.md", "docs/GLOSSARY.zh-CN.md",
     "docs/WHY-PAI.md", "docs/WHY-PAI.zh-CN.md", "docs/FAQ.md", "docs/FAQ.zh-CN.md",
     "docs/OBSIDIAN.md", "docs/OBSIDIAN.zh-CN.md", "docs/AGENTS-LAYERS.md", "docs/AGENTS-LAYERS.zh-CN.md", "docs/research/FLH-AGENTS-ANALYSIS.md", "examples/two-lane-round/README.md",
+    "docs/ROUND.md", "docs/HANDOFF-V2.md", "docs/LANES.md",
     "docs/0.5.0/RELEASE-NOTES-DRAFT.md", "docs/0.5.0/RELEASE-NOTES-DRAFT.zh-CN.md",
 )
 ALWAYS_OK = {"--help", "--version"}
@@ -172,6 +179,23 @@ def has_flag(help_text, flag):
     return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(flag), help_text) is not None
 
 
+def bundled(root):
+    """The set of files release/allowlist.txt packages (relative, / separators), or None when ROOT
+    has no allowlist."""
+    path = os.path.join(root, "release", "allowlist.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")}
+    except OSError:
+        return None
+
+
+def in_bundle(bundle, rel):
+    """Is the repository-relative path REL (a file, or a folder holding packaged files) in the bundle?"""
+    rel = rel.rstrip("/")
+    return rel in bundle or any(b.startswith(rel + "/") for b in bundle)
+
+
 def shown(path, root):
     """PATH as a message names it: relative to ROOT with / separators on every platform, or absolute when
     there is no relative path (Windows: PATH on another drive than ROOT, such as a temporary file on C: and a
@@ -195,6 +219,8 @@ def check_file(path, root, pai):
             elif c:
                 pending.add(c)
     problems, notes = [], []
+    bundle = bundled(root)
+    packaged = bundle is not None and rel in bundle
     for no, line in enumerate(text.splitlines(), 1):
         m = DEV_PATH.search(line)
         if m:
@@ -277,6 +303,11 @@ def check_file(path, root, pai):
             dest = os.path.normpath(os.path.join(os.path.dirname(path), file_part)) if file_part else path
             if not os.path.exists(dest):
                 problems.append("%s:%d: broken link %s (no file %s)" % (rel, no, target, shown(dest, root)))
+                continue
+            if packaged and not in_bundle(bundle, shown(dest, root)):
+                problems.append("%s:%d: link %s names %s, which is not in the release bundle (release/allowlist.txt): "
+                                "link a packaged file, or give the https://github.com/... address"
+                                % (rel, no, target, shown(dest, root)))
                 continue
             if anchor and os.path.isfile(dest) and dest.endswith(".md") and anchor not in anchors(dest):
                 problems.append("%s:%d: broken anchor %s (no such heading in %s)"

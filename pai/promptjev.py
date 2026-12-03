@@ -71,17 +71,26 @@ def ask(state, questions, purpose, timeout=None):
     t0 = time.monotonic()
     if hasattr(j, "last_usage"):
         j.last_usage = None
+    # F28: the real client (swarm/jev.py) writes its own ledger line, kind = the purpose; a second line here would
+    # count the request twice. A client without record_usage (a fake, an older workbench) gets the line from here.
+    own = not hasattr(j, "record_usage")
     try:
-        ans = j.ask(state[:STATE_LIMIT], questions, timeout=timeout)
+        ans = j.ask(state[:STATE_LIMIT], questions, timeout=timeout) if own else \
+            j.ask(state[:STATE_LIMIT], questions, timeout=timeout, kind=str(purpose)[:40])
     except Exception as e:  # noqa: BLE001  the workbench raises RuntimeError, URLError, timeouts
         entry.update(ok=False, error=type(e).__name__, seconds=round(time.monotonic() - t0, 3))
-        _log(entry)
+        if own:
+            _log(entry)
         raise JevError("JEV request failed: %s" % type(e).__name__)
     usage = getattr(j, "last_usage", None)
     entry.update(ok=True, seconds=round(time.monotonic() - t0, 3),
                  usage={k: v for k, v in usage.items() if isinstance(v, (int, float))} if isinstance(usage, dict)
                  else "not exposed by the workbench client")
-    _log(entry)
+    if own:
+        entry["kind"] = str(purpose)[:40]
+        if isinstance(usage, dict):  # the ledger's own columns, so `pai jev usage` counts the tokens
+            entry.update({k: v for k, v in usage.items() if isinstance(v, (int, float))})
+        _log(entry)
     if not isinstance(ans, dict):
         raise JevError("JEV reply has no answers")
     return ans

@@ -308,6 +308,7 @@ class WorktreeWeb:
                                 "/api/wt/undo": self.undo_save, "/api/wt/recheck": self.recheck,
                                 "/api/plan/propose": self.plan_propose, "/api/pr/preview": self.pr_preview,
                                 "/api/pr/publish": self.pr_publish})
+        __import__("rules_web").install(app, self)  # R7-INB-001: /rules, /api/rules/*, /api/round/decisions
 
 
 def main(repo, queues=None, port=0, no_browser=False, opener=None, out=None, remote="origin", base="main"):
