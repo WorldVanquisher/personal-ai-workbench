@@ -524,11 +524,11 @@ def copy_dependencies(r, tree, out_dir, items, log):
     for rel in dict.fromkeys(wanted):
         src, dst = os.path.join(r["repo"], rel), os.path.join(tree, rel)
         walk = tree
-        for part in rel.split("/")[:-1]:
+        for part in rel.split("/"):
             walk = os.path.join(walk, part)
             if os.path.islink(walk):
-                raise rnd.RoundError("--test: cannot copy %s: %s in the merged copy is a link (a patch made it), so the copy "
-                                     "could land outside" % (rel, os.path.relpath(walk, tree)))
+                raise rnd.RoundError("--test: cannot copy %s: %s in the merged copy is a link (a patch or the base made it), so the "
+                                     "check would use whatever it points at" % (rel, os.path.relpath(walk, tree)))
         skip = None
         if os.path.lexists(dst):
             skip = "skipped: already in the merged copy"

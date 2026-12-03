@@ -463,6 +463,16 @@ class IntegrateDeps(RoundFixture):
         self.assertIn("link", str(cm.exception))
         self.assertEqual(os.listdir(outside), [])
 
+    def test_a_patch_cannot_make_the_folder_itself_a_link(self):
+        link = ("diff --git a/node_modules b/node_modules\nnew file mode 120000\n--- /dev/null\n+++ b/node_modules\n"
+                "@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n" % os.path.join(self.repo, "node_modules"))
+        self.lane_patch(diff_new("check.py", self.CHECK) + link)
+        self.config(["node_modules"])
+        with self.assertRaises(rnd.RoundError) as cm:
+            self.run_it()
+        self.assertIn("link", str(cm.exception))
+        self.assertEqual(self.read(self.source), "installed\n")
+
     def test_a_link_back_into_the_clone_and_a_changed_manifest_are_warned(self):
         os.symlink(os.path.join(self.repo, "README.md"), os.path.join(self.repo, "node_modules", "back"))
         os.symlink("dep/index.txt", os.path.join(self.repo, "node_modules", "inside"))
