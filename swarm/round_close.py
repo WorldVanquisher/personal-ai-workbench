@@ -128,8 +128,8 @@ def apply(r, items, log):
     stamp = rnd.now()
     r["status"], r["closed"] = "closed", stamp
     archive = os.path.join(r["state_dir"], "archive", "ROUND-%s.json" % stamp.replace(":", ""))
+    rnd.write_round(r["_path"], r)
     rnd.write_atomic(archive, rnd.dump_round(r))
-    rnd.write_atomic(r["_path"], rnd.dump_round(r))
     log("  archived     %s (ROUND.json status: closed)" % archive)
     return removed, archive
 

@@ -269,6 +269,16 @@ class Files(unittest.TestCase):
         self.assertIn("REFUSED: round R9 is paused", str(cm.exception))
         self.assertTrue(self.load()["pause"]["paused"])
 
+    def test_a_writer_that_read_the_round_earlier_keeps_the_pause_on_disk(self):
+        stale = self.load()
+        self.pause()
+        rnd.write_round(self.path, stale)
+        self.assertTrue(self.load()["pause"]["paused"])
+        paused = self.load()
+        self.resume()
+        rnd.write_round(self.path, paused)
+        self.assertFalse(self.load()["pause"]["paused"])
+
     # -- the timed refresh ------------------------------------------------------
     def test_watch_refreshes_once_then_holds_until_resume(self):
         writes, ticks = [], []

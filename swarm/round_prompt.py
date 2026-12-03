@@ -364,6 +364,6 @@ def main(a, r, out):
         return 0
     rnd.write_atomic(path, text, 0o600)
     ln.update(prompt_file=path, prompt_sha256=sha, prompt_source=res["source"])
-    rnd.write_atomic(r["_path"], rnd.dump_round(r))
+    rnd.write_round(r["_path"], r)
     log("  wrote    %s; ROUND.json updated" % path)
     return 0

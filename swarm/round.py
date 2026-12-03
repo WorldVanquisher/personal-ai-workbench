@@ -647,6 +647,22 @@ def worktree_actions(r):
     return out
 
 
+def write_round(path, r):
+    """Replace ROUND.json with `r` under its lock, keeping the pause record that is on disk now (A18): `r` may have been
+    read before a `pai round pause` or `resume` that ran meanwhile."""
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if os.path.exists(path):
+            cur = load_round(path)
+            if "pause" in cur:
+                r["pause"] = cur["pause"]
+            else:
+                r.pop("pause", None)
+        write_atomic(path, dump_round(r))
+
+
 def apply_new(p, log):
     r = p["round"]
     if p["missing"]:
@@ -712,7 +728,7 @@ def apply_new(p, log):
         else:
             log("  queue       %s  %s: %s" % (q["path"], q["state"], q["why"]))
     p["l2_refused"] = [] if getattr(p.get("args"), "no_l2", False) else l2_write_all(r, log)  # R7-RUL-010
-    write_atomic(path, dump_round(r))
+    write_round(path, r)
     r["_path"] = path
     import round_board
     round_board.write_board(r, None, log)
@@ -775,7 +791,7 @@ def l2_main(a, out, cfg=None):
         plan, res = lane_l2.write_lane(r, a.lane, refresh_def=True)
     except lane_l2.L2Error as e:
         raise RoundError("REFUSED: %s" % e)
-    write_atomic(path, dump_round(r))
+    write_round(path, r)
     print("%s %s (sha256 %s); ROUND.json updated%s" % ("wrote" if res["written"] else "unchanged", plan["target"]["path"],
                                                        plan["sha256"][:12], "; previous copy kept in %s" % res["backup"]
                                                        if res["backup"] else ""), file=out)
