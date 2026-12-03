@@ -85,6 +85,15 @@ def commit(cwd, name, text, message):
     return git(cwd, "rev-parse", "HEAD")
 
 
+def short_tmpdir(case, longest=60):
+    """For a test whose assertions need short paths (pai clips a long line of evidence with "…"):
+    when the temporary folder's own path is longer than `longest`, the test's temporary folders
+    are made under /tmp instead. Call it first in setUp; it is undone after the test."""
+    if os.name == "posix" and len(tempfile.gettempdir()) > longest:
+        case.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
+        tempfile.tempdir = "/tmp"
+
+
 class Fixture(unittest.TestCase):
     """tmp/origin.git (bare, the remote), tmp/upstream (the remote owner's clone, used to
     move main), tmp/repo (the operator's clone), tmp/workers (worktree root), tmp/home."""

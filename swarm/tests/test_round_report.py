@@ -7,6 +7,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import helpers  # noqa: E402
 from test_round_l2 import L2Fixture  # noqa: E402
 from test_round_new import needs_git, rnd  # noqa: E402
 from pai import workqueue  # noqa: E402
@@ -15,6 +16,7 @@ from pai import workqueue  # noqa: E402
 @needs_git
 class Report(L2Fixture):
     def setUp(self):
+        helpers.short_tmpdir(self)  # the report clips a line at 200 characters, and these lines name files by full path
         super().setUp()
         self.path = self.lanes_file()
         self.assertEqual(self.new("--lanes", self.path)[0], 0)
