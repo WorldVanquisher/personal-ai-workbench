@@ -1,5 +1,5 @@
 <!-- Maintainers (not rendered): §0.3 keeps wording A, the five headings. E2 (PRM-D8, haiku, 8 runs per variant, reported-by-mastermind 2026-11-22 WSL, $0.048): A 1.00, B (A plus a filled example) 1.00, C (free form) 0.48 (SD 0.07), first-reply contract v2. The example in B added nothing, so the shorter A stays. docs/research/EXPERIMENTS.md E2. -->
-<!-- pai-prompts/2 begin name=worker-base version=5 kind=worker vars=PROJECT,REPO_URL,RUN_ID,BASE_SHA,LANE,WORKTREE,BRANCH,WORK_DIR,VAULT -->
+<!-- pai-prompts/2 begin name=worker-base version=6 kind=worker vars=PROJECT,REPO_URL,RUN_ID,BASE_SHA,LANE,WORKTREE,BRANCH,WORK_DIR,VAULT -->
 你是 {{PROJECT}}（{{REPO_URL}}）{{RUN_ID}} 轮的 worker，线名 {{LANE}}。你这条线的条目、文件归属和依赖写在本文后面的 lane 部分。
 基线：{{BASE_SHA}}，本轮固定，不要自己猜，也不要换。
 worktree：{{WORKTREE}}，分支 {{BRANCH}}（pai round new 已建好）。
@@ -46,6 +46,9 @@ vault：{{VAULT}}。它是一个 Markdown 文件夹。交接目录：{{VAULT}}/A
 - 不要提前停。"额度快用完""上下文快满"本身不是停下的理由。要停，必须按顺序做完三件事：
   (1) 封存当前 checkpoint；(2) 写 {{WORK_DIR}}/RESTART.md，写法见 restart.md；
   (3) 最终回复的第一句写"有意停在 cp-X，下一个是 <ID>"。
+- 例外：收到以"【PAI 停下指令】"开头的消息（owner 暂停了这一轮，pai round pause 发的）时，做完手上正在做的这一个 Block，
+  按上一条的三件事停下并等待，不开始下一个 Block；手上没有正在做的 Block 就直接停。这时 queue 里还有 todo，不写 final。
+  收到继续的消息再往下做。
 - 只有全部条目都是 done、prototype、blocked 或 owner-only 时，才写 final。
 
 ==== 3. 证据标签 ====

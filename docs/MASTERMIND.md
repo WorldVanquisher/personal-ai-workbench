@@ -2,7 +2,7 @@
 
 English | [简体中文](MASTERMIND.zh-CN.md)
 
-`pai/prompts/COORDINATOR.md` (version 11) is the handbook of the session that splits work, hands it
+`pai/prompts/COORDINATOR.md` (version 12) is the handbook of the session that splits work, hands it
 to workers and reports to the owner. v5 comes from the first real-agent rehearsal (R7 repair plan,
 work package W2): a mastermind with no memory followed v4 to the end and showed where the manual and
 real use part ways. This page says what changed and why, what other lanes rely on, and the two
@@ -57,6 +57,11 @@ Version 7 (NIGHT-20261130, from the first cold-start run A12; worker-base 5, dec
 | P11 | `pai round launch --headless --max-budget-usd N`; the launch bullet no longer calls the guard and `pai round answer` "coming soon" | headless runs had no guard and unknown cost |
 | P12 | reports come from `pai round report --short`; the opening prompt is pasted whole from `render --print` | the closing report was far over 10 lines, the prompt was given as a path |
 | F22 | seal and collect report unsealed drafts (`--strict` refuses) | |
+
+Version 12 (A18 follow-up, 2026-12-02): §9: `pai round pause --write` now sends each working lane the request to stop after
+its current Block, so the mastermind sends none itself; it reads which lane did not get it and checks with
+`pai round status` that the lanes stop. `worker-base` version 6 has the matching exception to "do not stop early".
+Not tried with a real agent.
 
 Version 11 (annotation A18, 2026-12-02): §9: when the owner says to pause, `pai round pause --write` instead of improvised
 steps, no new job until the owner says to go on, the mastermind stops what it runs outside PAI, then `pai round resume`
@@ -309,7 +314,7 @@ produces it, default level. A test compares this block with the real rendering, 
 - 弹窗（信任提示、权限框、例如 Teach auto mode）：pai round status 标出 blocked-on-dialog 时，属于 §6，把窗口名和要点什么告诉 owner，不要替他按键。
 - 消息会排队：worker 正在跑时发的消息要等它这一步结束才会被读到。一条消息只发一次，发之前先确认上一条已经被处理。
 - 停掉 worker 用 pai round stop <lane> --write，不要自己 inject /exit 再 kill-window。
-- owner 说"暂停"（或要你做完手上这一块就停、给 owner 留用量）时：跑 pai round pause --write，不要临时拼步骤。pause 不会让在跑的 lane 提前停：按 worker-base 它会一直做到整条 queue 结束。owner 要它做完当前 Block 就停时，pause 之前先给每条在跑的 lane 发一次（pai round inject <lane> --file F --queue-ok）：做完当前 Block、封存 checkpoint、写 RESTART.md 后停下。要连已封存、空闲的会话一起结束才加 --now（它走 pai round stop 的检查，不打断正在跑的 lane）。
+- owner 说"暂停"（或要你做完手上这一块就停、给 owner 留用量）时：跑 pai round pause --write，不要临时拼步骤。它会给每条还有活的在跑 lane 发一次停下指令（做完当前 Block、封存、停下），你不要再自己 inject 一遍。这只是请求：看命令输出里哪条 lane 没发到（退出码 1），之后用 pai round status 看 lane 是否真的停了。owner 要在跑的 lane 做完整条 queue 时才加 --no-stop-message。要连已封存、空闲的会话一起结束才加 --now（它走 pai round stop 的检查，不打断正在跑的 lane）。
   之后照常收集、核对已经在跑的那一块；owner 说继续之前不开任何新 job（不 launch、不 inject、不开子 agent、不开新轮次），被拒绝时不要换别的办法发消息。你自己在 pai 之外开的定时检查、后台监视和 keep-awake 由你停掉；决策单提前写好；把命令打印的总结和恢复顺序告诉 owner。
   owner 说继续时：pai round resume 先预览再 --write，按它打印的顺序做，把自己停掉的定时检查开回来。
 - 启动 worker 用 pai round launch <lane> --write：模型和强度取自 LANES.toml（其次 round.toml 的 routing），交接目录和工作目录自动 --add-dir，不靠环境变量包装脚本。launch 默认挂守卫（拦 git/gh 写操作和越界写）。信任提示由 owner 回答；owner 不想开 tmux 时用 pai round answer <lane> --trust yes|no --write，这条命令也只由 owner 跑。
