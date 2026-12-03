@@ -223,7 +223,20 @@ def _summary(rec, rows, r, log):
     pending, done = pending_and_done(r, rows)
     log("summary: paused since %s. Nothing new is dispatched until pai round resume --write." % rec.get("paused_at"))
     log("  still working: %s%s" % (_names(pending), "; let them finish, then pai round collect --write" if pending else ""))
-    log("  finished and sealed: %s" % _names(done))
+    left, over, open_ = [], [], []
+    for ln, row in zip(r["lanes"], rows):
+        f = facts(ln, row)
+        if f["working"]:
+            continue
+        if not f["done"]:
+            open_.append("%s (%s)" % (ln["name"], "unfinished" if f["started"] else "never started"))
+        elif _more(f, row):
+            left.append("%s (%s)" % (ln["name"], _more(f, row)))
+        else:
+            over.append(ln["name"])
+    log("  finished and sealed: %s" % (", ".join(over) or "none"))
+    log("  sealed a block, work left: %s" % (", ".join(left) or "none"))
+    log("  not working, not sealed: %s" % (", ".join(open_) or "none"))
     log("  to resume (order recorded at the pause): %s" % ("; ".join("%d. %s %s" % (s["order"], s["action"], s["lane"]) for s in rec["resume_plan"])
                              or "no lanes"))
     log("  outside PAI: stop your own timers (cron, services, keep-awake); PAI installs none")
