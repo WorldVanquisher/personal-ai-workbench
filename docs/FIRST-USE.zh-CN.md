@@ -50,17 +50,17 @@
 
 ```sh
 mkdir -p ~/Downloads && cd ~/Downloads
-U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v0.5.0
-curl -fLO "$U/pai-workbench-0.5.0.tar.gz" && curl -fLO "$U/pai-workbench-0.5.0.tar.gz.sha256"
-sha256sum -c pai-workbench-0.5.0.tar.gz.sha256     # macOS：shasum -a 256 -c …
-tar -xzf pai-workbench-0.5.0.tar.gz
-pai-workbench-0.5.0/bin/pai install
+U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.0.0
+curl -fLO "$U/pai-workbench-1.0.0.tar.gz" && curl -fLO "$U/pai-workbench-1.0.0.tar.gz.sha256"
+sha256sum -c pai-workbench-1.0.0.tar.gz.sha256     # macOS：shasum -a 256 -c …
+tar -xzf pai-workbench-1.0.0.tar.gz
+pai-workbench-1.0.0/bin/pai install
 ```
 
 预期：
 
-- 先看到 `pai-workbench-0.5.0.tar.gz: OK`；
-- 然后 `install` 打印 `N files match SHA256SUMS`（N 随版本不同）、版本目录（`~/.local/share/pai-workbench/versions/0.5.0`）和启动器（`~/.local/bin/pai`）。
+- 先看到 `pai-workbench-1.0.0.tar.gz: OK`；
+- 然后 `install` 打印 `N files match SHA256SUMS`（N 随版本不同）、版本目录（`~/.local/share/pai-workbench/versions/1.0.0`）和启动器（`~/.local/bin/pai`）。
 
 如果它说 **`~/.local/bin is not on PATH`**，就运行它打印的这两行：
 
@@ -80,7 +80,7 @@ export PATH="$HOME/.local/bin:$PATH"                          # 当前这个终�
 **B1，用 [uv](https://docs.astral.sh/uv/)：**
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.5.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.0.0
 ```
 
 成功时显示 `Installed 1 executable: pai`。如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`，然后开一个新终端。
@@ -89,11 +89,11 @@ uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.
 
 ```sh
 python3 -m venv ~/.venvs/pai
-~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v0.5.0
+~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.0.0
 mkdir -p ~/.local/bin && ln -s ~/.venvs/pai/bin/pai ~/.local/bin/pai
 ```
 
-成功时，pip 的最后一行是 `Successfully installed pai-workbench-0.5.0`，`ln` 什么都不输出。`~/.local/bin` 必须在 PATH 里，用方式 A 里那两行 `PATH` 命令；这种方式不会替你打印它们。
+成功时，pip 的最后一行是 `Successfully installed pai-workbench-1.0.0`，`ln` 什么都不输出。`~/.local/bin` 必须在 PATH 里，用方式 A 里那两行 `PATH` 命令；这种方式不会替你打印它们。
 
 B2 出错时：
 
@@ -107,7 +107,7 @@ B2 出错时：
 pai --version
 ```
 
-预期：`pai 0.5.0`。如果看到 **`pai: command not found`**，开一个新终端，或者运行上面那行 `export PATH=…`。
+预期：`pai 1.0.0`。如果看到 **`pai: command not found`**，开一个新终端，或者运行上面那行 `export PATH=…`。
 
 ## 2a. 一个带远端的 Git 仓库
 

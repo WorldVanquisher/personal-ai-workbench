@@ -1,6 +1,129 @@
 # pai release notes
 
-## 0.5.0 (not released yet: the owner tags `v0.5.0`)
+## 1.0.0
+
+1.0.0 sets a project up with one `pai init`, installs a manual that lets a mastermind session open and drive a round
+itself, shows the owner what agents will read and what they propose to change, adds acceptance checks for checkpoints,
+and keeps budget and release decisions for the owner. Configuration files, task notes, run state and rounds from 0.5.0
+are meant to stay; read "Upgrading from 0.5.0".
+
+### New
+
+- **One-step `pai init`** (`docs/INIT.md`): from an empty folder, a clone or an existing checkout. It lists every file
+  before writing, writes `AGENTS.md`, `CLAUDE.md`, `.env.example` and `.gitignore` where missing, the three
+  configuration files, the vault folders (also `Agent Inbox/` in your own vault) and the mastermind manual in the main
+  clone's untracked `CLAUDE.local.md`; it takes the project's own test entry point as the `test` review check.
+  `--yes`, `--where`, `--api`, `--edit`.
+- **Strict configuration** (`docs/CONFIG.md`): every field has a type, a rule and an error with its line;
+  `pai doctor PROJECT` checks all three files; the files are found from `PAI_HOME` or the repository's `git config pai.*`.
+- **The mastermind manual** (`docs/MASTERMIND.md`, version 10): cold start from `AGENTS.md` and one sentence; how often
+  to ask the owner (`pai prompt ask`); reports of at most 10 lines; when not to open a round at all; test receipts and
+  `pai round collect --accept` before a lane is reported ready; a time limit for a headless run put in the background.
+- **Lane instructions (L2) from `LANES.toml`** (`docs/LANES.md`): `pai round l2`, checked by `status` and `launch`.
+- **`pai round new` prepares each defined lane**: worktree, queue, rendered worker prompt (`pai round prompt render`),
+  with unfilled placeholders and a rule stated two ways refused.
+- **Running lanes**: a guard on launched lanes; `pai round launch --headless --max-budget-usd N`; `pai round answer`,
+  `pai round stop`, `pai round inject --clear-draft`, `pai round report --short`.
+- **Acceptance checks**: `pai round collect --accept` sorts a checkpoint's problems into "reject" and "owner reads this",
+  `pai round receipt` records the test runs, `pai round prplan` refuses what it cannot read, and the seal check also
+  compares `handoff_sha256`. See "Known limitations" for how well they work.
+- **Rules**: `pai agents` (propose, approve, reject, revert changes to instruction files by sha256), `pai rules show`,
+  a `/rules` page in `pai worktree web`; `pai agents plan` splits a large `AGENTS.md` into layers (suggestions only).
+- **Developer notes** on sealed handoffs, from the review page or `pai agents notes add|list|draft|done`.
+- **Manuals**: Chinese twins of the new manuals, `docs/COLD-START.md` with `tools/cold_start_kit.py`.
+
+### Changed behaviour
+
+1. **`pai init` is now the one-step setup.** A bare `pai init` (and `--name`, `--default-agent`, `--check` without
+   `--no-input`) asks the one-step questions and writes repository files and the manual. Invocations with `--no-input`,
+   `--update`, `--tasks`, `--worktree-root`, `--workers`, `--remote` or `--jev ask|skip` still run the workbench's own
+   init. Without a terminal and without `--yes` it stops. `--project` is refused with the command to type.
+2. **`pai decide answer`**: in an agent session only `--by mastermind --quote "..."` is accepted, and budget, paid use
+   and the manual's section 6 decisions are refused for a mastermind altogether; the owner ticks them or answers at a
+   terminal.
+3. **`pai round integrate` applies no proposal patch** unless `--proposals all`. A file a lane declares
+   `scope.append_only`, to which both sides only added lines, is merged keeping both and named in the report.
+4. **Launched Claude lanes run under a guard** (git and gh writes and writes outside the lane refused) and get
+   `--add-dir` for their handoff and work folders; `--no-guard` turns it off once.
+5. **`pai handoff seal`** also seals the lane's `proposals/AGENTS-*.md`; `seal` and `round collect` warn about drafts
+   left unsealed in the handoff folder (`--strict` refuses).
+6. **`pai trust`** without a terminal opens no window and prints the commands to run.
+7. **`pai logs`** shows the last answer from a Claude lane's own transcript (`--screen` for the scrollback).
+8. **Completion without GitHub**: `pai next LANE --confirm-merged`; origins that are not GitHub are accepted.
+9. **Obsidian templates** are installed to `<vault>/PAI/templates/`, no longer `99 Templates/PAI/`.
+10. **A small round gets a hint**: `pai round new` says when one lane with at most 5 items could be done without a round.
+
+### Fixes
+
+- `pai init` without git says "git is not installed"; its earlier check could never fire.
+- `pai init` says a vault path that is a file is not a folder.
+- Values in `.git/config` are read as git writes them (a Windows path came back with doubled backslashes), and git's
+  `C:/x` paths are normalised.
+- In a checkout without `pai.local.toml`, the core file is looked up where one-step init writes it
+  (`~/.config/pai/config.toml`) on every platform. An installed package keeps its Windows place.
+- After `pai round new`, the open round is found again from the vault named in `round.toml`.
+- The cold-start kit no longer counts the `round.toml` that `pai init` wrote.
+
+### Upgrading from 0.5.0
+
+1. Install the new version the same way as before.
+2. Scripts that call `pai init`: see change 1. `pai init --update ...` is unchanged.
+3. Prompts in your vault: `pai prompt diff --dest DIR`, then `pai prompt init --dest DIR --write` (manual 10,
+   worker-base 5, intake 4, checkpoint 7, decision-sheet 3, and the new `lane-l2`). A vault that keeps the old
+   `worker-base` keeps its old wording, including its git rule.
+4. The installed manual is a copy: run `pai init` again in the main clone (or see `docs/MASTERMIND.md`) to update it;
+   `pai doctor PROJECT` reports a stale one.
+5. Obsidian: point the Templates plugin at `PAI/templates/`. Nothing in `99 Templates/PAI/` is moved or deleted.
+6. A configuration field that 0.5.0 ignored may now stop a command: run `pai doctor PROJECT`.
+
+### Known limitations, and what has not been tried with a real agent
+
+- **Headless lanes may be unable to do their work.** In one real run (2026-12-01, `acceptEdits`, no allow rules) a
+  headless lane was refused its test commands, `pai queue` and `pai handoff seal`, and finished no item. Give the lane
+  permission rules in your own Claude settings before relying on `--headless`.
+- `--max-budget-usd` is not a hard cap: in two small trials Claude Code stopped only after the call that crossed it.
+- A headless run put in Claude Code's background without a timeout is ended after 10 minutes, cost recorded as unknown.
+- **The cold start (one sentence, nothing else) has not passed:** run on 2026-11-30 and again on 2026-12-01, both on
+  earlier states than this one; the second ended without a code change, because of the permissions above.
+- **Not tried with a real Claude Code:** `pai round answer --trust` and `inject --clear-draft` against the real
+  screens; manual versions 8 to 10; the permission allow list in `docs/COLD-START.md`. The lane guard was seen refusing
+  a `git commit` once; that is the only real check of it.
+- **The acceptance checks are uneven.** They were measured on independent held-out samples that were generated, with
+  simulated receipts, by the same model family that wrote the checks. They catch weakened tests 20 of 24 (the previous
+  version 2 of 24) and newly written tests that were weakened 10 of 12, but stay weak on three kinds of defect:
+  swallowed exit codes 7 of 12, tests not run 6 of 12, count mismatches 4 of 12. They do not rerun tests, and nearly
+  every checkpoint also has lines the owner has to read.
+- **Two later versions of the checks were measured and left out.** Neither met all the targets written down before it
+  was measured on fresh samples. One missed three, among them tests not run (9 of 12 against a target of 10) and false
+  alarms on harmless test changes; the other, on a third independent set, missed two, tests not run (8 of 12) and one
+  more. 1.0.0 ships the version described above.
+- The guard sees tool calls, not what a script does inside. Killing `pai` with SIGKILL leaves a headless child running.
+- Owner-only decisions are recognised by keywords and the `类别` field; it stops an agent that follows instructions,
+  not a program set on getting around it.
+- The prompt conflict check knows a few rules and their wording; another wording passes.
+- `integrate` takes a lane's `cumulative.patch` as it is: a file left out of it is left out of the rehearsal.
+- Developer notes (`docs/REVIEW-NOTES.md`) are minimal: a note targets a sealed handoff, nothing sends it by itself, and an
+  open note blocks nothing.
+- Codex lanes' `AGENTS.override.md` is written but not verified by a real Codex run.
+- Benchmarks on small synthetic tasks (Sonnet, one evening, an earlier commit) found rounds and the full manual cost
+  several times more than one session, with no measurable gain in results; large tasks were not measured.
+- Native Windows runs the context and handoff commands only; the workbench needs tmux (WSL).
+
+### Tested, and not yet
+
+- **CI**: all 12 jobs passed on `14dc212`, the same code as this release apart from the version number, the install
+  lines and these notes: Linux, macOS and Windows on Python 3.11 and 3.13 (unit tests, `doc_check`, both release
+  archives built twice and compared, the downloaded-bundle smoke, the Windows launchers from cmd and PowerShell,
+  `uv tool install`), the workbench suite under tmux on Python 3.11 and 3.13, and four containers (Debian, Ubuntu,
+  Fedora, Alpine) where git is not installed.
+- **Linux** (real run, Arch, Python 3.14.9) on `7ef4611`, which differs from `14dc212` in one test: `tools/verify.py`
+  9 passed, 0 failed, 5 skipped (uv, zsh, fish, PowerShell and setuptools are not installed there); 118 command examples;
+  the strict runners CI uses (`tests` 531, `swarm/tests` 1056); the headless smoke with a fake agent; the worktree
+  rehearsal against a local remote; `doc_check`.
+- **Not yet (owner):** a cold start that passes with a real agent; the quickstart walked by a person with uv; zsh, fish
+  and PowerShell PATH advice; macOS by hand; real agents (`docs/1.0/REAL-AGENT-SMOKE.md`).
+
+## 0.5.0 (released 2026-11-23; tag v0.5.0 at 82dbbb3)
 
 Rounds of parallel lanes run from files, with handoffs and decisions you approve in Markdown or Obsidian.
 Configuration files, task notes and run state from 0.4.x stay; read "Upgrading from 0.4.x" below.
