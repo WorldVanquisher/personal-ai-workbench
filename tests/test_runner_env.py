@@ -33,9 +33,24 @@ ENV_PROBE = textwrap.dedent('''
 
     class Probe(unittest.TestCase):
         def test_nothing_of_the_caller_is_left(self):
-            self.assertEqual([k for k in %r if k in os.environ], [])
+            self.assertEqual([k for k in %r if k in os.environ and k != "PAI_SWARM_HOME"], [])
+            self.assertNotEqual(os.environ.get("PAI_SWARM_HOME"), "/nonexistent/caller")  # the runner's own, below
             self.assertEqual(os.environ.get("PAI_INSTALLED"), "kept")  # an opt-in of the suites, not the caller's setup
 ''') % (CALLER,)
+# a test that records JEV usage and forgets to say where
+LEDGER_PROBE = textwrap.dedent('''
+    import os, sys, unittest
+    sys.path.insert(0, %r)
+    import jev
+
+    class Probe(unittest.TestCase):
+        def test_usage_goes_to_the_runners_folder(self):
+            jev.record_usage("probe", {"input_tokens": 1}, 0.0)
+            path = jev.usage_log_path()
+            self.assertTrue(os.path.isfile(path))
+            with open(os.environ["PROBE_OUT"], "w") as f:
+                f.write(os.environ["PAI_SWARM_HOME"])
+''') % str(ROOT / "swarm")
 
 
 class CallersVariables(unittest.TestCase):
@@ -49,6 +64,25 @@ class CallersVariables(unittest.TestCase):
                                env=dict(os.environ, **self.ENV), capture_output=True, text=True, timeout=300,
                                stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_strict_unittest_keeps_usage_out_of_the_users_ledger(self):
+        """PT-JEV: the runner drops the caller's PAI_SWARM_HOME, so without one of its own a test that records usage
+        writes the real ~/.cache/pai-swarm/jev-usage.jsonl. HOME here is a temporary folder."""
+        with tempfile.TemporaryDirectory(prefix="pai-led-") as d:
+            suite, home, out = os.path.join(d, "suite"), os.path.join(d, "home"), os.path.join(d, "out")
+            os.makedirs(suite)
+            os.makedirs(home)
+            with open(os.path.join(suite, "test_ledger_probe.py"), "w") as f:
+                f.write(LEDGER_PROBE)
+            env = {k: v for k, v in os.environ.items() if k not in CALLER}
+            env.update(HOME=home, USERPROFILE=home, PROBE_OUT=out)
+            for argv in ([suite], [suite, "--jobs", "2"]):
+                p = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / "strict_unittest.py")] + argv, cwd=ROOT,
+                                   env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertFalse(os.path.exists(os.path.join(home, ".cache")), "the default ledger was written")
+                with open(out) as f:
+                    self.assertFalse(os.path.exists(f.read()), "the runner's temporary folder is removed afterwards")
 
     def test_verify_drops_them_for_every_step(self):
         code = ("import os, runpy, sys; sys.argv = ['verify.py', '--list']\n"

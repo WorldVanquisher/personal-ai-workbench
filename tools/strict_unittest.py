@@ -10,15 +10,20 @@ ResourceWarning is an error, every exception ignored in a finalizer (sys.unraisa
 recorded, and the run exits 1 when there was any, after printing where each came from.
 Leaks in child processes (the CLIs the tests start) are not seen; this covers the test process.
 
+The caller's agent and pai variables are dropped, and PAI_SWARM_HOME is then a temporary folder of this run, so no test
+can add to the user's usage ledger under ~/.cache/pai-swarm by leaving it unset.
+
 --jobs N runs each test module of DIR in its own process, N at a time (longest first), with the
 same strict checks in every process, and prints each module's output whole when it ends. The run
 fails if any module fails or leaks. Modules share nothing: every fixture works in its own
 temporary folder, tmux socket and pai home. --pattern limits discovery (default test*.py).
 """
+import atexit
 import gc
 import glob
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -98,6 +103,14 @@ def drop_caller_env(environ=os.environ):
         environ.pop(k, None)
 
 
+def own_swarm_home(environ=os.environ):
+    """Dropping PAI_SWARM_HOME leaves its default, the user's ~/.cache/pai-swarm: a test that forgets to name its own would
+    add its mock usage lines to the user's JEV ledger. Give the run a temporary one, removed when this process ends."""
+    path = tempfile.mkdtemp(prefix="pai-test-swarm-")
+    atexit.register(shutil.rmtree, path, True)
+    environ["PAI_SWARM_HOME"] = path
+
+
 def default_sigint():
     """A job started with `&` from a script ignores Ctrl-C, and every child inherits that: the tests that press Ctrl-C
     would then wait for a command that cannot be interrupted. Put Python's own handler back (children get the default)."""
@@ -108,6 +121,7 @@ def default_sigint():
 def main(argv=None):
     default_sigint()
     drop_caller_env()
+    own_swarm_home()
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = 2 if any(a in ("-v", "--verbose") for a in argv) else 1
     jobs, pattern, dirs, i = 1, "test*.py", [], 0

@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -210,6 +211,26 @@ class RouteLedger(Base):
         self.assertIn('"what": "route design"', slurp(path))
         self.assertFalse(os.path.exists(old))
 
+
+class SuiteLeavesTheLedgerAlone(unittest.TestCase):
+    """PT-JEV: the tests that call a mock JEV must name their own ledger, also under plain `python -m unittest`, where no
+    runner does it for them. HOME is a temporary folder: the real default ledger is neither read nor written."""
+
+    def test_round_collect_jev_cases_write_nothing_in_home(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory(prefix="pai-led-") as home:
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("PAI_SWARM_HOME", "PAI_JEV_USAGE_LOG", "PAI_ROUND_JEV_USAGE")}
+            env.update(HOME=home, USERPROFILE=home)
+            p = subprocess.run([sys.executable, "-B", "-m", "unittest",
+                                "test_round_collect.Collect.test_jev_flags_claims_without_evidence",
+                                "test_round_collect.Route.test_jev_tier_is_only_a_suggestion"],
+                               cwd=here, env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("Ran 2 tests", p.stderr)
+            written = [os.path.relpath(os.path.join(d, n), home) for d, _, names in os.walk(home) for n in names
+                       if "jev" in n]
+            self.assertEqual(written, [])
 
 if __name__ == "__main__":
     unittest.main()
