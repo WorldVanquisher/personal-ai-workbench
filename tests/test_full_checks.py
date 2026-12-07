@@ -116,12 +116,24 @@ class FullChecks(unittest.TestCase):
     def control(self, tool, code):
         self.ref = self.commit({"ctl/" + tool: code}, "control " + tool)
 
+    @staticmethod
+    def default_signals_then(preexec):
+        """A child that starts with default signals, whatever the caller of the tests ignored (nohup, a
+        background shell ignore SIGHUP/SIGQUIT/SIGINT); then only what the test asks for is ignored."""
+        def start():
+            for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"):
+                signal.signal(getattr(signal, name), signal.SIG_DFL)
+            if preexec:
+                preexec()
+        return start
+
     def run_checks(self, *extra, path=None, env=None, work=None, base=None, ref=None, preexec=None):
         self.work = work or os.path.join(self.tmp, "w%d" % len(os.listdir(self.tmp)))
         argv = [sys.executable, "-B", TOOL, "--repo", self.repo, "--base", base or self.base, "--ref",
                 ref or self.ref, "--work", self.work, "--path", path or self.bin] + list(extra)
         return subprocess.run(argv, env=dict(os.environ, HOME=self.home, **(env or {})), capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=120, preexec_fn=preexec)
+                              text=True, stdin=subprocess.DEVNULL, timeout=120,
+                              preexec_fn=self.default_signals_then(preexec))
 
     def report(self):
         with open(os.path.join(self.work, "report.json")) as f:
@@ -340,6 +352,41 @@ class FullChecks(unittest.TestCase):
         self.assertEqual(self.results()["verify"], "FAIL")
         self.assertNotIn("environment differs", p.stdout)
         self.assertNotIn("environment_differs", self.report()["verify"])
+
+    def previous_with(self, environment):
+        """A previous report holding the given `environment` (None: the key is left out, like in a report of
+        before the fingerprint existed)."""
+        self.run_checks()
+        path = os.path.join(self.tmp, "previous.json")
+        with open(os.path.join(self.work, "report.json")) as f:
+            data = json.load(f)
+        data.pop("environment", None)
+        if environment is not None:
+            data["environment"] = environment
+        with open(path, "w") as f:
+            json.dump(data, f)
+        return path
+
+    def test_a_previous_report_without_an_environment_is_not_compared(self):
+        previous = self.previous_with(None)
+        self.control("verify.py", "sys.exit(1)\n")
+        p = self.run_checks("--previous", previous, preexec=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        self.assertEqual(self.results()["verify"], "FAIL")
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertNotIn("environment differs", p.stdout)
+        self.assertNotIn("environment_differs", self.report()["verify"])
+
+    def test_a_previous_report_with_a_broken_environment_is_not_compared_and_does_not_crash(self):
+        self.control("verify.py", "sys.exit(1)\n")
+        for broken in ("a string", ["not", "an", "object"], 7):
+            with self.subTest(environment=broken):
+                previous = self.previous_with(broken)
+                p = self.run_checks("--previous", previous)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertEqual(p.returncode, 1)  # the failed step, not a crash
+                self.assertTrue(os.path.exists(os.path.join(self.work, "report.json")))
+                self.assertNotIn("environment differs", p.stdout)
 
     def test_an_unreadable_previous_report_is_said_and_the_run_goes_on(self):
         self.control("verify.py", "sys.exit(1)\n")
