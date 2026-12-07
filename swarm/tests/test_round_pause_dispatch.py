@@ -73,15 +73,23 @@ class Inserted:
 
 @contextlib.contextmanager
 def watching_the_lock(when):
-    """An event set when a command for which when(what) holds is about to ask for the dispatch lock."""
-    reached, real = threading.Event(), round_pause.dispatch_lock
+    """An event set once a command for which when(what) holds is really waiting for the dispatch lock: it asked, and
+    its non-blocking attempt was refused because another process holds it (the lock reads the holder's note then).
+    The event is not set before that, so what follows needs no fixed sleep. The lock must be held by someone else."""
+    reached, real, real_holder = threading.Event(), round_pause.dispatch_lock, round_pause._holder
+    asking = set()
 
     def asked(r, what, *a, **k):
         if when(what):
-            reached.set()
+            asking.add(threading.get_ident())
         return real(r, what, *a, **k)
 
-    with mock.patch.object(round_pause, "dispatch_lock", asked):
+    def holder(*a, **k):
+        if threading.get_ident() in asking:
+            reached.set()
+        return real_holder(*a, **k)
+
+    with mock.patch.object(round_pause, "dispatch_lock", asked), mock.patch.object(round_pause, "_holder", holder):
         yield reached
 
 
@@ -205,8 +213,8 @@ class Files(unittest.TestCase):
         since = rnd.now()
         rl.record_event(self.load(), "alpha", {"kind": "launch", "state": "started"})
         p = hold_lock(self, self.path, since=since)  # still holding, its record already written
-        with watching_the_lock(lambda what: True) as reached:  # let go only once the pause has got as far as the lock
-            threading.Thread(target=lambda: reached.wait(60) and (time.sleep(1.0), p.kill()), daemon=True).start()
+        with watching_the_lock(lambda what: True) as reached:  # let go only once the pause is waiting for the lock
+            threading.Thread(target=lambda: reached.wait(60) and p.kill(), daemon=True).start()
             self.assertEqual(_tp.cli("pause", self.path, "--write")[0], 0)
         self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["pending"]], [("alpha", "just started")])
 
