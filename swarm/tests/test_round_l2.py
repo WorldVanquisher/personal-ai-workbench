@@ -274,6 +274,12 @@ class LaunchL2(unittest.TestCase):
     jsonl = trl.Launch.jsonl
     wait_until = trl.Launch.wait_until
 
+    def started(self, n=1, timeout=30.0):
+        """The fake claude's starts. `launch` returns once the process shows under the pane, which can be before the
+        fake has run far enough to write its record (a slow Python start on a busy machine): wait for it."""
+        self.wait_until(lambda: len(self.jsonl("starts.jsonl")) >= n, timeout)
+        return self.jsonl("starts.jsonl")
+
     def lane(self):
         t = os.path.join(self.tmp, "l2")
         os.makedirs(t)
@@ -308,7 +314,7 @@ class LaunchL2(unittest.TestCase):
         lines = []
         cfg = {"run": {"add_round_docs": True}}
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux, cfg=cfg), 0, lines)
-        argv = self.jsonl("starts.jsonl")[0]["argv"]
+        argv = self.started()[0]["argv"]
         dirs = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
         self.assertEqual(dirs, [ln["handoff_dir"], ln["work_dir"], r["state_dir"], library])
         self.assertIn("add_round_docs", "\n".join(lines))
@@ -333,7 +339,7 @@ class LaunchL2(unittest.TestCase):
                                                            os.path.join(r["state_dir"], "x")])
         lines = []
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux), 0, lines)
-        starts = self.jsonl("starts.jsonl")
+        starts = self.started()
         self.assertEqual(starts[0]["argv"], ["--remote-control", "--name", "W R9 alpha", "--add-dir", ln["handoff_dir"],
                                              "--add-dir", ln["work_dir"],
                                              "--settings", os.path.join(ln["work_dir"], "guard-settings.json")])
@@ -351,7 +357,7 @@ class LaunchL2(unittest.TestCase):
         lines = []
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux, allow_stale_l2=True), 0)
         self.assertIn("ALLOWED  L2 stale-l0", "\n".join(lines))
-        self.assertEqual(len(self.jsonl("starts.jsonl")), 1)
+        self.assertEqual(len(self.started()), 1)
 
     def test_a_pre_r7_lane_is_launched_without_l2_checks_but_with_its_two_folders(self):  # R7-RUL-029 (F10)
         lines = []
