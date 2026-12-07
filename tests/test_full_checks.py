@@ -364,7 +364,11 @@ class FullChecks(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-B", TOOL, "--repo", self.repo, "--base", self.base, "--ref", self.ref,
                               "--work", self.work, "--path", path or self.bin] + list(extra),
                              env=dict(os.environ, HOME=self.home), stdin=subprocess.DEVNULL, stdout=stdout,
-                             stderr=subprocess.PIPE, text=True)
+                             stderr=subprocess.PIPE, text=True,
+                             # the tool leaves a signal that was ignored when it started ignored (nohup, a
+                             # daemon launcher): these tests need the default, whatever started the test run
+                             preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in
+                                                 (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)])
         self.addCleanup(lambda: p.poll() is None and p.kill())
         return p
 
