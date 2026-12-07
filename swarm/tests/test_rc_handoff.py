@@ -47,6 +47,33 @@ class Message(unittest.TestCase):
         self.assertIn("remove handed_off_from", problems[0])
         self.assertNotIn("pai run --continue", problems[0])
 
+    def test_the_hint_for_a_used_note_names_everything_to_remove(self):
+        # Removing handed_off_from alone leaves the `## Continuation from` section and its marker comment in the
+        # note, and continuation.latest() still finds that marker: the hint must name both.
+        import continuation
+        mk = {"run": "run1", "lane": "api", "at": "t", "agent": "claude", "branch": "b", "head": "0123456789abcdef",
+              "id": "run1/api@0123456789ab"}
+        block = continuation.section({"marker": mk, "commits": [], "evidence": [], "handoff": "", "decisions": []})
+        self.assertTrue(block.startswith("## Continuation from "))
+        self.assertIn(continuation.MARK, block.rstrip().splitlines()[-1])
+        t = types.SimpleNamespace(name="used", meta={"handed_off_from": "m1", "continued_marker": "m1",
+                                                     "continued_in": "s2/a"})
+        hint = rc.continue_hint(t)
+        self.assertIn("remove handed_off_from", hint)
+        self.assertIn("`## Continuation from` section", hint)
+        self.assertIn("`<!-- pai-continuation`", hint)
+        self.assertIn(continuation.MARK, "<!-- pai-continuation v1")  # the marker line the hint points at
+        self.assertNotIn("pai run --continue", hint)
+
+    def test_the_hint_for_a_note_not_yet_continued_or_continued_from_an_older_marker(self):
+        for meta in ({"handed_off_from": "m1"}, {"handed_off_from": "m2", "continued_marker": "m1"},
+                     {"handed_off_from": "m1", "continued_marker": ""}):
+            with self.subTest(meta=meta):
+                t = types.SimpleNamespace(name="n1", meta=meta)
+                self.assertEqual(rc.continue_hint(t), "continue it with `pai run --continue n1`")
+        t = types.SimpleNamespace(name="n1", meta={"handed_off_from": "m1", "continued_marker": "m1"})
+        self.assertIn("already continued in an earlier run", rc.continue_hint(t))
+
 
 @helpers.needs_tmux
 @needs_311

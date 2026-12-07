@@ -417,8 +417,9 @@ def continue_hint(t):
     used (`continued_marker` equals `handed_off_from`), so that note must not be sent there."""
     mk = handed_off(t)
     if mk and str(t.meta.get("continued_marker") or "").strip() == mk:
-        return "it was already continued in %s; remove handed_off_from from the note to queue it again" % (
-            t.meta.get("continued_in") or "an earlier run")
+        return ("it was already continued in %s; to queue it again, remove handed_off_from and the "
+                "`## Continuation from` section (down to its `<!-- pai-continuation` line) from the note" % (
+                    t.meta.get("continued_in") or "an earlier run"))
     return "continue it with `pai run --continue %s`" % t.name
 
 
@@ -1373,14 +1374,19 @@ def leftover_processes(m, w):
     return found
 
 
-def exiting_or_gone(pid, start=None):
+def read_proc_stat(pid):
+    with open("/proc/%d/stat" % int(pid)) as f:
+        return f.read()
+
+
+def exiting_or_gone(pid, start=None, read_stat=read_proc_stat):
     """True when the recorded process is gone, a zombie, or (Linux) already inside exit: PF_EXITING is set
-    before the kernel closes its files, so tmux can see the pane's terminal close while it is still there."""
+    before the kernel closes its files, so tmux can see the pane's terminal close while it is still there.
+    READ_STAT(pid) gives the text of /proc/PID/stat (a test passes its own)."""
     if not wtlock.pid_alive(pid, start):
         return True
     try:
-        with open("/proc/%d/stat" % int(pid)) as f:
-            s = f.read()
+        s = read_stat(pid)
         fields = s[s.rindex(")") + 2:].split()
         return fields[0] in ("Z", "X") or bool(int(fields[6]) & 0x4)  # 0x4: PF_EXITING
     except (OSError, ValueError, IndexError):
