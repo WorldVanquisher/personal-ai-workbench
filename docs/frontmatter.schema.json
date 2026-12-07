@@ -247,6 +247,8 @@
     "needs_owner_why",
     "branch",
     "worktree_state",
+    "paused",
+    "paused_at",
     "updated"
    ],
    "owner_fields": [],
@@ -334,6 +336,8 @@
     "lanes",
     "needs_owner",
     "round_json",
+    "paused",
+    "paused_at",
     "updated"
    ],
    "owner_fields": [],
