@@ -412,6 +412,16 @@ def handed_off(t):
     return str(t.meta.get("handed_off_from") or "").strip()
 
 
+def continue_hint(t):
+    """What to do with a handed-off note. `pai run --continue` refuses a note whose continuation was already
+    used (`continued_marker` equals `handed_off_from`), so that note must not be sent there."""
+    mk = handed_off(t)
+    if mk and str(t.meta.get("continued_marker") or "").strip() == mk:
+        return "it was already continued in %s; remove handed_off_from from the note to queue it again" % (
+            t.meta.get("continued_in") or "an earlier run")
+    return "continue it with `pai run --continue %s`" % t.name
+
+
 def assign_tasks(m):
     """Bind task notes to workers: named assignments first, then the queue (todo, by
     priority) for workers without one. Returns problems."""
@@ -434,8 +444,8 @@ def assign_tasks(m):
         elif t.status != "todo":
             problems.append("lane %s: task %s has status %s, not todo" % (w.lane, w.task, t.status))
         elif handed_off(t) and not continuing:
-            problems.append("lane %s: task %s was handed off (%s); continue it from the handed-off head with "
-                            "`pai run --continue %s`, not as a new start" % (w.lane, w.task, handed_off(t), w.task))
+            problems.append("lane %s: task %s was handed off (%s); %s, from the handed-off head, not as a new start"
+                            % (w.lane, w.task, handed_off(t), continue_hint(t)))
         else:
             w.note = t
             taken.add(w.task)
@@ -1626,8 +1636,7 @@ def cmd_next(m, a, input_fn=input):
     held = {t.name: t for t in todo if handed_off(t)}
     for t in held.values():
         if not a.task:
-            log("%-14s %s was handed off (%s): not taken here; continue it with `pai run --continue %s`"
-                % ("skipped", t.name, handed_off(t), t.name))
+            log("%-14s %s was handed off (%s): not taken here; %s" % ("skipped", t.name, handed_off(t), continue_hint(t)))
     taken = {rl["branch"] for rec in gitprep.all_records() for rl in rec["lanes"].values()}
     ask = sys.stdin.isatty() and not a.no_input and not a.plan  # like `rc plan`, --plan never asks
     code, chosen, rolled = 0, [], []
@@ -1661,8 +1670,8 @@ def cmd_next(m, a, input_fn=input):
         if a.task:
             note = next((t for t in queue if t.name == a.task), None)
             if note is None:
-                why_not = ("task %s was handed off (%s); continue it from the handed-off head with `pai run --continue "
-                           "%s`, not as a new task" % (a.task, handed_off(held[a.task]), a.task) if a.task in held
+                why_not = ("task %s was handed off (%s); %s, from the handed-off head, not as a new task"
+                           % (a.task, handed_off(held[a.task]), continue_hint(held[a.task])) if a.task in held
                            else "task %s is not a todo note in %s" % (a.task, m.tasks_dir))
                 log("%-14s NOT ROLLED OVER: %s" % (w.lane, why_not))
                 code = 1

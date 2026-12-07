@@ -34,6 +34,19 @@ class Message(unittest.TestCase):
         problems = rc.assign_tasks(types.SimpleNamespace(tasks_dir=d, workers=[w], data={}))
         self.assertIn("`pai run --continue handed`", problems[0])
 
+    def test_a_note_whose_continuation_was_used_is_not_sent_to_pai_run_again(self):
+        # `pai run` refuses such a note ("already used"), so no message may tell anyone to run it.
+        d = tempfile.mkdtemp(prefix="pai-handoff-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        with open(os.path.join(d, "used.md"), "w") as f:
+            f.write("---\nstatus: todo\nhanded_off_from: run1/api@0123456789ab\n"
+                    "continued_marker: run1/api@0123456789ab\ncontinued_in: s2/a\n---\n# used\n")
+        w = types.SimpleNamespace(lane="api", task="used", note=None)
+        problems = rc.assign_tasks(types.SimpleNamespace(tasks_dir=d, workers=[w], data={}))
+        self.assertIn("already continued in s2/a", problems[0])
+        self.assertIn("remove handed_off_from", problems[0])
+        self.assertNotIn("pai run --continue", problems[0])
+
 
 @helpers.needs_tmux
 @needs_311
@@ -102,6 +115,25 @@ class NextAfterAHandoff(WB):
             p = self.pai_next("a", "--task", "task-b", *extra)
             self.assert_refused(p, "task-b was handed off", "pai run --continue")
         self.assertEqual((self.state("a"), self.text("task-b")), before)
+
+    def use_up_the_continuation(self, name):
+        """What `pai run --continue` leaves on the note, and then the note is put back to todo by hand."""
+        path = os.path.join(self.tasks, name + ".md")
+        text = self.text(name)
+        marker = next(l.split(":", 1)[1].strip() for l in text.splitlines() if l.startswith("handed_off_from:"))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace("handed_off_from:", "continued_marker: %s\ncontinued_in: s2/a\nhanded_off_from:" % marker, 1))
+
+    def test_a_note_whose_continuation_was_used_is_not_offered_to_pai_run_again(self):
+        self.hand_off("b")
+        self.use_up_the_continuation("task-b")
+        self.merge("a")
+        p = self.pai_next("a")
+        self.assertIn("already continued in s2/a", p.stdout, p.stdout + p.stderr)
+        self.assertNotIn("pai run --continue task-b", p.stdout + p.stderr)
+        p = self.pai_next("a", "--task", "task-b", "--dry-run")
+        self.assert_refused(p, "already continued in s2/a")
+        self.assertNotIn("pai run --continue task-b", p.stdout + p.stderr)
 
     def test_a_handed_off_lane_is_not_given_a_new_task(self):
         self.note("task-c", priority=1)
