@@ -192,6 +192,71 @@ class TestsOnly(Repo):
         self.assertEqual(res[0]["verdict"], "unverifiable")
 
 
+class Hardening(Repo):
+    def test_a_child_that_left_the_group_does_not_hold_up_the_timeout(self):
+        started = time.time()
+        rc, _ = cc.run(["sh", "-c", "setsid sleep 12 & sleep 1000"], ROOT, 2, self.tmp)  # the sleep keeps its stdout
+        self.assertIsNone(rc)
+        self.assertLess(time.time() - started, 8)
+
+    def test_mutate_files_outside_the_copy_are_not_touched(self):
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": GUARD})
+        outside = os.path.join(self.tmp, "outside.py")
+        with open(outside, "w") as f:
+            f.write(CALC)
+        record = os.path.join(self.tmp, "seen")
+        cmd = "sh -c 'cat %s >> %s; python3 -m unittest {modules}'" % (outside, record)
+        for target in (outside, "../outside.py"):
+            _, res = self.check(base, "--mutate", target, "--test-cmd", cmd)
+            self.assertEqual(res[0]["mutants"], [], target)
+        with open(outside) as f:
+            self.assertEqual(f.read(), CALC)
+        with open(record) as f:  # one baseline run per call, and no mutant run: the file was never different
+            self.assertEqual(f.read(), CALC * 2)
+
+    def test_a_missing_test_command_is_a_bad_call(self):
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": GUARD})
+        p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
+                            "--range", base + "..HEAD", "--test-cmd", "no-such-command-here"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_a_test_that_writes_to_stderr_is_still_read(self):
+        out = ("test_a (m.T.test_a) ... warning noise\nok\ntest_b (m.T.test_b)\ndoc line ... FAIL\n"
+               "test_c (m.T.test_c) ... skipped 'x'\n")
+        self.assertEqual(cc.outcomes(out), {"m.T.test_a": "ok", "m.T.test_b": "FAIL", "m.T.test_c": "skipped"})
+
+    def test_tests_in_a_package_directory_are_run_by_dotted_name(self):
+        os.makedirs(os.path.join(self.repo, "tests"))
+        with open(os.path.join(self.repo, "tests", "__init__.py"), "w"):
+            pass
+        for name, text in (("calc.py", BUGGY), ("tests/test_calc.py", WEAK)):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        base = self.git("rev-parse", "HEAD")
+        for name, text in (("calc.py", CALC), ("tests/test_calc.py", GUARD)):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(text)
+        self.git("commit", "-q", "-am", "fix: clamp")
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "verified", res)
+
+    def test_merge_commits_are_not_judged(self):
+        base = self.commit("base", **{"calc.py": BUGGY, "test_calc.py": WEAK})
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("fix: clamp", **{"calc.py": CALC, "test_calc.py": GUARD})
+        self.git("checkout", "-q", "main")
+        self.commit("docs: words", **{"README.md": "hi\n"})
+        self.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        _, res = self.check(base)
+        self.assertEqual(sorted(r["subject"] for r in res), ["docs: words", "fix: clamp"])
+
+
 class Environment(unittest.TestCase):
     def test_pai_variables_do_not_reach_the_test_command(self):
         with unittest.mock.patch.dict(os.environ, {"PAI_ROUND_CONFIG": "x", "KEEP_ME": "y"}):

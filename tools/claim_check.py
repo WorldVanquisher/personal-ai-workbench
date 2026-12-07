@@ -123,21 +123,28 @@ def build_command(template, tests):
 
 
 def run(argv, cwd, timeout, tmp):
-    """(exit code or None for a timeout, the output); the process group made here is the only one killed."""
+    """(exit code or None for a timeout, the output); the process group made here is the only one killed.
+
+    The output goes to a file, not a pipe: a descendant that left the group (setsid, a daemon) and keeps the pipe
+    open would make a read wait for it long after the timeout. The group is killed on any way out, a Ctrl-C included."""
     env = dict({k: v for k, v in os.environ.items() if not k.startswith("PAI_")}, PYTHONDONTWRITEBYTECODE="1",
                TMPDIR=tmp)
-    p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         errors="replace", start_new_session=True)
-    try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out
-    except subprocess.TimeoutExpired:
+    with tempfile.TemporaryFile() as sink:
+        p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        out, _ = p.communicate()
-        return None, out or ""
+            rc = p.wait(timeout=timeout)
+        except BaseException as e:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+            if not isinstance(e, subprocess.TimeoutExpired):
+                raise
+            rc = None
+        sink.seek(0)
+        out = sink.read().decode("utf-8", "replace")
+    return rc, out
 
 
 # ---- mutations -----------------------------------------------------------------------------------------------------
@@ -209,6 +216,13 @@ def sample(items, limit):
     if limit <= 0 or len(items) <= limit:
         return items
     return [items[i * len(items) // limit] for i in range(limit)]
+
+
+def inside(root, path):
+    """True when root/path is a regular file that really lies inside root (no absolute path, no .., no link out)."""
+    full = os.path.join(root, path)
+    return not os.path.isabs(path) and ".." not in path.split("/") and os.path.isfile(full) and \
+        not os.path.islink(full) and os.path.realpath(full).startswith(os.path.realpath(root) + os.sep)
 
 
 def mutate_file(path, source, argv, cwd, timeout, tmp, limit, lines=None):
@@ -353,13 +367,22 @@ def touched_tests(repo, c, tests):
     return out
 
 
-VERBOSE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|"
-                     r"unexpected success)", re.M)
+HEADER = re.compile(r"^(test\w*) \(([\w.]+)\)", re.M)
+RESULT = re.compile(r"(?:^|\.\.\. )(ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$")
 
 
 def outcomes(output):
-    """{dotted test id: ok | FAIL | ERROR | ...} read from `unittest -v` output."""
-    return {m.group(2): m.group(3) for m in VERBOSE.finditer(output)}
+    """{dotted test id: ok | FAIL | ERROR | ...} read from `unittest -v` output. A test that writes to stderr puts its
+    result on a later line, so the result is the last result-looking line before the next test's header."""
+    heads = list(HEADER.finditer(output))
+    found = {}
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(output)
+        results = [RESULT.search(l) for l in output[m.end():end].splitlines()]
+        results = [r.group(1) for r in results if r]
+        if results:
+            found[m.group(2)] = "skipped" if results[-1].startswith("skipped") else results[-1]
+    return found
 
 
 def passing(touched, results):
@@ -442,13 +465,15 @@ def check_commit(repo, c, opts, work):
                                               "product files put back: %s" % (len(green), len(touched),
                                                                               ", ".join(green[:6])))
             else:
-                targets = [m for m in opts["mutate"] if m in files or os.path.exists(os.path.join(copy, m))]
+                targets = [m for m in opts["mutate"] if m in files or os.path.lexists(os.path.join(copy, m)) or
+                           os.path.isabs(m) or ".." in m.split("/")]
                 if not opts["mutate"]:
                     notes.append("a tests-only commit: name the Python files under test with --mutate to look for "
                                  "surviving mutants")
                 for m in targets:
                     path = os.path.join(copy, m)
-                    if not os.path.exists(path):
+                    if not inside(copy, m):
+                        notes.append("--mutate %s is not a file of the commit's tree; it was skipped" % m)
                         continue
                     with open(path, encoding="utf-8", errors="replace") as f:
                         source = f.read()
@@ -535,7 +560,7 @@ def main(argv=None):
     try:
         git(a.repo, "rev-parse", "--git-dir")
         results = run_range(a.repo, a.rng, opts)
-    except Failure as e:
+    except (Failure, OSError) as e:
         print("claim_check: %s" % e, file=sys.stderr)
         return 2
     print(json.dumps(results, indent=1) if a.json else render(results, a.rng))
