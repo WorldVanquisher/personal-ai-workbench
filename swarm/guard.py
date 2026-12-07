@@ -31,6 +31,10 @@ of them would also stop ordinary work:
   - a program name that is not a literal word: an `alias`, `a=rm; $a x`, `"$RM" x`, `${RM:-rm}`;
   - `kill <literal number>`: it cannot be told whether that pid was started by this lane (the policy only asks the
     number to be written out, not command substitution, a variable, 0 or 1; `kill $PID` is refused for that reason).
+  - commands it does not read as deleters: `git clean -fdx` (also `git -C DIR clean`), `git worktree remove DIR`,
+    `mv DIR ...`, `dd of=FILE`, `kill %1`, `kill -- -PGID`;
+  - a symbolic link made earlier in the same command line (`ln -sfn /elsewhere wt/l && rm -rf wt/l/x`): the link does
+    not exist yet when the command is checked, so the target still resolves inside the lane.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
 targets inside the lane. Anything beyond that is for the brief, the permission mode and a person to watch.
 """
