@@ -277,8 +277,10 @@ class LaunchL2(unittest.TestCase):
     def started(self, n=1, timeout=30.0):
         """The fake claude's starts. `launch` returns once the process shows under the pane, which can be before the
         fake has run far enough to write its record (a slow Python start on a busy machine): wait for it."""
-        self.wait_until(lambda: len(self.jsonl("starts.jsonl")) >= n, timeout)
-        return self.jsonl("starts.jsonl")
+        got = self.wait_until(lambda: len(self.jsonl("starts.jsonl")) >= n, timeout)
+        rows = self.jsonl("starts.jsonl")
+        self.assertTrue(got, "the fake claude wrote %d start record(s) in %gs, %d expected: %r" % (len(rows), timeout, n, rows))
+        return rows
 
     def lane(self):
         t = os.path.join(self.tmp, "l2")
