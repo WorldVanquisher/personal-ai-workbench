@@ -66,7 +66,9 @@ Reported: the same path in two lanes' `scope.write`, or in one lane's `scope.wri
 the same path spelled with `./` or repeated slashes, or differing only in case (one file on Windows and macOS); a folder
 in one lane that holds a path of another. Not reported: entries that are `append_only` in both lanes, and `scope.read`.
 All lanes of the file are compared, also those `--lane` leaves out. Paths are compared as text: `*`, `?` and `[` are not
-expanded, and symbolic links are not followed.
+expanded, and symbolic links are not followed. So an overlap that only a wildcard makes is **not** reported
+(`swarm/*.py` in one lane and `swarm/round.py` in another): no warning does not mean the lanes cannot collide,
+and the acceptance check still counts a file that matches such a pattern as inside that lane's scope.
 
 ## What it becomes
 

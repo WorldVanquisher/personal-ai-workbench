@@ -66,7 +66,8 @@ contracts = []                                       # empty: taken from AGENTS-
 会报：两条 lane 的 `scope.write` 里有同一路径，或一条的 `scope.write` 和另一条的 `scope.append_only` 里有同一路径；同一路径只是
 写法不同（`./`、重复斜杠）或只差大小写（在 Windows 和 macOS 上是同一个文件）；一条 lane 的文件夹包含另一条 lane 的路径。不报：两条
 lane 里都是 `append_only` 的条目，以及 `scope.read`。文件里的所有 lane 都参与比较，`--lane` 没选的也算。路径按文字比较：不展开
-`*`、`?`、`[`，也不跟随符号链接。
+`*`、`?`、`[`，也不跟随符号链接。所以只由通配符造成的重叠**不报**（一条 lane 写 `swarm/*.py`，另一条写
+`swarm/round.py`）：没有警告不等于两条 lane 不会撞，验收检查仍把匹配这种通配符的文件算在那条 lane 的范围内。
 
 ## 它会变成什么
 

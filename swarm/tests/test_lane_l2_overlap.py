@@ -57,6 +57,13 @@ class Overlaps(unittest.TestCase):
         self.one('scope.write = ["src/x.py", "src/a.py"]', 'scope.write = ["src/x.py", "src/b.py"]',
                  "lanes.alpha scope.write 'src/x.py'", "lanes.beta scope.write 'src/x.py'", "the same path")
 
+    def test_an_overlap_that_only_a_wildcard_makes_is_not_reported(self):
+        """docs/LANES.md says * ? [ are not expanded: no warning here does not mean the lanes cannot collide."""
+        self.none('scope.write = ["swarm/*.py"]', 'scope.write = ["swarm/round.py"]')
+        self.none('scope.write = ["swarm/round?.py"]', 'scope.append_only = ["swarm/round1.py"]')
+        self.none('scope.write = ["swarm/[rs]*.py"]', 'scope.write = ["swarm/round.py"]')
+        self.one('scope.write = ["swarm/*.py"]', 'scope.write = ["swarm/*.py"]', "the same path")
+
     def test_write_in_one_lane_append_only_in_the_other(self):
         self.one('scope.write = ["reg.txt"]', 'scope.write = ["b/"]\nscope.append_only = ["reg.txt"]',
                  "lanes.alpha scope.write 'reg.txt'", "lanes.beta scope.append_only 'reg.txt'")
