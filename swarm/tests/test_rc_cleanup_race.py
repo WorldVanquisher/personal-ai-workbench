@@ -64,10 +64,25 @@ class PaneReadsPidZero(helpers.Fixture):
             f.write(WRAPPER % {"python": sys.executable, "tmux": shutil.which("tmux"), "plan": self.plan,
                                "dead": DEAD, "status": STATUS, "pid": PID})
         os.chmod(wrapper, 0o755)
-        self.m = self.manifest(lanes=("one",))
-        self.assert_ok(self.rc("up", self.m, "--no-input", "--settle", "0.5"))
+        self.m = self.manifest(lanes=("one",), command=["sh", "-c", 'sleep 1.5; exec "$@"', "sh", sys.executable, helpers.FAKE_RC,
+                                                          "--remote-control", "--name", "{name}"])  # EXPERIMENT: a slow start
+        self.up_and_verified()
         self.pid = self.starts(1)[0]["pid"]
         self.env["PAI_SWARM_TMUX"] = wrapper
+
+    def up_and_verified(self, timeout=60):
+        """`rc up` exits 1 while a lane is not healthy yet when its --settle window ends ("rc: unverified: Claude wrote no
+        session record": the fake claude has not got that far, which happens on a loaded machine), so its exit status says
+        nothing about the worker. Start it, then wait until `rc status` says every lane is up and verified."""
+        up = self.rc("up", self.m, "--no-input", "--settle", "0.5")
+        end, status = time.time() + timeout, None
+        while time.time() < end:
+            status = self.rc("status", self.m)
+            if status.returncode == 0:
+                return
+            time.sleep(0.3)
+        self.fail("the worker never came up and verified in %gs.\nrc up (exit %d):\n%s%s\nrc status (exit %d):\n%s%s" % (
+            timeout, up.returncode, up.stdout, up.stderr, status.returncode, status.stdout, status.stderr))
 
     def reads_zero(self, when, times=1000):
         with open(self.plan, "w") as f:
