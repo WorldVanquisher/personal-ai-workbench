@@ -612,6 +612,19 @@ class Live(unittest.TestCase):
         self.assertTrue(r["pause"]["paused"])
         self.assertEqual(([x["lane"] for x in r["pause"]["pending"]], r["pause"]["stopped"]), (["alpha"], []))
 
+    def test_now_does_not_tell_to_ask_an_unsealed_idle_lane_that_a_pause_will_not_let_you_message(self):
+        """a18 review R8: an idle lane that never sealed cannot be stopped, and while the round is paused a message to
+        it is refused, so "ask it to (pai handoff seal)" could not be done; the way is to resume first."""
+        self.start(seal=False)
+        code, out, err = self.pause("--now", "--no-stop-message")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("has not sealed a checkpoint", out)
+        self.assertNotIn("ask it to (pai handoff seal)", out)
+        self.assertIn("paused", out.split("has not sealed a checkpoint", 1)[1].split("\n", 1)[0])
+        self.assertIn("pai round resume", out.split("has not sealed a checkpoint", 1)[1].split("\n", 1)[0])
+        self.assertTrue(self.load()["pause"]["paused"])
+        self.assertFalse(self.window_gone())
+
     def test_now_after_a_plain_pause_stops_and_keeps_the_first_time(self):
         self.start(seal=True)
         self.assertEqual(self.pause()[0], 0)

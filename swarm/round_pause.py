@@ -437,6 +437,20 @@ def _names(xs):
     return ", ".join(x["lane"] for x in xs) or "none"
 
 
+UNSEALED = "  NOT STOPPED: the worker has not sealed a checkpoint"  # the line `pai round stop` prints (round_stop.py)
+
+
+def _paused_say(log):
+    """`pai round stop` tells to ask an unsealed lane to seal. Inside a pause that cannot be done: launch, inject and
+    next --send are refused, so say what can (a18 review R8)."""
+    def say(msg):
+        if msg.startswith(UNSEALED):
+            msg = (UNSEALED + ". While the round is paused a message to it is refused: pai round resume --write, ask it "
+                   "to seal (pai handoff seal), then pause --now --write again; or stop it yourself")
+        log(msg)
+    return say
+
+
 def stop_lanes(r, rows, write, wait, exit_wait, log, just=()):
     """`pai round stop` for every lane whose Claude runs. -> (names stopped, names not stopped). `just`: lanes that were
     handed a message while the pause waited; they are left open, their screen may not show the work yet."""
@@ -459,7 +473,7 @@ def stop_lanes(r, rows, write, wait, exit_wait, log, just=()):
             kept.append(ln["name"])
             continue
         try:
-            code = round_stop.stop(r, ln, write, wait, exit_wait, log)
+            code = round_stop.stop(r, ln, write, wait, exit_wait, _paused_say(log))
         except rnd.RoundError as e:
             log("  NOT STOPPED: lane %s: %s" % (ln["name"], e))
             code = 1
