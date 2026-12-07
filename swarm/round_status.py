@@ -404,20 +404,31 @@ def lane_status(ln, tmux, procs):
     return row
 
 
-def notes_open(r):
-    """{lane: number of open review notes} (A7, docs/REVIEW-NOTES.md): the notes nobody has marked as used. {} without a
-    state folder; a folder that cannot be read says nothing rather than breaking status."""
+def _scan_notes(r):
+    """({lane: open notes}, None), or ({}, why the folder could not be read). The notes are looked for where they are
+    written, the state folder (as `pai agents notes` does), not beside ROUND.json, which a copy or a moved vault changes."""
     path = r.get("_path")
     if not path:
-        return {}
+        return {}, None
     try:
         import review_notes
         out = {}
         for n in review_notes.open_notes(r.get("state_dir") or os.path.dirname(path)):
             out[n["lane"]] = out.get(n["lane"], 0) + 1
-        return out
-    except Exception:  # noqa: BLE001
-        return {}
+        return out, None
+    except Exception as e:  # noqa: BLE001  status must not break on notes, but it must not say "none" either
+        return {}, "%s: %s" % (type(e).__name__, e)
+
+
+def notes_open(r):
+    """{lane: number of open review notes} (A7, docs/REVIEW-NOTES.md): the notes nobody has marked as used. {} without a
+    state folder, and {} when it cannot be read: notes_problem(r) says which, and status prints it (pai-101 review R4)."""
+    return _scan_notes(r)[0]
+
+
+def notes_problem(r):
+    """None, or why the review notes could not be read, so that "no open notes" is not shown for "could not look"."""
+    return _scan_notes(r)[1]
 
 
 def notes_command(r, lane):
@@ -440,7 +451,8 @@ def status(r, tmux=None, proc="/proc"):
 def as_json(r, rows):
     import round_pause  # A18: paused, paused_at, pending, done, resume_plan
     return dict({"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
-                 "base_sha": r["base_sha"], "lanes": rows, "round_notes_open": notes_open(r).get("_round", 0)},
+                 "base_sha": r["base_sha"], "lanes": rows, "round_notes_open": notes_open(r).get("_round", 0),
+                 "review_notes_error": notes_problem(r)},
                 **round_pause.status_fields(r, rows))
 
 
@@ -448,6 +460,9 @@ def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     import round_pause
     out += round_pause.status_lines(r, rows)
+    problem = notes_problem(r)
+    if problem:
+        out.append("  review notes cannot be read, so none are counted: %s" % problem)
     n = notes_open(r).get("_round", 0)
     if n:
         out.append("  %d open note(s) on the whole round: %s" % (n, notes_command(r, "_round")))
