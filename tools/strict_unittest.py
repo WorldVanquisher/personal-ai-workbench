@@ -178,6 +178,8 @@ class Guard:
 def unexcused(found, known):
     """The (where, kind, value) of FOUND that no entry of KNOWN covers; WHERE starts with the module's name."""
     def covered(where, kind, value):
+        if " (between it and " in where:
+            return False  # cannot be told apart from the other side of the boundary: no entry applies
         entry = known.get(where.split(".")[0].split(" ")[0], {})
         if kind == "command":
             return value in entry.get("commands", ())
@@ -211,7 +213,8 @@ class GuardedResult(unittest.TextTestResult):
         self.leaks.extend((where, kind, value) for kind, value in self.guard.take())
 
     def startTest(self, test):
-        # anything already there was made between tests, by a class or module setup or teardown
+        # Anything still there was made between tests by a class or module fixture that the hooks of `watch_fixtures`
+        # could not see (a unittest without those private methods): both sides are named and no exception applies.
         self.look("%s (between it and %s)" % (self.last, test.id()) if self.last else "%s (setup before it)" % test.id())
         super().startTest(test)
 
@@ -219,6 +222,46 @@ class GuardedResult(unittest.TextTestResult):
         super().stopTest(test)
         self.last = test.id()
         self.look(self.last)
+
+
+def watch_fixtures():
+    """Look at the guard right after each class or module fixture, so that what it wrote is put on the module that
+    owns the fixture and not on the test before or after it (guard review R2). Wraps the private fixture methods of
+    unittest's TestSuite; if a Python lacks them the "between it and" rows stay, and no exception applies to those."""
+    suite = unittest.suite.TestSuite
+    hooks = (("_handleModuleFixture", "setUpModule", False), ("_handleClassSetUp", "setUpClass", False),
+             ("_tearDownPreviousClass", "tearDownClass", True), ("_handleModuleTearDown", "tearDownModule", True))
+    if not all(hasattr(suite, name) for name, _, _ in hooks):
+        return
+
+    def wrap(name, phase, leaving):
+        original = getattr(suite, name)
+
+        def run(self, *args, **kwargs):
+            # a teardown belongs to the class that is being left, a setup to the class of the test about to run
+            cls = getattr(args[-1], "_previousTestClass", None) if leaving else args[0].__class__
+            returned = original(self, *args, **kwargs)
+            result = args[-1]  # every one of the four is called with the result last
+            if cls is not None and hasattr(result, "look"):
+                result.look("%s.%s (%s)" % (cls.__module__, cls.__qualname__, phase))
+            return returned
+        setattr(suite, name, run)
+
+    for hook in hooks:
+        wrap(*hook)
+
+
+class GuardedLoader(unittest.TestLoader):
+    """Takes what the guard saw after each module is imported, so that an import-time leak names its module."""
+    guard = None
+
+    def __init__(self):
+        super().__init__()
+        self.imported = []
+
+    def loadTestsFromModule(self, module, *args, **kwargs):
+        self.imported.extend(("%s (importing the module)" % module.__name__, kind, value) for kind, value in self.guard.take())
+        return super().loadTestsFromModule(module, *args, **kwargs)
 
 
 def default_sigint():
@@ -263,9 +306,14 @@ def main(argv=None):
     warnings.simplefilter("error", ResourceWarning)
     # unittest.main() would install its own warning filter for the run (replacing the one above),
     # so the loader and the runner are used directly; warnings=None leaves the filters as set.
-    suite = unittest.defaultTestLoader.discover(dirs[0], pattern=pattern)
-    imported = [("importing the test modules (--jobs or --pattern says which)", kind, value) for kind, value in guard.take()]
-    result = unittest.TextTestRunner(verbosity=verbose, warnings=None, resultclass=GuardedResult).run(suite)
+    GuardedLoader.guard = guard
+    loader = GuardedLoader()
+    suite = loader.discover(dirs[0], pattern=pattern)
+    imported = loader.imported + [("importing the test modules (--jobs or --pattern says which)", kind, value)
+                                  for kind, value in guard.take()]
+    runner = unittest.TextTestRunner(verbosity=verbose, warnings=None, resultclass=GuardedResult)
+    watch_fixtures()
+    result = runner.run(suite)
     gc.collect()
     result.look("%s (teardown after it)" % result.last if result.last else "setup or teardown, with no test run")
     leaks = unexcused(imported + result.leaks, KNOWN_LEAKS)

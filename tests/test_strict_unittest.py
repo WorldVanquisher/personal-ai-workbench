@@ -97,6 +97,10 @@ GUARDED = {
     "teardown": ("@classmethod\n    def tearDownClass(cls):\n        import os\n"
                  "        with open(os.path.expanduser('~/late'), 'w') as f:\n            f.write('1')\n\n"
                  "    def test_x(self):\n        pass\n"),
+    # before the first test of the class
+    "setupclass": ("@classmethod\n    def setUpClass(cls):\n        import os\n"
+                   "        with open(os.path.expanduser('~/at-setup'), 'w') as f:\n            f.write('1')\n\n"
+                   "    def test_x(self):\n        pass\n"),
     # while the module is imported, before any test
     "import": "pass\n\nimport os\nopen(os.path.expanduser('~/at-import'), 'w').close()\n",
     # a test that names its own folder and its own fake is what the suites should do
@@ -154,7 +158,7 @@ class IsolationGuard(unittest.TestCase):
                 self.assertIn("isolation guard", out)
                 report = out.split("isolation guard", 1)[1]
                 self.assertIn(needle, report)
-                self.assertIn("importing the test modules" if name == "import" else "test_seed", report)
+                self.assertIn("test_seed (importing the module)" if name == "import" else "test_seed", report)
                 self.assertNotIn(SECRET, out)
                 self.untouched()
 
@@ -187,6 +191,57 @@ class IsolationGuard(unittest.TestCase):
         report = p.stderr.split("isolation guard", 1)[1]
         self.assertIn("test_a.T.test_x", report)
         self.assertNotIn("test_b", report)
+
+    def boundary(self, a_body, b_body):
+        """Serial run of two modules whose tests are clean; a_body and b_body are the extra class or module code."""
+        self.module("a", a_body)
+        self.module("b", b_body)
+        p = self.run_strict()
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 1, out)
+        return out.split("isolation guard", 1)[1]
+
+    def test_a_leak_of_one_modules_class_setup_is_not_put_on_the_module_before(self):
+        """guard review R2: serially, the leak made by test_b's setUpClass was reported as 'test_a ... between it and
+        test_b', so an exception for test_a would have excused it and one for test_b would not have applied."""
+        report = self.boundary("def test_x(self):\n        pass\n", GUARDED["setupclass"])
+        self.assertIn("at-setup", report)
+        self.assertIn("test_b", report)
+        self.assertNotIn("test_a", report)
+
+    def test_a_leak_of_a_class_teardown_is_put_on_that_class_not_the_next_module(self):
+        report = self.boundary(GUARDED["teardown"], "def test_x(self):\n        pass\n")
+        self.assertIn("late", report)
+        self.assertIn("test_a", report)
+        self.assertNotIn("test_b", report)
+
+    def test_a_leak_of_a_module_setup_names_that_module(self):
+        self.module("a", "def test_x(self):\n        pass\n")
+        with open(os.path.join(self.suite, "test_b.py"), "w") as f:
+            f.write("import os\nimport unittest\n\n\ndef setUpModule():\n"
+                    "    open(os.path.expanduser('~/mod-setup'), 'w').close()\n\n\n"
+                    "class T(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+        p = self.run_strict()
+        report = (p.stdout + p.stderr).split("isolation guard", 1)[1]
+        self.assertIn("mod-setup", report)
+        self.assertIn("test_b", report)
+        self.assertNotIn("test_a", report)
+
+    def test_an_import_time_leak_names_the_module_that_made_it(self):
+        self.module("a", "def test_x(self):\n        pass\n")
+        self.module("b", GUARDED["import"])
+        report = self.run_strict().stderr.split("isolation guard", 1)[1]
+        self.assertIn("at-import", report)
+        self.assertIn("test_b", report)
+        self.assertNotIn("test_a", report)
+
+    def test_a_leak_between_tests_is_never_excused_by_either_side(self):
+        """The fallback for a boundary that cannot be attributed: the row names both, and no exception applies."""
+        sys.path.insert(0, str(ROOT / "tools"))
+        import strict_unittest
+        known = {"test_a": {"files": ("home/*",), "why": "x"}, "test_b": {"files": ("home/*",), "why": "y"}}
+        row = ("test_a.T.test_x (between it and test_b.T.test_x)", "file", "home/f")
+        self.assertEqual(strict_unittest.unexcused([row], known), [row])
 
     def test_an_exception_covers_only_what_it_names(self):
         """The list of known leaks is per module and per path or command; it never switches the guard off."""
