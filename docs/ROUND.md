@@ -1124,6 +1124,8 @@ nothing is copied without `--test`. The copy stays with the rest of the integrat
   copy, or whose parent is not in it, is left alone and reported as skipped.
 - Read the warnings (also in INTEGRATION.md): links inside the copied folder that point outside the merged copy still reach the
   original files, and when the patches change a manifest (`package.json`, a lock file, …) the copied dependencies are the old ones.
+  A folder that resolves to a place outside the repository, because it or a level above it is a link in the main clone, is
+  copied all the same, with a warning that names where it came from.
 - It suits folders that work wherever they are, such as `node_modules`. A Python virtual environment keeps absolute paths in its
   scripts and does not.
 

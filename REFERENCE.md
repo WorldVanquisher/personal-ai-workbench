@@ -177,6 +177,23 @@ python3 -B tools/bundle_smoke.py dist/0.2.0/pai-workbench-0.2.0.tar.gz \
 Publishing (tag, GitHub release, asset upload) is a human action; previously
 published assets, such as 0.1.0's, are never rebuilt or replaced.
 
+**All checks of one commit** (Linux and macOS), for example the release candidate:
+
+```sh
+python3 -B tools/full_checks.py --repo . --base v1.0.0 --ref HEAD
+```
+
+It exports the commit with `git archive` into a new folder, so uncommitted and untracked files play
+no part, and runs there, in a clean environment (an empty HOME and a short PATH): the publication
+check of `BASE..REF`, `tools/verify.py`, `tests/` and `swarm/tests` through
+`tools/strict_unittest.py`, `tests/` once more with a PATH without git, tmux, gh and uv, the command
+inventory examples, the agent smoke with the fake agent, the worktree rehearsal with its publish
+step, the manual check and `git diff --check`. `--tests MODULE ...` runs extra test modules by name.
+Each step gets one line, `PASS`, `FAIL` or `SKIPPED` with the reason, and its own log; a skipped step
+was not checked. It exits 1 when a step failed or nothing was checked. `--only STEP`, `--skip STEP`,
+`--work DIR` and `--json` are described in `--help`. The repository is only read; nothing is pushed
+or published.
+
 - **`tools/build_bundle.py`:**
   - packages **only** `release/allowlist.txt` plus a generated
     `MANIFEST.json` and `SHA256SUMS`, into a tar.gz and a ZIP with identical
