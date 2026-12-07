@@ -91,6 +91,20 @@ class SocketPath(unittest.TestCase):
     def test_a_short_work_folder_keeps_its_socket(self):
         self.assertEqual(oa.socket_path("/tmp/w"), "/tmp/w/tmux.sock")
 
+    def test_the_run_takes_its_socket_from_socket_path(self):
+        class Asked(Exception):
+            pass
+
+        def asked(work):
+            raise Asked(work)
+
+        self.addCleanup(setattr, oa, "socket_path", oa.socket_path)
+        oa.socket_path = asked
+        with tempfile.TemporaryDirectory() as t:
+            work = os.path.join(t, "w")
+            with self.assertRaises(Asked):
+                oa.main(["--work", work])
+
     @helpers.needs_tmux
     def test_a_long_work_folder_gets_a_socket_tmux_can_open(self):
         with tempfile.TemporaryDirectory() as t:
