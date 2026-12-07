@@ -2,7 +2,7 @@
 """The full local checks of one commit, in one command, before a review or a release.
 
     python3 -B tools/full_checks.py --repo REPO --base BASE --ref REF
-        [--work DIR] [--tests MODULE ...] [--only STEP] [--skip STEP] [--json]
+        [--work DIR] [--tests MODULE ...] [--only STEP] [--skip STEP] [--previous REPORT] [--json]
 
 REF is exported with `git archive` into WORK/src (then `git init -q` there), so the checks see exactly the
 commit: no uncommitted or untracked file. Every step runs that copy's own tools in a clean environment: only
@@ -31,6 +31,14 @@ WORK must be new or empty and outside the repository (default: a new folder unde
 kept, with report.json (what --json prints). Paths are printed from ~ or $TMPDIR, never as other absolute
 paths, and no environment value is printed; the logs hold the tools' own output as it is.
 
+The report holds an `environment` of the run, read when it starts: the signals the caller ignored (SigIgn of
+/proc/self/status, by name, without SIGPIPE and SIGXFSZ, which python ignores itself), whether the run looks
+like one under nohup (SIGHUP ignored and output not on a terminal; a guess), umask, `ulimit -n`, the git version, the load average and the CPU count. With --previous
+(an earlier report.json) a step that fails while the environment differs from that report gets one more line
+below its FAIL line, naming what differs (load average and CPU count are not compared: they always move). The
+steps are started with HUP, INT and TERM at their default action, whatever the caller ignored, so an ignored
+SIGHUP does not reach the tests; the fingerprint still says it was ignored.
+
 Exit: 0 no step failed and at least one passed; 1 a step failed, or nothing was checked; 2 cannot start;
 130 interrupted. Linux and macOS only. A process a step puts in a session of its own (a tmux server) is not
 stopped by --timeout or Ctrl-C.
@@ -39,6 +47,7 @@ import argparse
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -212,6 +221,58 @@ def command(name, a, work, repo, base, sha):
     }[name]()
 
 
+PYTHON_IGNORES = ("SIGPIPE", "SIGXFSZ")  # python ignores these two itself at start: a caller's choice is not visible
+
+
+def ignored_signals():
+    """The names of the signals this process ignores, from SigIgn in /proc/self/status ([] where there is none),
+    without the two python ignores itself."""
+    try:
+        with open("/proc/self/status") as f:
+            mask = next(int(l.split()[1], 16) for l in f if l.startswith("SigIgn:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return []
+    names = [signal.Signals(n).name for n in range(1, 65) if mask >> (n - 1) & 1 and n in signal.Signals._value2member_map_]
+    return [n for n in names if n not in PYTHON_IGNORES]
+
+
+def fingerprint(program, env):
+    """What of the machine and the caller can change how the checks end; read once, before the steps."""
+    ignored = ignored_signals()
+    umask = os.umask(0)
+    os.umask(umask)
+    try:
+        v = subprocess.run([program, "--version"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        version = v.stdout.decode(errors="replace").strip() if v.returncode == 0 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        version = "unknown"
+    try:
+        load = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        load = None
+    try:
+        files = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except (OSError, ValueError):
+        files = None
+    return {"ignored_signals": ignored, "nohup": "SIGHUP" in ignored and not sys.stdout.isatty(),
+            "umask": "%04o" % umask, "ulimit_n": files, "git": version, "load_average": load,
+            "cpus": os.cpu_count()}
+
+
+COMPARED = ("ignored_signals", "nohup", "umask", "ulimit_n", "git")  # load average and CPU count always move
+
+
+def differs(now, before):
+    """The compared fields of two fingerprints that are not equal, as 'name: before -> now'; [] when the same."""
+    return ["%s: %s -> %s" % (k, before.get(k), now.get(k)) for k in COMPARED if now.get(k) != before.get(k)]
+
+
+def default_signals():
+    """In a step's process before it runs: the signals a caller may have ignored act as usual again."""
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
+
+
 def stop_group(proc, first):
     """Stop the step and everything it started in its process group: FIRST, then SIGKILL."""
     for sig, wait in ((first, 5), (signal.SIGKILL, 5)):
@@ -231,7 +292,8 @@ def run(argv, cwd, env, log, timeout):
     with open(log, "wb") as f:
         try:
             proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+                                    stderr=subprocess.STDOUT, start_new_session=True,
+                                    preexec_fn=default_signals)
         except OSError as e:
             f.write(("cannot start: %s\n" % e).encode())
             return "cannot start (%s)" % e.strerror
@@ -272,6 +334,8 @@ def parse(argv):
                     help="unittests step: extra test modules to run by name")
     ap.add_argument("--only", action="append", metavar="STEP", help="run only these steps")
     ap.add_argument("--skip", action="append", metavar="STEP", help="do not run these steps")
+    ap.add_argument("--previous", metavar="REPORT",
+                    help="an earlier report.json: a failing step says what differs in the environment from it")
     ap.add_argument("--path", default=DEFAULT_PATH, help="PATH of the steps (default: %(default)s)")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds each step may take (default: %(default)s)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON; progress goes to stderr")
@@ -350,6 +414,15 @@ def main(argv=None):
     ARMED[0] = False
 
     out = sys.stderr if a.json else sys.stdout
+    environment = fingerprint(program, env)
+    before = None
+    if a.previous:
+        try:
+            with open(a.previous, encoding="utf-8") as f:
+                before = json.load(f).get("environment")
+        except (OSError, ValueError, AttributeError):
+            print("full_checks: --previous %s is not a readable report; no environment comparison" % show(a.previous),
+                  file=sys.stderr)
 
     def say(text):
         print(text, file=out, flush=True)
@@ -401,11 +474,17 @@ def main(argv=None):
         rows.append({"step": name, "result": result, "detail": detail, "seconds": seconds, "log": log})
         took = "" if seconds is None else "%.0fs  " % seconds
         say("%-7s %-16s %s%s" % (result, name, took, detail))
+        if result == "FAIL" and before:
+            moved = differs(environment, before)
+            if moved:
+                rows[-1]["environment_differs"] = moved
+                say("        note: the environment differs from the previous report (%s)" % "; ".join(moved))
 
     interrupted = interrupted or bool(PENDING)
     count = {r: sum(x["result"] == r for x in rows) for r in ("PASS", "FAIL", "SKIPPED")}
     ok = not interrupted and not count["FAIL"] and count["PASS"] > 0
     report = {"ok": ok, "interrupted": interrupted, "ref": sha, "base": base, "work": show(work),
+              "environment": environment,
               "passed": count["PASS"], "failed": count["FAIL"], "skipped": count["SKIPPED"], "steps": rows}
     text = json.dumps(report, indent=1) + "\n"
     with open(os.path.join(work, "report.json"), "w", encoding="utf-8") as f:

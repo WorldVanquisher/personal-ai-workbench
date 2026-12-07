@@ -114,12 +114,12 @@ class FullChecks(unittest.TestCase):
     def control(self, tool, code):
         self.ref = self.commit({"ctl/" + tool: code}, "control " + tool)
 
-    def run_checks(self, *extra, path=None, env=None, work=None, base=None, ref=None):
+    def run_checks(self, *extra, path=None, env=None, work=None, base=None, ref=None, preexec=None):
         self.work = work or os.path.join(self.tmp, "w%d" % len(os.listdir(self.tmp)))
         argv = [sys.executable, "-B", TOOL, "--repo", self.repo, "--base", base or self.base, "--ref",
                 ref or self.ref, "--work", self.work, "--path", path or self.bin] + list(extra)
         return subprocess.run(argv, env=dict(os.environ, HOME=self.home, **(env or {})), capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=120)
+                              text=True, stdin=subprocess.DEVNULL, timeout=120, preexec_fn=preexec)
 
     def report(self):
         with open(os.path.join(self.work, "report.json")) as f:
@@ -285,6 +285,65 @@ class FullChecks(unittest.TestCase):
         self.assertEqual((data["passed"], data["failed"], data["skipped"]), (10, 0, 1))
         with open(os.path.join(self.work, "report.json")) as f:
             self.assertEqual(json.load(f), data)
+
+    # -- the fingerprint of the environment (X5)
+    def environment(self):
+        with open(os.path.join(self.work, "report.json")) as f:
+            return json.load(f)["environment"]
+
+    def test_the_report_holds_the_environment_of_the_run(self):
+        self.run_checks()
+        e = self.environment()
+        self.assertEqual(sorted(e), ["cpus", "git", "ignored_signals", "load_average", "nohup", "ulimit_n", "umask"])
+        self.assertEqual(e["ignored_signals"], [])
+        self.assertIs(e["nohup"], False)
+        self.assertRegex(e["git"], r"^git version ")
+        self.assertRegex(e["umask"], r"^0\d{3}$")
+        self.assertEqual(len(e["load_average"]), 3)
+        self.assertGreaterEqual(e["cpus"], 1)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "needs /proc")
+    def test_an_ignored_sighup_is_written_in_the_report(self):
+        self.run_checks(preexec=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        e = self.environment()
+        self.assertEqual(e["ignored_signals"], ["SIGHUP"])
+        self.assertIs(e["nohup"], True)  # SIGHUP ignored and the output is a pipe
+
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "needs /proc")
+    def test_a_step_starts_with_the_default_signals_whatever_the_caller_ignored(self):
+        self.control("verify.py", "import re\nm = open('/proc/self/status').read()\n"
+                                  "print('STEP-SIGIGN', re.search(r'SigIgn:\\s+(\\w+)', m).group(1))\n")
+        self.run_checks(preexec=lambda: [signal.signal(s, signal.SIG_IGN) for s in (signal.SIGHUP, signal.SIGTERM)])
+        self.assertEqual(self.environment()["ignored_signals"], ["SIGHUP", "SIGTERM"])
+        got = int(next(l for l in self.log("verify").splitlines() if l.startswith("STEP-SIGIGN")).split()[1], 16)
+        self.assertEqual(got & (1 << (signal.SIGHUP - 1) | 1 << (signal.SIGTERM - 1) | 1 << (signal.SIGINT - 1)), 0)
+
+    def test_a_failure_in_a_different_environment_gets_a_hint_line(self):
+        self.run_checks()
+        first = os.path.join(self.work, "report.json")
+        self.control("verify.py", "sys.exit(1)\n")
+        p = self.run_checks("--previous", first, preexec=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        lines = p.stdout.splitlines()
+        i = next(n for n, l in enumerate(lines) if l.startswith("FAIL") and "verify" in l)
+        self.assertIn("note: the environment differs from the previous report", lines[i + 1])
+        self.assertIn("ignored_signals: [] -> ['SIGHUP']", lines[i + 1])
+        self.assertEqual(self.report()["verify"]["environment_differs"][0], "ignored_signals: [] -> ['SIGHUP']")
+        self.assertTrue(any(x.startswith("nohup") for x in self.report()["verify"]["environment_differs"]))
+
+    def test_a_failure_in_the_same_environment_has_no_hint_line(self):
+        self.run_checks()
+        first = os.path.join(self.work, "report.json")
+        self.control("verify.py", "sys.exit(1)\n")
+        p = self.run_checks("--previous", first)
+        self.assertEqual(self.results()["verify"], "FAIL")
+        self.assertNotIn("environment differs", p.stdout)
+        self.assertNotIn("environment_differs", self.report()["verify"])
+
+    def test_an_unreadable_previous_report_is_said_and_the_run_goes_on(self):
+        self.control("verify.py", "sys.exit(1)\n")
+        p = self.run_checks("--previous", os.path.join(self.tmp, "nothing.json"))
+        self.assertIn("not a readable report", p.stderr)
+        self.assertEqual(self.results()["verify"], "FAIL")
 
     def test_whitespace_errors_fail_diff_check(self):
         self.ref = self.commit({"README.md": "trailing \n"}, "space")

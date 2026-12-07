@@ -4,6 +4,7 @@ repositories, your tmux server, your Claude configuration or the network."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,14 @@ HOST_ONLY = ("TMUX", "TMUX_PANE", "TYPESAFE_API_KEY", "PAI_SWARM_GIT", "GIT_DIR"
 os.environ.setdefault("PAI_JEV_USAGE_LOG", os.devnull)
 
 
+def default_signals():
+    """For `preexec_fn`: HUP, INT and TERM act as usual in the child, whatever the test run itself ignores. A run
+    under `nohup` or `trap '' HUP` has SIGHUP ignored, and an ignored signal stays ignored across exec, so every
+    process a test starts would inherit it (the 1203 and 1207 checks misread that as an unstable machine)."""
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
+
+
 def hermetic_env(base=None, **extra):
     """A copy of the environment for a test's subprocess that does not depend on the host:
     no global or system git configuration, a fixed test identity (HUMAN), no terminal prompts,
@@ -71,7 +80,8 @@ def hermetic_env(base=None, **extra):
 
 def git(cwd, *args, check=True, env=None):
     e = hermetic_env(**(env or {}))
-    p = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, env=e)
+    p = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, env=e,
+                       preexec_fn=default_signals)
     if check and p.returncode != 0:
         raise AssertionError("git %s failed: %s" % (" ".join(args), p.stderr))
     return p.stdout.strip()
@@ -151,7 +161,8 @@ class Fixture(unittest.TestCase):
         e = dict(self.env)
         e.update(env or {})
         return subprocess.run([sys.executable, "-B", CLI] + [str(a) for a in args], capture_output=True, text=True,
-                              env=e, input=input, timeout=timeout, stdin=None if input is not None else subprocess.DEVNULL)
+                              env=e, input=input, timeout=timeout, stdin=None if input is not None else subprocess.DEVNULL,
+                              preexec_fn=default_signals)
 
     def assert_ok(self, p):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -177,7 +188,7 @@ class Fixture(unittest.TestCase):
     def tmux(self, *args):
         env = {k: v for k, v in self.env.items() if k not in ("TMUX", "TMUX_PANE")}
         return subprocess.run(["tmux", "-S", self.tmux_socket(), "-f", os.devnull] + list(args),
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, env=env, preexec_fn=default_signals)
 
     def manifest(self, run_id="run1", lanes=LANES, github=None, **extra):
         # `url` pins the local bare remote as the repository's identity; `github` then only
