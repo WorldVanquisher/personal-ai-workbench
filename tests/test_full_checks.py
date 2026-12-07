@@ -323,6 +323,15 @@ class FullChecks(unittest.TestCase):
             pid = int(f.read())
         self.assert_gone(pid)
 
+    def test_a_step_that_exits_leaves_no_process_of_its_group(self):
+        pidfile = os.path.join(self.tmp, "child.pid")
+        self.control("verify.py", "import subprocess\nc = subprocess.Popen(['python3', '-c', 'import time; "
+                                  "time.sleep(60)'])\nopen(%r, 'w').write(str(c.pid))" % pidfile)
+        p = self.run_checks("--only", "verify")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        with open(pidfile) as f:
+            self.assert_gone(int(f.read()))
+
     def test_ctrl_c_stops_the_step_and_still_writes_the_report(self):
         pidfile = os.path.join(self.tmp, "child.pid")
         self.control("verify.py", "import subprocess\nc = subprocess.Popen(['python3', '-c', 'import time; "
