@@ -1,5 +1,122 @@
 # pai release notes
 
+## 1.0.2 (draft, not released)
+
+Pausing a round, review notes that can be taken back, a warning for lanes that may write one file, three new
+helper commands, and a number of fixes. There is nothing to migrate; see "Changed" for the prompt of a local repository.
+
+### New
+
+- `pai round pause [--now] [--write]` and `pai round resume [--write]`. While a round is paused, `launch --write`,
+  `inject`, `next --send` and `new --write` into it are refused, and `status`, `report`, `brief`, the board and the
+  round's vault note say so; `status --watch` holds once no lane is working. `--now` also runs `pai round stop`, so only
+  sealed, idle sessions end; a working lane is never interrupted. `resume` prints the order to continue in and starts
+  nothing itself. <!-- e993ecc c6850e3 -->
+- The commands that start or send something, and `pause` / `resume`, share a lock per round
+  (`ROUND.json.dispatch.lock`): a command already in the middle is waited for, and after `--lock-wait` seconds
+  (default 60) the pause gives up, writes nothing and names the holder. <!-- 8331d68 -->
+- `pause --write` asks each lane that is working to finish its current Block, seal it and stop: one fixed message, sent
+  once per pause through the same checks as `pai round inject`; the pause record says which lane got it. It is a
+  request that nothing enforces, and it has not been tried with a real Claude. A lane that cannot take it gets nothing
+  and the exit code is 1; the pause holds. `--no-stop-message` sends nothing. The prompt templates tell a worker to obey
+  it. <!-- 8331d68 30d73b6 -->
+- `pai agents notes withdraw` appends a withdrawal mark to a review note, `pai agents notes add --replaces` writes a
+  corrected note and withdraws the old one, and `pai agents notes add ROUND _round` writes a note on the round as a
+  whole. Notes are still never attached to a message by themselves. <!-- 968080e -->
+- `[run] add_round_docs = true` in `round.toml` adds the round's state folder and the prompt library to every lane
+  `pai round launch` starts. It is off by default: the state folder also holds the other lanes' handoffs and the review
+  notes. <!-- 7a488da -->
+- `review.integrate_copy_dirs` in the workbench project file names folders (for example installed dependencies) that
+  `pai round integrate --test` copies from the main clone into the merged copy before the project's check. They are
+  copies, not links; nothing is installed or fetched. <!-- 48cc19a -->
+- `pai round new` warns when two lanes of `LANES.toml` may write one file: the same path in `scope.write`, or in
+  `scope.write` and `scope.append_only`, also spelled with `./` or repeated slashes or differing only in case, and a
+  folder holding another lane's path. Files that are `append_only` in both lanes are not listed. The preview prints the
+  lines, `--json` has them as `lane_warnings`; nothing is refused and the exit code does not change. Paths are compared
+  as text: `*`, `?` and `[` are not expanded, so an overlap through a pattern is not reported. <!-- e557549 2261f91 -->
+- Both `pai doctor` forms name the JEV usage ledger and what decided its place (`PAI_JEV_USAGE_LOG`, `PAI_SWARM_HOME`
+  or the default). At the default place the line also says to set one of the two before tests and rehearsals. The file
+  is not opened. <!-- 7d36f0e -->
+- `swarm/publish_check.py --repo R --range BASE..HEAD --release-notes FILE` finds commit numbers in release notes that
+  are no longer in the history of `HEAD`, as they are after a rebase. For a stale number it names the new one when
+  exactly one commit in `BASE..HEAD` has the same subject; `--fix` writes those into the file. It is a check of its
+  own (no attribution check in that run), it is not part of `tools/verify.py`, and it exits 1 while a stale number is
+  left. If `--fix` cannot write a later file, the error names the files it already rewrote. <!-- 212230c 57ca512 -->
+- `python3 -B swarm/squash_base.py --repo PATH --branch BRANCH --onto MAIN` plans the rebase after a squash merge. It
+  finds a commit on main's first parents whose tree is identical to a commit of the branch, prints the
+  `git rebase --onto` command, the number of commits it replays, the commits main has since, and the first commit where
+  the replay will conflict, with the files; it warns when the branch merged main after the squash. It changes nothing
+  and does not run the rebase. It is not a `pai` subcommand. <!-- 5166f47 9244a4d 318ec83 -->
+- `python3 -B tools/full_checks.py --repo REPO --base BASE --ref REF` runs the full local checks of one commit in one
+  command, on a `git archive` copy of it and in a clean environment: the publication check, `tools/verify.py`, both
+  test folders through `tools/strict_unittest.py`, `tests/` without git on PATH, the command inventory, the fake-agent
+  smoke, the worktree rehearsal, the manual check and `git diff --check`, plus test modules named with `--tests`. Each
+  step is reported as passed, failed or skipped with the reason. Linux and macOS; the repository is only read.
+  <!-- 0ab6dec -->
+
+### Changed
+
+- The first line of a worker prompt no longer prints the path of a local or mirror origin: it shows the folder name and
+  `git remote get-url origin`. A prompt that uses `{{REPO_URL}}` as an address to clone from needs
+  `--set REPO_URL=...`. <!-- 775cc06 -->
+- `pai round integrate --test` warns when a folder named in `review.integrate_copy_dirs` resolves to a place outside the
+  repository, and refuses a destination that a patch itself turned into a link. <!-- 6927628 5b119ab -->
+
+### Fixed
+
+- A remote URL's user name, password or token is removed also when it contains characters such as `@`. <!-- e20f268 -->
+- `pai round pause --now` no longer ends an idle session whose lane has an item in progress in its queue; a lane that was
+  sent a message after its newest checkpoint was sealed is sent the stop request too; of two overlapping
+  `pai round launch` commands for one lane, the second starts nothing. <!-- 6782866 9525f45 b89a22b -->
+- A paused round shows as paused in `pai round status`, the vault notes and `pai round web`; the summary at resume says
+  which lanes are finished and which have work left; `l2`, `prompt render`, `new` and `close` keep the pause record
+  when they rewrite ROUND.json. <!-- 70f50b7 14d893d 4996e30 -->
+- `pai round status` shows notes on the whole round, and the rules page shows withdrawn review notes as withdrawn.
+  <!-- 705720a b5e7b79 -->
+- A new task record (`pai-swarm`) is now complete from the moment it appears; it was created empty and written
+  afterwards, so a command reading it in between could fail on it. <!-- 32890a6 -->
+- `pai next` (`rc next`) no longer takes a handed-off note from the queue, also not by name with `--task`, and no
+  longer rolls a handed-off lane over to a new task. The headless runner `pai-swarm run` no longer dispatches a
+  handed-off note either. The refusal of `pai run` for a handed-off note now names the note, not the continuation
+  marker, in the `pai run --continue` command it suggests. <!-- 0b1427e d11e2a3 -->
+- `pai cleanup --stop-running` could report `NOT STOPPED: still the pane runs pid 0, not the recorded worker pid N`
+  and keep the window and the lock, when it looked at the pane after the worker had exited and before tmux had marked
+  the pane dead. It now waits that moment out. A pane that reads as pid 0 while the recorded worker still runs is
+  refused as before. <!-- b273caa -->
+
+### Tests and CI
+
+- `tools/strict_unittest.py` and every step of `tools/verify.py` run behind an isolation guard: `HOME` and
+  `PAI_SWARM_HOME` are empty temporary folders, and `claude`, `codex` and `gh` on `PATH` are sentinels. A test or step
+  that leaves a file in either folder, or calls one of the three, now fails and is named. It does not see a program
+  started by its full path, or a process that drops `HOME` or `PATH`. <!-- 787e947 c2c6d76 45a5265 -->
+- The acceptance run (`tools/onboarding_acceptance.py`) works under a long `TMPDIR`: when `WORK/tmux.sock` would be
+  too long for a Unix socket, its socket goes in a private folder under `/tmp`, removed at the end. <!-- 501c1d5 -->
+- Tests that check clipped output keep their paths short under a long `TMPDIR`, and the dispatch tests pass ordinary
+  tmux commands through a shell instead of starting Python for each. <!-- 009ea56 f3172ed -->
+
+### Documentation
+
+- `docs/ROUND.md` and the mastermind manual (both languages) describe pause and resume, the stop request and the
+  dispatch lock; the review notes manual says when a lane can read notes by itself; `docs/LANES.md` describes the
+  overlap warning. <!-- c6850e3 d5bfe02 79db26a 872f3f5 201d3c2 8a1f6e5 -->
+
+### Known limitations
+
+- Pause covers `pai round` on one machine only: `pai paste`, `pai run`, keys you type into tmux and your own timers are
+  not held. Pausing on a usage threshold is not implemented.
+- A lane that is idle when the pause is written is not asked to stop; if something of its own wakes it, it goes on as
+  its prompt says (not tried with a real Claude). A message sent before a final checkpoint was sealed, and still
+  queued at the seal, does not make that lane get the stop request.
+- `--release-notes` cannot tell a commit that this clone does not hold from a typo: it lists such a word as a possible
+  typo and does not count it as stale. A matching subject does not show that two commits have the same content. A
+  number written directly against a letter, digit or `_` (`_abc1234_`, the `gabc1234` of `git describe`) is not seen.
+- `pai run --continue NOTE` accepts a handoff of lane `a` only. A note handed off from another lane is held back by
+  `pai run` and `pai next`, and the command their messages suggest refuses it. A handed-off note whose continuation
+  was already used is also held back until you remove `handed_off_from` yourself.
+- `swarm/squash_base.py` matches identical trees only: when main had moved before the squash merge, it usually finds
+  no pair and offers no command.
+
 ## 1.0.1 (draft, not released)
 
 Small additions and one fix after 1.0.0. There is nothing to migrate.
