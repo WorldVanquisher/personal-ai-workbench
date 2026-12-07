@@ -365,7 +365,7 @@ def cmd_plan(ctx, a):
         try:
             found, _ = publication_findings(ctx, title, body)
             publish_check.report(found, ["commits %s..HEAD" % ctx.base[:12], "PR title", "PR body"], a.allow_ai_attribution)
-            if found and not a.allow_ai_attribution:
+            if publish_check.blocked(found, a.allow_ai_attribution):
                 blockers.append("publication check rejected %d item(s)" % len(found))
         except publish_check.CannotInspect as e:
             blockers.append("publication check could not inspect: %s" % e)
@@ -434,7 +434,7 @@ def cmd_open(ctx, a):
         log("\npr open: BLOCKED, the publication check could not inspect (%s). Nothing was pushed or opened." % e)
         return 1
     publish_check.report(found, inspected, a.allow_ai_attribution)
-    if found and not a.allow_ai_attribution:
+    if publish_check.blocked(found, a.allow_ai_attribution):
         log("\npr open: BLOCKED by the publication check. Nothing was pushed or opened.")
         return 1
     remote = ctx.rec["repo"]["remote"]

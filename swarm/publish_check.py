@@ -255,6 +255,12 @@ def check(repo=None, ranges=(), commits=(), pr_title=None, pr_bodies=(), squash_
     return found, inspected
 
 
+def blocked(found, allowed):
+    """True when the findings stop a publication: any finding, unless the AI-attribution opt-in is given, which
+    waives the AI findings but never an experiment leftover. Every caller that publishes asks this."""
+    return bool(found) and (not allowed or any(f["rule"] in LEFTOVER_RULES for f in found))
+
+
 def report(found, inspected, allowed, stream=sys.stdout):
     left = [f for f in found if f["rule"] in LEFTOVER_RULES]
     for f in found:
@@ -480,7 +486,7 @@ def main(argv=None):
     except CannotInspect as e:
         print("publication check: CANNOT INSPECT (treated as rejected): %s" % e, file=sys.stderr)
         return 3
-    ok = not any(f["rule"] in LEFTOVER_RULES for f in found) and (not found or a.allow_ai_attribution)
+    ok = not blocked(found, a.allow_ai_attribution)
     if a.json:
         json.dump({"ok": ok, "allowed_by_opt_in": bool(found and a.allow_ai_attribution and ok),
                    "findings": found, "inspected": inspected}, sys.stdout, indent=1)
