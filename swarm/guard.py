@@ -513,7 +513,12 @@ def _stream(command):
         elif t and t[0] in "<>" and set(t) <= set("<>&|"):
             if cur and len(cur[-1]) == 1 and cur[-1].isdigit():
                 cur.pop()  # the fd of 2>&1 / 2>file
-            if t not in ("<<<",) and nxt.startswith("&") is False and nxt and not (t.endswith("&") and (nxt.isdigit() or nxt == "-")):
+            if t == "<<<" and nxt:
+                cur.append("\x00stdin")  # a here-string: the next word is data on stdin, not an argument
+                i += 1
+            elif t in ("<", ">") and nxt == "(":
+                pass  # process substitution: the parenthesis opens a command list that is checked like any other
+            elif t not in ("<<<",) and nxt.startswith("&") is False and nxt and not (t.endswith("&") and (nxt.isdigit() or nxt == "-")):
                 i += 1  # the redirection target is not an argument
             elif t.endswith("&") and (nxt.isdigit() or nxt == "-"):
                 i += 1
@@ -539,6 +544,8 @@ def _strip_prefix(words):
         head = os.path.basename(w[0])
         if w[0] in SHELL_KEYWORDS:
             w = w[1:]
+        elif w[0] == "function":
+            w = w[2:]
         elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
             w = w[1:]
         elif head in WRAPPERS or head in ("setsid", "chrt", "ionice", "unbuffer"):
@@ -572,8 +579,9 @@ def _delete_target(t, lane, allow_root=False, verb="delete"):
     p = os.path.expanduser(t)
     if lane.here is None and not os.path.isabs(p):
         return "cannot tell where the working directory is for `%s %s`; use an absolute path. %s" % (verb, t, STRICT_HELP)
-    p = os.path.abspath(os.path.join(lane.here or "/", p))
-    real = _real(p) if t.endswith("/") or t in (".", "..") else os.path.join(_real(os.path.dirname(p)), os.path.basename(p))
+    p = os.path.join(lane.here or "/", p)  # not abspath(): `link/../x` is not `x` when link is a symlink
+    rp = os.path.realpath  # not _real(): its abspath() collapses `link/..` lexically before the symlink is resolved
+    real = rp(p) if t.endswith("/") or os.path.basename(p) in (".", "..") else os.path.join(rp(os.path.dirname(p)), os.path.basename(p))
     for d in lane.dirs:
         if real == d:
             if allow_root:
@@ -595,7 +603,7 @@ def _check_kill(words, subst):
             pids.append(a)
         elif a == "--":
             after = True
-        elif a == "-1":
+        elif re.match(r"^-0*1$", a):
             return "kill -1 signals every process you own. " + STRICT_HELP
         elif a in ("-s", "-n", "-q", "--signal"):
             i += 1
@@ -605,7 +613,7 @@ def _check_kill(words, subst):
             continue
         if any(c in GLOB_CHARS for c in a) or not re.match(r"^(%\d+|-?\d+)$", a):
             return "kill %s: only literal pids are allowed. %s" % (a, STRICT_HELP)
-        if a.lstrip("-") in ("0", "1") or a == "-1":
+        if re.match(r"^-?\d+$", a) and int(a.lstrip("-")) in (0, 1):
             return "kill %s would signal init or every process of your group. %s" % (a, STRICT_HELP)
     return None
 
@@ -644,6 +652,7 @@ def _check_find(words, lane, depth):
         starts.append(words[i])
         i += 1
     expr = words[i:]
+    follow = {w for w in words[1:i] if w in ("-L", "-H")} | ({"-L"} if "-follow" in expr else set())
     clauses, j = [], 0
     while j < len(expr):
         if expr[j] in EXEC_FLAGS:
@@ -655,7 +664,16 @@ def _check_find(words, lane, depth):
         j += 1
     if "-delete" not in expr and not clauses:
         return None
+    if "-delete" not in expr and not any(
+            (lambda h: bool(h) and os.path.basename(h[0]) in DELETERS | KILLERS | SHELLS | {"kill", "tmux", "find", "rsync", "xargs", "trap"})(_strip_prefix(c))
+            for c in clauses):
+        return None  # a find that only reads (-exec grep/ls/stat ...) may start anywhere
+    if "-L" in follow:
+        return ("`find -L` (or -follow) with -delete or -exec rm can follow a symlink out of the lane's folders. "
+                "Drop -L and name the folders to clean literally. %s" % STRICT_HELP)
     for s in starts or ["."]:
+        if "-H" in follow and not s.endswith("/"):
+            s += "/"  # -H follows a symlink given on the command line: judge the folder it points to
         reason = _delete_target(s, lane, allow_root=True, verb="find")
         if reason:
             return reason
@@ -666,7 +684,24 @@ def _check_find(words, lane, depth):
     return None
 
 
+def _wrapper_chdir(words):
+    """True when a wrapper in front of the command changes its working directory (env -C DIR, env --chdir=DIR, sudo -D DIR)."""
+    rest = _strip_prefix(words)
+    prefix = words[:len(words) - len(rest)]
+    return any(w in ("-C", "-D") or w.startswith("--chdir") for w in prefix[1:]) and bool(prefix) and os.path.basename(prefix[0]) in WRAPPERS
+
+
 def _check_words(words, subst, lane, depth, in_find=False):
+    if _wrapper_chdir(words):
+        saved, lane.here = lane.here, None  # relative targets are relative to a directory the hook cannot know
+        try:
+            return _check_words_inner(words, subst, lane, depth, in_find)
+        finally:
+            lane.here = saved
+    return _check_words_inner(words, subst, lane, depth, in_find)
+
+
+def _check_words_inner(words, subst, lane, depth, in_find=False):
     words = _strip_prefix(words)
     if not words:
         return None
@@ -713,12 +748,29 @@ def _check_words(words, subst, lane, depth, in_find=False):
         if prog == "eval":
             code = [" ".join(words[1:])]
         else:
-            for k, w in enumerate(words[1:-1], 1):
+            for k, w in enumerate(words[1:], 1):
                 if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", w):
-                    code = [words[k + 1]]
+                    rest = [x for x in words[k + 1:] if not x.startswith("-")]
+                    code = rest[:1]
                     break
+            else:
+                opts = []
+                for x in words[1:]:
+                    if not x.startswith("-"):
+                        break
+                    opts.append(x)
+                operands = [x for x in words[1:] if not x.startswith("-") and x != "\x00stdin"]
+                if not operands or "\x00stdin" in words or any(re.match(r"^-[A-Za-z]*s[A-Za-z]*$", x) for x in opts):
+                    return ("`%s` reading its program from stdin (a pipe, here-string or here-document) cannot be checked for "
+                            "what it deletes or kills. Run the commands directly, one by one. %s" % (prog, STRICT_HELP))
         for c in code:
             reason = check_destructive_lane(c, lane, depth + 1, in_find)
+            if reason:
+                return reason
+    elif prog == "trap":
+        ops = [x for x in words[1:] if not x.startswith("-")]
+        if len(ops) >= 2 and depth < TEXT_LIMIT_DEPTH:
+            reason = check_destructive_lane(ops[0], lane, depth + 1, in_find)
             if reason:
                 return reason
     elif prog == "cd":
@@ -736,6 +788,8 @@ def _check_words(words, subst, lane, depth, in_find=False):
 def check_destructive_lane(command, lane, depth=0, in_find=False):
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
+    if "$'" in command and re.search(r"\b(rm|rmdir|unlink|shred|find|xargs|pkill|killall|kill|tmux|rsync)\b", command):
+        return "ANSI-C quoting ($'...') hides what this command deletes or kills; use plain quotes"
     ev = _stream(command)
     if ev is None:
         if re.search(r"\b(rm|rmdir|unlink|shred|find|xargs|pkill|killall|kill|tmux|rsync)\b", command):
