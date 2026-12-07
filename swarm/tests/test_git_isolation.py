@@ -3,20 +3,78 @@ configuration reaches them (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null, ma
 
 A `git commit` in a fresh repository starts `git maintenance run --auto` (a background process that can outlive
 the test and take the repository's folder with it); the E30 flake was inferred to come from that."""
+import ast
 import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import Fixture, git, hermetic_env, needs_git
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-# a test that probes git without any configuration on purpose
-PROBES = {os.path.join("tests", "test_init_flow.py"), os.path.join("swarm", "tests", "test_hermetic_env.py")}
+# What may set git's configuration variables without naming the isolation, and why:
+#  - test_hermetic_env.py reads and checks hermetic_env() itself and builds no repository;
+#  - one probe on purpose: test_init_flow's `test_no_identity_no_commit` runs `pai init`'s first commit in a git that has
+#    no identity at all, and expects it to stop BEFORE any commit (so no maintenance can start). Given by file and test.
+PROBE_FILES = {os.path.join("swarm", "tests", "test_hermetic_env.py")}
+PROBE_TESTS = {(os.path.join("tests", "test_init_flow.py"), "test_no_identity_no_commit")}
+SITE = re.compile(r"GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)")
+ISOLATION = re.compile(r"GIT_ISOLATION|GIT_CONFIG_COUNT|hermetic_env")
+
+
+def unpaired(source, rel="x.py", probes=frozenset()):
+    """The places in SOURCE (a test file) where the environment of a git process is isolated by hand
+    (GIT_CONFIG_GLOBAL, _NOSYSTEM, _SYSTEM named in code) without turning git's maintenance off, one entry per place.
+
+    A place is one simple statement. It is paired when the statement itself names the isolation (GIT_ISOLATION,
+    GIT_CONFIG_COUNT, hermetic_env). A statement that only adds one variable (`env["GIT_CONFIG_GLOBAL"] = ...`) is paired
+    by a statement of the same function that names the isolation, one for one: what another function, or another place
+    in the same file, does cannot cover it (a count of lines over a whole file let one missing place hide behind an extra
+    mention elsewhere). A function that writes both maintenance.auto and gc.auto into the repository's configuration
+    (`git config maintenance.auto false`) has isolated one place that way. A hand-written GIT_CONFIG_COUNT must carry
+    both settings. Comments and imports do not count."""
+    tree = ast.parse(source)
+    found = []
+
+    local = {}  # scope -> the settings it writes into the repository itself (`git config maintenance.auto false`)
+
+    def walk(node, scopes):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scopes = scopes + [node]
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Constant) and child.value in ("maintenance.auto", "gc.auto"):
+                local.setdefault(id(scopes[-1]) if scopes else None, set()).add(child.value)
+            if isinstance(child, ast.stmt) and not hasattr(child, "body") and not isinstance(child, (ast.Import, ast.ImportFrom)):
+                found.append((child, scopes[-1] if scopes else None))
+            walk(child, scopes)
+    walk(tree, [])
+    problems, per_scope = [], {}
+    for stmt, scope in found:
+        text = ast.get_source_segment(source, stmt) or ""
+        name = scope.name if scope else "<module>"
+        if (rel, name) in probes:
+            continue
+        sites = SITE.search(text)
+        named = ISOLATION.search(text)
+        slot = per_scope.setdefault(id(scope), {"name": name, "loose": [], "spare": 0})
+        if sites and named:
+            if "GIT_CONFIG_COUNT" in text and not ("maintenance.auto" in text and "gc.auto" in text) and "GIT_ISOLATION" not in text:
+                problems.append("%s line %d: GIT_CONFIG_COUNT without both maintenance.auto and gc.auto" % (rel, stmt.lineno))
+        elif sites:
+            slot["loose"].append(stmt.lineno)
+        elif named:
+            slot["spare"] += 1
+    for key, slot in per_scope.items():
+        if local.get(key) == {"maintenance.auto", "gc.auto"}:
+            slot["spare"] += 1  # turned off in the repository's own configuration, for the git calls of this function
+        for lineno in slot["loose"][slot["spare"]:]:
+            problems.append("%s line %d (%s): git config isolated here, the isolation is not named" % (rel, lineno, slot["name"]))
+    return problems
 
 
 def maintenance_children(env, folder):
@@ -69,6 +127,35 @@ class GitIsolation(unittest.TestCase):
 
 
 @needs_git
+class FixtureEnvironments(unittest.TestCase):
+    def test_every_git_process_the_fixture_starts_carries_the_isolation(self):
+        """The isolation is in the environment of each git process, not in the repositories (nothing is written to their
+        config), so `git config --local` of a clone cannot show it: what is checked is the environment of each call that
+        `Fixture.setUp` and the helpers make (init, clone, remote, commit, push)."""
+        calls, real = [], subprocess.run
+
+        def recording(argv, *a, **kw):
+            if argv and os.path.basename(str(argv[0])) == "git":
+                calls.append((list(argv), kw.get("env")))
+            return real(argv, *a, **kw)
+        case = Fixture("setUp")
+        with mock.patch.object(subprocess, "run", recording):
+            try:
+                case.setUp()
+                case.advance_main()
+            finally:
+                case.doCleanups()
+        kinds = {next((x for x in argv[1:] if x in ("init", "clone", "commit", "push", "remote")), "?") for argv, _ in calls}
+        self.assertTrue({"init", "clone", "commit", "push"} <= kinds, kinds)
+        for argv, env in calls:
+            with self.subTest(call=" ".join(argv[:5])):
+                self.assertIsNotNone(env, "git started with the caller's environment")
+                self.assertEqual((env.get("GIT_CONFIG_NOSYSTEM"), env.get("GIT_CONFIG_COUNT")), ("1", "2"))
+                pairs = {env.get("GIT_CONFIG_KEY_%d" % i): env.get("GIT_CONFIG_VALUE_%d" % i) for i in range(2)}
+                self.assertEqual(pairs, {"maintenance.auto": "false", "gc.auto": "0"})
+
+
+@needs_git
 class FixtureIsolation(Fixture):
     def test_the_fixture_clone_and_its_env_have_the_settings(self):
         self.assertEqual(git(self.repo, "config", "--get", "maintenance.auto"), "false")
@@ -79,24 +166,79 @@ class FixtureIsolation(Fixture):
 
 class EveryTestEnvironment(unittest.TestCase):
     def test_every_env_that_isolates_git_config_also_turns_maintenance_off(self):
-        """Each line of a test file that sets GIT_CONFIG_GLOBAL or _NOSYSTEM by hand is matched by a line that names the
-        isolation (GIT_ISOLATION, GIT_CONFIG_COUNT or hermetic_env); an import line does not count."""
-        missing = []
+        """Place by place (see `unpaired`), in every test file of tests/ and swarm/tests/."""
+        missing, seen = [], set()
         for top in ("tests", os.path.join("swarm", "tests")):
             for dirpath, _, names in os.walk(os.path.join(ROOT, top)):
                 for n in names:
                     path = os.path.join(dirpath, n)
                     rel = os.path.relpath(path, ROOT)
-                    if not n.endswith(".py") or rel in PROBES or n == "test_git_isolation.py" or n == "helpers.py":
+                    if not n.endswith(".py") or rel in PROBE_FILES or n == "test_git_isolation.py":
                         continue
                     with open(path, encoding="utf-8") as f:
                         text = f.read()
-                    lines = [l for l in text.splitlines() if not l.lstrip().startswith(("#", "from ", "import "))]
-                    sites = sum(1 for l in lines if re.search(r"GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)", l))
-                    named = sum(1 for l in lines if re.search(r"GIT_ISOLATION|GIT_CONFIG_COUNT|hermetic_env", l))
-                    if named < sites:
-                        missing.append("%s: %d place(s) isolate git config, %d name the isolation" % (rel, sites, named))
+                    missing += unpaired(text, rel, PROBE_TESTS)
+                    seen.add(rel)
         self.assertEqual(missing, [])
+        self.assertGreater(len(seen), 40)  # it did walk the test folders
+
+    def test_the_exempt_probe_still_exists(self):
+        """A probe that is renamed or deleted must not leave a standing exemption behind."""
+        for rel, name in PROBE_TESTS:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                self.assertIn("def %s(" % name, f.read())
+        for rel in PROBE_FILES:
+            self.assertTrue(os.path.exists(os.path.join(ROOT, rel)), rel)
+
+
+class TheScanner(unittest.TestCase):
+    """`unpaired` itself, on small sources: the ways a place can be missed, one by one."""
+    ONE = "def f():\n    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, **GIT_ISOLATION)\n"
+    BARE = "def g():\n    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull)\n"
+
+    def test_a_place_that_names_the_isolation_is_fine(self):
+        self.assertEqual(unpaired(self.ONE), [])
+
+    def test_a_place_without_it_is_reported_with_its_line(self):
+        self.assertEqual(len(unpaired(self.BARE, "a.py")), 1)
+        self.assertIn("a.py line 2", unpaired(self.BARE, "a.py")[0])
+
+    def test_one_place_missing_is_not_hidden_by_an_extra_mention_elsewhere_in_the_file(self):
+        extra = "def h():\n    a = hermetic_env()\n    b = hermetic_env()\n    c = hermetic_env()\n"
+        self.assertEqual(len(unpaired(self.ONE + extra + self.BARE)), 1)
+
+    def test_a_variable_added_afterwards_is_paired_by_its_own_function_only(self):
+        add = "def k():\n    env = hermetic_env()\n    env['GIT_CONFIG_GLOBAL'] = 'x'\n"
+        self.assertEqual(unpaired(add), [])
+        loose = "def k2():\n    env = {}\n    env['GIT_CONFIG_GLOBAL'] = 'x'\n"
+        self.assertEqual(len(unpaired(add + loose)), 1)  # k's hermetic_env does not cover k2
+        twice = add + "    env['GIT_CONFIG_NOSYSTEM'] = '1'\n"
+        self.assertEqual(len(unpaired(twice)), 1)  # one isolation, two places
+
+    def test_settings_written_into_the_repository_pair_one_place_of_that_function(self):
+        src = ("def setUp(self):\n    env = dict(os.environ, GIT_CONFIG_GLOBAL='x')\n"
+               "    for a in (['config', 'maintenance.auto', 'false'], ['config', 'gc.auto', '0']):\n        run(a)\n")
+        self.assertEqual(unpaired(src), [])
+        half = src.replace("['config', 'gc.auto', '0']", "['config', 'x', '0']")
+        self.assertEqual(len(unpaired(half)), 1)
+        two = src.replace("    for a", "    other = dict(GIT_CONFIG_NOSYSTEM='1')\n    for a")
+        self.assertEqual(len(unpaired(two)), 1)
+
+    def test_a_comment_or_an_import_is_not_a_place(self):
+        self.assertEqual(unpaired("# GIT_CONFIG_GLOBAL\nfrom helpers import GIT_ISOLATION\n"), [])
+        self.assertEqual(unpaired("def f():\n    # GIT_CONFIG_GLOBAL is set below\n    x = 1\n"), [])
+
+    def test_a_hand_written_count_needs_both_settings(self):
+        one = "E = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'maintenance.auto'}\n"
+        self.assertEqual(len(unpaired(one)), 1)
+        both = one.replace("}", ", 'GIT_CONFIG_KEY_1': 'gc.auto'}")
+        self.assertEqual(unpaired(both), [])
+
+    def test_a_probe_is_exempt_by_file_and_name_only(self):
+        src = "def test_p():\n    env = dict(GIT_CONFIG_GLOBAL='x')\n"
+        self.assertEqual(unpaired(src, "t.py", {("t.py", "test_p")}), [])
+        self.assertEqual(len(unpaired(src, "t.py", {("other.py", "test_p")})), 1)
+        self.assertEqual(len(unpaired(src, "t.py", {("t.py", "test_q")})), 1)
 
 
 if __name__ == "__main__":
