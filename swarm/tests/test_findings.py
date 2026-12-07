@@ -262,6 +262,38 @@ class C12TaskRecordCreate(unittest.TestCase):
         waited = sum(c.args[0] for c in sleep.call_args_list)
         self.assertTrue(0 < waited < 4, "a short, bounded wait: %s s" % waited)
 
+    def stale_broken(self, age):
+        """An empty record file last written AGE seconds ago, and the clock of gitprep set to a fixed 'now'."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        open(self.path, "w").close()
+        now = 1_000_000_000.0
+        os.utime(self.path, (now - age, now - age))
+        return mock.patch.object(gitprep, "_now", lambda: now)
+
+    def test_a_record_that_has_been_broken_for_a_while_is_not_waited_for(self):
+        """fix3 review R2: a record cut off long ago stays broken, and every all_records() used to wait the whole
+        schedule (about 0.8 s) at it again. Only a file that was just written can still be in the middle of it."""
+        with self.stale_broken(age=3600), mock.patch.object(gitprep.time, "sleep") as sleep:
+            self.assertEqual(gitprep.all_records(), [])
+            with self.assertRaises(ValueError):
+                gitprep.load_record(self.CDIR, self.TASK)
+        self.assertEqual(sleep.call_count, 0)
+
+    def test_a_record_written_just_now_is_read_again_the_whole_schedule(self):
+        with self.stale_broken(age=0.5), mock.patch.object(gitprep.time, "sleep") as sleep:
+            self.assertEqual(gitprep.all_records(), [])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(gitprep.READ_WAITS))
+
+    def test_a_record_stops_being_waited_for_once_it_is_old_enough(self):
+        """The age is looked at again after each wait: a clock that moves on ends the retries early."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        open(self.path, "w").close()
+        mtime = os.stat(self.path).st_mtime
+        ticks = iter([mtime + 0.1, mtime + 0.2, mtime + gitprep.FRESH_FOR + 1, mtime + 100, mtime + 100, mtime + 100])
+        with mock.patch.object(gitprep, "_now", lambda: next(ticks)), mock.patch.object(gitprep.time, "sleep") as sleep:
+            self.assertEqual(gitprep.all_records(), [])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(gitprep.READ_WAITS[:2]))
+
 
 @helpers.needs_tmux
 class F3OrphanedWorkers(helpers.Fixture):

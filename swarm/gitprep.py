@@ -449,17 +449,24 @@ def record_path(cdir, task_id):
 
 
 READ_WAITS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4)  # between tries at a record that does not parse: under a second
+FRESH_FOR = 2.0  # seconds: a record file older than this that does not parse is broken, not being written
+
+
+def _now():
+    return time.time()
 
 
 def _read_json(path):
     """The JSON of a record file. Where the disk cannot hard link, a new record is written in place
-    (_create_record), so a reader can find it empty or half written: look again a few times first."""
+    (_create_record), so a reader can find it empty or half written: look again a few times first, but only
+    while the file is young (FRESH_FOR): a record cut off long ago stays broken, and waiting at it would slow every
+    caller of all_records() down by the whole schedule for as long as the file lies there."""
     for wait in READ_WAITS + (None,):
         try:
             with open(path, encoding="utf-8") as f:
                 return json.load(f)
         except ValueError:
-            if wait is None:
+            if wait is None or _now() - os.stat(path).st_mtime > FRESH_FOR:
                 raise
             time.sleep(wait)
 
