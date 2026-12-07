@@ -3,7 +3,9 @@ with a valid session and CSRF header), the editor's routes, foreign Host/Origin,
 import http.client
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -135,6 +137,75 @@ class Web(unittest.TestCase):
 
     def test_listens_on_loopback_only(self):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
+
+ROUND_JS = os.path.join(os.path.dirname(HERE), "mdserver", "static", "round.js")
+PAUSE = {"paused_at": "2026-12-03T01:02:03Z", "mode": "finish-block", "resume_order": ["start beta"]}
+
+# round.js run on a minimal page: every element is an inert object, fetch answers from CASES[scenario].
+NODE_PAGE = r"""
+const fs = require("fs");
+const code = fs.readFileSync(process.argv[1], "utf8");
+const board = JSON.parse(process.argv[2]), status = JSON.parse(process.argv[3]);
+const els = {};
+function el(id) {
+  const e = { id, hidden: false, textContent: "", className: "", title: "", children: [],
+    appendChild(c) { this.children.push(c); return c; },
+    addEventListener() {},
+    querySelector() { return el(id + ">x"); } };
+  return e;
+}
+global.document = {
+  getElementById(id) { return els[id] || (els[id] = el(id)); },
+  createElement() { return el("new"); },
+};
+global.fetch = async (path) => {
+  const d = path === "/api/round/board" ? board : status;
+  return { ok: !d.error, status: d.error ? 500 : 200, json: async () => d };
+};
+new Function(code)();
+(async () => {
+  for (let i = 0; i < 200 && !document.getElementById("state").textContent.startsWith("updated") && !document.getElementById("error").textContent; i++)
+    await new Promise((r) => setTimeout(r, 5));
+  const p = document.getElementById("paused");
+  console.log(JSON.stringify({ hidden: p.hidden, text: p.textContent }));
+})();
+"""
+
+
+class RoundJsShowsThePause(unittest.TestCase):
+    """round.js must draw the pause banner from the board AND from every status refresh. (The page cannot be
+    reached by a browser here, so the script is run by node on an inert page when node exists; the source
+    check below runs everywhere.)"""
+
+    def test_both_loads_hand_the_pause_to_renderPause(self):
+        with open(ROUND_JS, encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(len(re.findall(r"^\s*function renderPause\(", src, re.M)), 1)
+        calls = re.findall(r"\brenderPause\((\w+)\.pause\)", src)
+        self.assertEqual(sorted(calls), ["b", "s"], "the board load and the status refresh each draw the pause")
+        self.assertRegex(src, r"(?s)const b = await get\(\"/api/round/board\"\);(?:(?!\bawait\b).)*?renderPause\(b\.pause\)")
+        self.assertRegex(src, r"const s = await get\(\"/api/round/status\"\);\s*renderPause\(s\.pause\)")
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_banner_follows_the_pause_of_the_board_and_of_the_status(self):
+        board = {"lanes": [], "round": {}, "decisions": [], "collect": None}
+        status = {"lanes": []}
+        for name, b, s, shown in (
+                ("only the board says paused (the status request fails)", dict(board, pause=PAUSE), {"error": "no tmux"}, True),
+                ("only the status says paused", dict(board, pause=None), dict(status, pause=PAUSE), True),
+                ("both say paused", dict(board, pause=PAUSE), dict(status, pause=PAUSE), True),
+                ("neither says paused", dict(board, pause=None), dict(status, pause=None), False)):
+            with self.subTest(name):
+                p = subprocess.run(["node", "-e", NODE_PAGE, "--", ROUND_JS, json.dumps(b), json.dumps(s)],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                got = json.loads(p.stdout)
+                self.assertEqual(got["hidden"], not shown, got)
+                if shown:
+                    self.assertIn("已暂停（2026-12-03T01:02:03Z", got["text"])
+                    self.assertIn("1. start beta", got["text"])
+                else:
+                    self.assertEqual(got["text"], "")
 
 
 if __name__ == "__main__":
