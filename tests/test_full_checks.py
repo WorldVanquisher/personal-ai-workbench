@@ -2,6 +2,7 @@
 
 Every case builds a throwaway repository whose tools are stubs, so no real suite runs here."""
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "full_checks.py")
@@ -441,6 +443,39 @@ class FullChecks(unittest.TestCase):
                 self.assertNotIn("Traceback", err)
                 self.assertIn("interrupted", err)
                 self.assert_gone(child)
+
+    def test_a_signal_remembered_before_a_step_started_stops_that_step_at_once(self):
+        # The window between "no step is running" (a signal is only remembered) and the first line of run() that
+        # may raise: a signal that came while the step was being started. A pipe cannot hold the tool inside that
+        # window on purpose (a blocked write frees a whole page at a time), so run() is called here directly.
+        spec = importlib.util.spec_from_file_location("full_checks_under_test", TOOL)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        self.addCleanup(lambda: (tool.PENDING.clear(), tool.ARMED.__setitem__(0, False)))
+        sleeper = [sys.executable, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(60)"]
+        log = os.path.join(self.tmp, "window.log")
+
+        # 1. nothing armed: the handler only remembers the signal
+        tool.ARMED[0] = False
+        tool.interrupt(signal.SIGTERM, None)
+        self.assertEqual(tool.PENDING, [signal.SIGTERM])
+        # 2. the step is then started: run() must raise, stop the step and its group, and not wait 60 seconds
+        started, real_popen = [], subprocess.Popen
+
+        def popen(*a, **k):
+            started.append(real_popen(*a, **k))
+            return started[-1]
+        t0 = time.time()
+        with mock.patch.object(tool.subprocess, "Popen", popen), self.assertRaises(KeyboardInterrupt):
+            tool.run(sleeper, self.tmp, dict(os.environ), log, 120)
+        self.assertLess(time.time() - t0, 30)
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].poll(), "the step is still running")
+        self.assert_gone(started[0].pid)
+        self.assertFalse(tool.ARMED[0])
+        # 3. without a remembered signal the same call waits for the step (here: it ends by its timeout)
+        tool.PENDING.clear()
+        self.assertEqual(tool.run(sleeper, self.tmp, dict(os.environ), log, 1), "timeout after 1s")
 
     def assert_gone(self, pid):
         for _ in range(50):

@@ -8,6 +8,7 @@ also rolled a handed-off lane over to a new task.
 
 Fakes only (fake Claude on an isolated tmux server)."""
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -62,7 +63,9 @@ class Message(unittest.TestCase):
         self.assertIn("remove handed_off_from", hint)
         self.assertIn("`## Continuation from` section", hint)
         self.assertIn("`<!-- pai-continuation`", hint)
-        self.assertIn(continuation.MARK, "<!-- pai-continuation v1")  # the marker line the hint points at
+        # the marker line the hint points at is the one the section really ends with: take the text from the hint
+        hint_marker = re.search(r"`(<!-- pai-continuation[^`]*)`", hint).group(1)
+        self.assertTrue(block.rstrip().splitlines()[-1].startswith(hint_marker), block.rstrip().splitlines()[-1])
         self.assertNotIn("pai run --continue", hint)
 
     def test_the_hint_for_a_note_not_yet_continued_or_continued_from_an_older_marker(self):
