@@ -64,8 +64,7 @@ class PaneReadsPidZero(helpers.Fixture):
             f.write(WRAPPER % {"python": sys.executable, "tmux": shutil.which("tmux"), "plan": self.plan,
                                "dead": DEAD, "status": STATUS, "pid": PID})
         os.chmod(wrapper, 0o755)
-        self.m = self.manifest(lanes=("one",), command=["sh", "-c", 'sleep 1.5; exec "$@"', "sh", sys.executable, helpers.FAKE_RC,
-                                                          "--remote-control", "--name", "{name}"])  # EXPERIMENT: a slow start
+        self.m = self.manifest(lanes=("one",))
         self.up_and_verified()
         self.pid = self.starts(1)[0]["pid"]
         self.env["PAI_SWARM_TMUX"] = wrapper
