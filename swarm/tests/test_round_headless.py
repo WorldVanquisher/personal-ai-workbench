@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -37,11 +38,21 @@ if b.get("nohup"):
 if b.get("tmux"):  # a tmux server whose socket lies in the run's own TMPDIR
     subprocess.run(["tmux", "new-session", "-d", "sleep 300"], check=True)  # the socket goes to TMUX_TMPDIR
     pids["tmux"] = int(subprocess.run(["tmux", "display-message", "-p", "#{pid}"], capture_output=True, text=True).stdout)
+if b.get("write"):  # work in the worktree that has not been committed
+    with open(os.path.join(os.getcwd(), b["write"]), "w") as f:
+        f.write("work in progress\\n")
+if b.get("err"):
+    print(b["err"], file=sys.stderr, flush=True)
 if b.get("scratch"):
     with open(os.path.join(os.environ["TMPDIR"], "scratch.txt"), "w") as f:
         f.write("x")
 with open(os.path.join(d, "pids.json"), "w") as f:
     json.dump(pids, f)
+if b.get("note_term"):  # a claude that gets SIGTERM and says so before it goes
+    def on_term(signum, frame):
+        open(os.path.join(d, "got-term"), "w").close()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, on_term)
 if b.get("ignore_term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(b.get("sleep", 0))
@@ -198,7 +209,7 @@ class Headless(L2Fixture):
 
     # ---- X2: the run's own processes and temp folder -------------------------------------------------------------
     def pids(self):
-        return json.load(open(os.path.join(self.fake, "pids.json")))
+        return json.loads(read_text(os.path.join(self.fake, "pids.json")))
 
     @staticmethod
     def alive(pid):
@@ -254,6 +265,80 @@ class Headless(L2Fixture):
         self.assertEqual(code, 1, out + err)
         self.assertFalse(self.alive(self.pids()["setsid"]))
         self.assertGreaterEqual(self.lane()["events"][-1]["reaped"]["processes"], 1)
+
+    # ---- X3: a timeout or an interrupt ends the run in two steps and leaves a partial report -------------------------
+    def timed_out(self, grace, **b):
+        self.behave(sleep=60, write="wip.txt", err="reading the code", setsid=True, **b)
+        cp = os.path.join(self.lane()["handoff_dir"], "cp-0001")
+        os.makedirs(cp, exist_ok=True)
+        t0 = time.time()
+        code, out, err = self.go("--max-budget-usd", "1", "--timeout", "1", "--grace", str(grace), "--write")
+        return code, out + err, time.time() - t0
+
+    def partial_of(self):
+        ev = self.lane()["events"][-1]
+        self.assertTrue(ev.get("partial"), ev)
+        self.assertTrue(os.path.isfile(ev["partial"]), ev["partial"])
+        self.assertTrue(ev["partial"].endswith(".partial.md"))
+        self.assertEqual(os.path.dirname(ev["partial"]), os.path.dirname(ev["output"]))
+        self.assertEqual(os.path.basename(ev["partial"])[:-len(".partial.md")], os.path.basename(ev["output"])[:-len(".json")])
+        return ev, read_text(ev["partial"])
+
+    def test_a_claude_that_obeys_term_ends_at_once_and_leaves_a_partial_report(self):
+        code, text, took = self.timed_out(20, note_term=True)
+        self.assertTrue(os.path.exists(os.path.join(self.fake, "got-term")), "claude was sent SIGTERM first")
+        self.assertEqual(code, 1, text)
+        self.assertLess(took, 12, "SIGTERM ended claude; the 20 s grace must not be waited out")
+        ev, md = self.partial_of()
+        self.assertEqual((ev["stopped"], ev["stop_signal"]), ("timeout after 1s", "SIGTERM"))
+        for want in ("timeout after 1s", "SIGTERM", "wip.txt", "git status --porcelain", "git diff --stat", "cp-0001",
+                     "reading the code", "sleep 300", "reaped"):
+            self.assertIn(want, md)
+        self.assertIn(rnd.load_round(self.file)["base_sha"][:12], md)
+        self.assertIn("partial", text)
+
+    def test_a_claude_that_ignores_term_is_killed_after_the_grace(self):
+        code, text, took = self.timed_out(2, ignore_term=True)
+        self.assertEqual(code, 1, text)
+        self.assertGreaterEqual(took, 3, "the run is timed out at 1 s and given 2 s more")
+        self.assertLess(took, 15)
+        ev, md = self.partial_of()
+        self.assertEqual(ev["stop_signal"], "SIGKILL")
+        self.assertIn("SIGKILL", md)
+
+    def test_an_interrupt_leaves_a_partial_report_too_and_a_normal_end_does_not(self):
+        self.behave()
+        self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 0)
+        self.assertFalse([f for f in os.listdir(os.path.join(self.lane()["work_dir"], "headless")) if "partial" in f])
+        self.assertNotIn("partial", self.lane()["events"][-1])
+        self.behave(exit=3)  # a failure of claude's own is not a timeout or an interrupt
+        self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 1)
+        self.assertFalse([f for f in os.listdir(os.path.join(self.lane()["work_dir"], "headless")) if "partial" in f])
+
+    def test_terminating_the_command_leaves_a_partial_report(self):
+        import signal
+        self.behave(sleep=60, write="wip.txt")
+        p = subprocess.Popen([sys.executable, "-B", rnd.__file__, "launch", "alpha", "--round-file", self.file, "--headless",
+                              "--max-budget-usd", "1", "--write"], env=dict(os.environ), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.addCleanup(p.kill)
+        deadline = time.time() + 20
+        while time.time() < deadline and not self.calls():
+            time.sleep(0.05)
+        self.assertTrue(self.calls(), "claude did not start")
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=45)
+        ev, md = self.partial_of()
+        self.assertEqual(ev["stopped"], "interrupted")
+        self.assertIn("interrupted", md)
+
+    def test_grace_is_a_headless_option_and_must_not_be_negative(self):
+        code, out, err = self.go("--max-budget-usd", "1", "--grace", "-1")
+        self.assertEqual(code, 2, out + err)
+        code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, "--grace", "5")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("--headless", err)
 
     def test_a_timeout_kills_the_run(self):
         self.behave(sleep=30)

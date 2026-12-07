@@ -26,8 +26,13 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            (SIGTERM, then SIGKILL; never matched by name or command line), tmux servers whose socket lies in that TMPDIR
            are stopped with `tmux -S <that socket> kill-server`, and the folders (exact paths this run made) are
            removed. The count goes into the run's record ("reaped" in ROUND.json events and usage.jsonl)
-  ending   Ctrl-C, SIGTERM, SIGHUP or --timeout kill claude's process group; a SIGKILL of this command cannot be
-           caught and leaves claude running
+  ending   Ctrl-C, SIGTERM, SIGHUP or --timeout send SIGTERM to claude's process group, wait --grace SECONDS (default 30,
+           0 = none) for it to go, then SIGKILL what is left (a second interrupt skips the wait). A SIGKILL of this
+           command cannot be caught and leaves claude running
+  partial  after a timeout or an interrupt, whatever claude wrote: <work_dir>/headless/<run name>.partial.md: the reason,
+           the time used, the signal that ended it, the worktree's `git status --porcelain` and `git diff --stat` against
+           the round's base, the newest checkpoint, the tail of the .err file and what the reaping ended. The run's
+           record ("partial" in ROUND.json events) points at it. A normal end writes none
 
 Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
 claude obeys the hooks and the cap, and what it may do in the chosen permission mode, is for the owner to try.
@@ -48,6 +53,8 @@ import round_launch as rl
 import round_pause
 
 DEFAULT_TIMEOUT = 7200.0
+DEFAULT_GRACE = 30.0
+ERR_TAIL = 4000  # bytes of the .err file kept in a partial report
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
 AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")  # the caller's session, not the lane's
 CONTINUE = "继续：先读你工作目录里的 STATUS.md 和最新 checkpoint 的 RESTART.md（有的话），从停下的地方接着做，直到每个条目都是 done、prototype、blocked 或 owner-only，然后封存 final。无人值守，不要提问，问题写进交接。"
@@ -159,6 +166,79 @@ def reap(run_id, tmpdir, grace=REAP_GRACE, tmux_dir=None):
             shutil.rmtree(d, ignore_errors=True)
     rec["tmpdir_removed"] = not any(os.path.lexists(d) for d in [tmpdir] + extra)
     return rec
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def terminate(p, grace):
+    """SIGTERM to claude's process group, up to `grace` seconds for the whole group to go, then SIGKILL. Returns the
+    last signal needed: "SIGTERM" or "SIGKILL". A further interrupt during the wait goes straight to SIGKILL."""
+    used = "SIGTERM"
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        return used
+    deadline = time.time() + max(grace, 0)
+    try:
+        while time.time() < deadline:
+            p.poll()  # reaps the leader, so that an empty group is seen as gone
+            if not group_alive(p.pid):
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        pass
+    p.poll()
+    if group_alive(p.pid):
+        used = "SIGKILL"
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    p.wait()
+    return used
+
+
+def git_text(cwd, *args):
+    try:
+        r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+        return (r.stdout + r.stderr).rstrip() if r.returncode == 0 or r.stdout else "(git failed: %s)" % r.stderr.strip()[:200]
+    except (OSError, subprocess.SubprocessError) as e:
+        return "(git not run: %s)" % e
+
+
+def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grace):
+    """<run name>.partial.md: what a timed-out or interrupted run leaves. Written whether or not claude left a result."""
+    cp = rl.rs.latest_checkpoint(ln.get("handoff_dir") or "")
+    try:
+        with open(err_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - ERR_TAIL))
+            tail = f.read().decode("utf-8", "replace").strip()
+    except OSError:
+        tail = ""
+    base = r.get("base_sha") or "HEAD"
+    ended = reaped.get("ended") or []
+    lines = ["# Partial report of an unfinished headless run", "",
+             "- lane: %s" % ln["name"], "- reason: %s" % why, "- time used: %.1f s" % seconds,
+             "- ended with: %s (SIGTERM first, %g s of grace)" % (signal_used, grace),
+             "- newest checkpoint: %s" % (cp["name"] if cp else "none"),
+             "- base: %s" % base[:12], "",
+             "## git status --porcelain (%s)" % ln["worktree"], "", "```", git_text(ln["worktree"], "status", "--porcelain") or "(clean)", "```", "",
+             "## git diff --stat %s" % base[:12], "", "```", git_text(ln["worktree"], "diff", "--stat", base) or "(no tracked change)", "```", "",
+             "## .err (last %d bytes)" % ERR_TAIL, "", "```", tail or "(empty)", "```", "",
+             "## reaped after the run (%d process(es), %d tmux server(s); private TMPDIR %s)" % (
+                 reaped.get("processes", 0), reaped.get("tmux_servers", 0),
+                 "removed" if reaped.get("tmpdir_removed") else "NOT removed"), ""]
+    lines += ["- pid %s: %s" % (x["pid"], x["cmd"]) for x in ended] or ["(nothing was left)"]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def budget_of(a, cfg):
@@ -349,6 +429,10 @@ def launch(r, ln, a, cfg, log):
         raise rnd.RoundError("the worktree %s is missing; pai round new %s %s --write creates it" % (
             ln["worktree"], r["project"], r["round"]))
     budget, budget_from = budget_of(a, cfg)
+    grace = getattr(a, "grace", None)
+    grace = DEFAULT_GRACE if grace is None else grace
+    if isinstance(grace, bool) or not isinstance(grace, (int, float)) or not 0 <= grace < float("inf"):
+        raise rnd.RoundError("--grace %r: a number of seconds, 0 or more" % (grace,))
     log("pai round launch %s --headless%s" % (ln["name"], "" if a.write else "  (preview: add --write)"))
     round_pause.preview_note(r, "launch --headless --write", log)
     add_dirs, l2_refused = rl.l2_gate(r, ln, log, a.allow_stale_l2)
@@ -398,7 +482,7 @@ def launch(r, ln, a, cfg, log):
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
                                         "effort": st["effort"], "guard": gpath, "output": out_path})
         log("  running  (output %s)" % out_path)
-        started, why = time.time(), None
+        started, why, used = time.time(), None, None
         with os.fdopen(fd, "w+b") as out, open(err_path, "wb") as err:
             try:
                 p = subprocess.Popen(argv, cwd=ln["worktree"], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
@@ -416,16 +500,22 @@ def launch(r, ln, a, cfg, log):
                 code = p.returncode
             except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:
                 why = "interrupted" if isinstance(e, KeyboardInterrupt) else "timeout after %gs" % a.timeout
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                p.wait()
+                used = terminate(p, grace)
                 code = p.returncode
-            finally:
-                for s, h_ in old.items():
-                    signal.signal(s, h_)
+            finally:  # the clean-up below takes a few seconds and must not be cut short by the caller's SIGTERM
+                for s in old:
+                    signal.signal(s, signal.SIG_IGN)
             reaped = reap(run_id, tmpdir, tmux_dir=tmux_dir)
+            partial = None
+            if why:
+                partial = os.path.join(folder, run_name + ".partial.md")
+                try:
+                    write_partial(r, ln, partial, why, time.time() - started, used, err_path, reaped, grace)
+                except OSError as e:
+                    log("  NOT WRITTEN  %s: %s" % (partial, e.strerror or e))
+                    partial = None
+            for s, h_ in old.items():
+                signal.signal(s, h_)
             # read from the open file, not by its name: the folder may have been taken away while claude worked (J17)
             out.flush()
             out.seek(0)
@@ -436,6 +526,8 @@ def launch(r, ln, a, cfg, log):
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
                  "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
                  "reaped_ended": reaped["ended"]}
+        if why:
+            entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
     log("  ended    exit %s%s%s" % (code, ", %s" % why if why else "", ", %s" % res["subtype"] if res.get("subtype") else ""))
     log("  cost     this run %s; lane total %.4f USD%s" % (
@@ -443,6 +535,8 @@ def launch(r, ln, a, cfg, log):
         " + %d run(s) of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else ""))
     log("  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
         reaped["processes"], reaped["tmux_servers"], "removed" if reaped["tmpdir_removed"] else "NOT removed: " + tmpdir))
+    if entry.get("partial"):
+        log("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
     if failed:
         log("  NOT OK   read %s and %s" % (out_path, err_path))
         return 1

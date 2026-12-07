@@ -967,6 +967,8 @@ def parser():
                     "max_budget_usd under [headless] in round.toml)")
     la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
+    la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "
+                    "SIGKILL of the run (default 30)")
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
     nx.add_argument("--round-file")
