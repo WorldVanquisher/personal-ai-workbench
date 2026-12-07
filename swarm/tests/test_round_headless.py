@@ -3,6 +3,7 @@ budget cap and records the cost. A stand-in claude written by the test; no model
 import json
 import os
 import stat
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -14,17 +15,35 @@ from test_round_new import needs_git, rnd  # noqa: E402
 import round_collect  # noqa: E402
 
 FAKE = '''#!%s
-import json, os, sys, time
+import json, os, signal, subprocess, sys, time
 d = os.environ["FAKE_HEADLESS"]
 text = sys.stdin.read()
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": text,
-                        "agent_env": sorted(k for k in os.environ if k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}) + "\\n")
+                        "agent_env": sorted(k for k in os.environ if k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")),
+                        "tmpdir": os.environ.get("TMPDIR"), "run_id": os.environ.get("PAI_RUN_ID"),
+                        "tmux_tmpdir": os.environ.get("TMUX_TMPDIR")}) + "\\n")
 b = {}
 if os.path.exists(os.path.join(d, "behavior.json")):
     b = json.load(open(os.path.join(d, "behavior.json")))
 if b.get("move"):  # a folder taken away while the run is going: [from, to]
     os.rename(*b["move"])
+pids = {}
+if b.get("setsid"):  # a child that leaves claude's process group, as a test run's helper may
+    pids["setsid"] = subprocess.Popen(["sleep", "300"], start_new_session=True).pid
+if b.get("nohup"):
+    pids["nohup"] = subprocess.Popen(["nohup", "sleep", "300"], start_new_session=True, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL).pid
+if b.get("tmux"):  # a tmux server whose socket lies in the run's own TMPDIR
+    subprocess.run(["tmux", "new-session", "-d", "sleep 300"], check=True)  # the socket goes to TMUX_TMPDIR
+    pids["tmux"] = int(subprocess.run(["tmux", "display-message", "-p", "#{pid}"], capture_output=True, text=True).stdout)
+if b.get("scratch"):
+    with open(os.path.join(os.environ["TMPDIR"], "scratch.txt"), "w") as f:
+        f.write("x")
+with open(os.path.join(d, "pids.json"), "w") as f:
+    json.dump(pids, f)
+if b.get("ignore_term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(b.get("sleep", 0))
 if not b.get("silent"):
     print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
@@ -176,6 +195,65 @@ class Headless(L2Fixture):
         self.assertEqual(code, 1, out + err)
         self.assertIn("error_max_budget_usd", out)
         self.assertEqual(self.lane()["headless"]["usd"], 1.01)
+
+    # ---- X2: the run's own processes and temp folder -------------------------------------------------------------
+    def pids(self):
+        return json.load(open(os.path.join(self.fake, "pids.json")))
+
+    @staticmethod
+    def alive(pid):
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                return f.read().rpartition(")")[2].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def test_a_run_gets_a_private_tmpdir_and_a_run_marker_and_nothing_is_left(self):
+        self.behave(scratch=True)
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 0, out + err)
+        (call,) = self.calls()
+        ln = self.lane()
+        folder = os.path.join(ln["work_dir"], "headless")
+        self.assertEqual(os.path.dirname(call["tmpdir"]), folder)
+        self.assertTrue(call["tmpdir"].endswith(".tmp"))
+        self.assertTrue(call["tmux_tmpdir"])
+        self.assertTrue(call["run_id"])
+        self.assertFalse(os.path.exists(call["tmpdir"]), "the run's own TMPDIR is removed when it ends")
+        self.assertEqual(ln["events"][-1]["reaped"]["tmpdir_removed"], True)
+        self.assertEqual(os.path.basename(call["tmpdir"])[:-4], os.path.basename(ln["events"][-1]["output"])[:-5])
+
+    def test_children_that_left_the_process_group_and_a_tmux_server_are_reaped(self):
+        import shutil
+        if not shutil.which("tmux"):
+            self.skipTest("no tmux")
+        self.behave(setsid=True, nohup=True, tmux=True)
+        mine = subprocess.Popen(["sleep", "300"], env={k: v for k, v in os.environ.items() if k != "PAI_RUN_ID"})
+        self.addCleanup(mine.wait)
+        self.addCleanup(mine.kill)  # cleanups run last-in first-out: kill, then wait
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 0, out + err)
+        ids = self.pids()
+        for name, pid in ids.items():
+            self.assertFalse(self.alive(pid), "%s (pid %d) is still running" % (name, pid))
+        self.assertTrue(self.alive(mine.pid), "a process without the run's marker must not be touched")
+        reaped = self.lane()["events"][-1]["reaped"]
+        self.assertGreaterEqual(reaped["processes"], 2)  # setsid, nohup; the tmux server is stopped by its socket
+        self.assertEqual(reaped["tmux_servers"], 1)
+        call = self.calls()[-1]
+        self.assertFalse(os.path.exists(call["tmpdir"]))
+        # the test folder is too deep for a tmux socket, so the run made a short folder of its own, and removed it
+        self.assertNotEqual(call["tmux_tmpdir"], call["tmpdir"])
+        self.assertFalse(os.path.exists(call["tmux_tmpdir"]))
+        self.assertEqual(reaped["tmux_tmpdir"], call["tmux_tmpdir"])
+        self.assertIn("reaped", out)
+
+    def test_a_timeout_also_reaps_what_claude_left_behind(self):
+        self.behave(setsid=True, sleep=30)
+        code, out, err = self.go("--max-budget-usd", "1", "--timeout", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertFalse(self.alive(self.pids()["setsid"]))
+        self.assertGreaterEqual(self.lane()["events"][-1]["reaped"]["processes"], 1)
 
     def test_a_timeout_kills_the_run(self):
         self.behave(sleep=30)

@@ -19,6 +19,13 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   cost     `total_cost_usd` of claude's JSON result is added to <work_dir>/usage.jsonl (pai round budget reads it) and
            to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
   files    <work_dir>/headless/<UTC time>.json (claude's result) and .err
+  isolate  every run gets a private TMPDIR <work_dir>/headless/<run name>.tmp/ (and a TMUX_TMPDIR: the same, or a short
+           folder this run makes in /tmp when a tmux socket would not fit in the path) and PAI_RUN_ID=<lane>/<run
+           name> in its environment, which every child inherits. When the run ends (normally, by --timeout, by an
+           interrupt) the processes of this user whose /proc/PID/environ carries that exact PAI_RUN_ID are ended
+           (SIGTERM, then SIGKILL; never matched by name or command line), tmux servers whose socket lies in that TMPDIR
+           are stopped with `tmux -S <that socket> kill-server`, and the folders (exact paths this run made) are
+           removed. The count goes into the run's record ("reaped" in ROUND.json events and usage.jsonl)
   ending   Ctrl-C, SIGTERM, SIGHUP or --timeout kill claude's process group; a SIGKILL of this command cannot be
            caught and leaves claude running
 
@@ -28,7 +35,9 @@ claude obeys the hooks and the cap, and what it may do in the chosen permission 
 import contextlib
 import json
 import os
+import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -42,6 +51,114 @@ DEFAULT_TIMEOUT = 7200.0
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
 AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")  # the caller's session, not the lane's
 CONTINUE = "继续：先读你工作目录里的 STATUS.md 和最新 checkpoint 的 RESTART.md（有的话），从停下的地方接着做，直到每个条目都是 done、prototype、blocked 或 owner-only，然后封存 final。无人值守，不要提问，问题写进交接。"
+
+
+RUN_ID_VAR = "PAI_RUN_ID"
+REAP_GRACE = 3.0  # seconds between SIGTERM and SIGKILL for what a run left behind
+
+
+def marked_processes(run_id, proc="/proc"):
+    """[(pid, cmdline)] of this user's processes whose environment holds exactly PAI_RUN_ID=run_id. Matching is by that
+    marker only, never by a process name or a command line (the command line is read for the report only)."""
+    want = ("%s=%s" % (RUN_ID_VAR, run_id)).encode()
+    me, uid, found = os.getpid(), os.getuid(), []
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return found
+    for n in names:
+        if not n.isdigit() or int(n) == me:
+            continue
+        try:
+            if os.stat(os.path.join(proc, n)).st_uid != uid:
+                continue
+            with open(os.path.join(proc, n, "environ"), "rb") as f:
+                if want not in f.read().split(b"\0"):
+                    continue
+            with open(os.path.join(proc, n, "cmdline"), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        except OSError:
+            continue  # gone, or not ours to read
+        found.append((int(n), cmd))
+    return found
+
+
+def _alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def tmux_sockets(tmpdir):
+    """Sockets that lie under the run's TMPDIR: the only tmux servers the run may stop."""
+    found = []
+    for root, dirs, files in os.walk(tmpdir):
+        for n in dirs + files:
+            path = os.path.join(root, n)
+            try:
+                if stat.S_ISSOCK(os.lstat(path).st_mode):
+                    found.append(path)
+            except OSError:
+                pass
+    return found
+
+
+SOCKET_PATH_MAX = 100  # a unix socket path must fit in 107 bytes; tmux adds /tmux-UID/default to TMUX_TMPDIR
+
+
+def tmux_dir_for(tmpdir):
+    """Where tmux keeps its sockets for this run. The run's TMPDIR when a socket fits under it; otherwise (a deep work
+    folder) a short folder this run makes itself, since tmux would fail with "File name too long" there."""
+    if len(os.path.join(tmpdir, "tmux-%d" % os.getuid(), "default")) <= SOCKET_PATH_MAX:
+        return tmpdir, False
+    base = "/tmp" if os.path.isdir("/tmp") else None
+    import tempfile
+    return tempfile.mkdtemp(prefix="pai-tmux-", dir=base), True
+
+
+def reap(run_id, tmpdir, grace=REAP_GRACE, tmux_dir=None):
+    """End what the run left behind: tmux servers on sockets in its TMPDIR, then every process carrying its marker, then
+    the TMPDIR itself. Returns the record that goes into ROUND.json: counts and what was ended."""
+    rec = {"run_id": run_id, "processes": 0, "killed_by_term": 0, "killed_by_kill": 0, "tmux_servers": 0, "ended": [],
+           "tmpdir": tmpdir, "tmpdir_removed": False}
+    tmux = shutil.which("tmux")
+    extra = [tmux_dir] if tmux_dir and tmux_dir != tmpdir else []  # the short folder of tmux_dir_for, made by this run
+    if extra:
+        rec["tmux_tmpdir"] = tmux_dir
+    for sock in ([x for d in [tmpdir] + extra for x in tmux_sockets(d)] if tmux else []):
+        try:  # an exact socket path: never a bare `tmux kill-server`
+            if subprocess.run([tmux, "-S", sock, "kill-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0:
+                rec["tmux_servers"] += 1
+        except (OSError, subprocess.SubprocessError):
+            pass
+    procs = marked_processes(run_id)
+    for sig, key in ((signal.SIGTERM, "killed_by_term"), (signal.SIGKILL, "killed_by_kill")):
+        if sig == signal.SIGKILL:
+            deadline = time.time() + grace
+            while time.time() < deadline and any(_alive(p) for p, _ in procs):
+                time.sleep(0.05)
+        for pid, cmd in procs:
+            if not _alive(pid) or (pid, cmd) not in marked_processes(run_id):  # re-checked: the marker, not the number
+                continue
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                continue
+            rec[key] += 1
+    deadline = time.time() + 2
+    while time.time() < deadline and any(_alive(p) for p, _ in procs):
+        time.sleep(0.05)
+    rec["ended"] = [{"pid": p, "cmd": c[:200]} for p, c in procs if not _alive(p)]
+    rec["processes"] = len(rec["ended"])
+    rec["survivors"] = [p for p, _ in procs if _alive(p)]
+    for d in [tmpdir] + extra:  # exact paths this run made
+        if os.path.isdir(d) and not os.path.islink(d):
+            shutil.rmtree(d, ignore_errors=True)
+    rec["tmpdir_removed"] = not any(os.path.lexists(d) for d in [tmpdir] + extra)
+    return rec
 
 
 def budget_of(a, cfg):
@@ -272,6 +389,12 @@ def launch(r, ln, a, cfg, log):
         fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=".json", dir=folder)
         err_path = out_path[:-5] + ".err"
         env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+        run_name = os.path.basename(out_path)[:-5]
+        run_id = "%s/%s" % (ln["name"], run_name)
+        tmpdir = os.path.join(folder, run_name + ".tmp")
+        os.makedirs(tmpdir, mode=0o700, exist_ok=True)
+        tmux_dir, _short = tmux_dir_for(tmpdir)
+        env.update({"TMPDIR": tmpdir, "TMUX_TMPDIR": tmux_dir, RUN_ID_VAR: run_id})
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
                                         "effort": st["effort"], "guard": gpath, "output": out_path})
         log("  running  (output %s)" % out_path)
@@ -302,6 +425,7 @@ def launch(r, ln, a, cfg, log):
             finally:
                 for s, h_ in old.items():
                     signal.signal(s, h_)
+            reaped = reap(run_id, tmpdir, tmux_dir=tmux_dir)
             # read from the open file, not by its name: the folder may have been taken away while claude worked (J17)
             out.flush()
             out.seek(0)
@@ -310,12 +434,15 @@ def launch(r, ln, a, cfg, log):
         reported = float(reported) if isinstance(reported, (int, float)) and not isinstance(reported, bool) else None
         failed = bool(why) or code != 0 or not res or bool(res.get("is_error"))
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
-                 "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed}
+                 "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
+                 "reaped_ended": reaped["ended"]}
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
     log("  ended    exit %s%s%s" % (code, ", %s" % why if why else "", ", %s" % res["subtype"] if res.get("subtype") else ""))
     log("  cost     this run %s; lane total %.4f USD%s" % (
         "%.4f USD" % cost if cost is not None else "UNKNOWN (no result from claude)", h["usd"],
         " + %d run(s) of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else ""))
+    log("  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
+        reaped["processes"], reaped["tmux_servers"], "removed" if reaped["tmpdir_removed"] else "NOT removed: " + tmpdir))
     if failed:
         log("  NOT OK   read %s and %s" % (out_path, err_path))
         return 1
