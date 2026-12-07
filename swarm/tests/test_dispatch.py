@@ -209,7 +209,7 @@ class Submission(Base):
             self.assertIn(self.tag(lane), self.capture(lane), "the pasted tag is on screen ...")
         self.assertEqual(self.received(), [], "... but nothing was submitted")
         # The confirmation window (2 s) is over when pai says so, not after a fixed pause of the test's.
-        rows, code = self.wait_rows(lambda r: all(r[l]["dispatch"]["state"] == "unknown" for l in "ab"), timeout=60)
+        rows, code = self.wait_rows(lambda r: all(r[l]["dispatch"]["state"] == "unknown" for l in "ab"), timeout=15)
         self.assertEqual(code, 1)
         for lane in "ab":
             d = rows[lane]["dispatch"]
