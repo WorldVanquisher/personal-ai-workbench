@@ -116,6 +116,36 @@ class ReapWhenKilled(unittest.TestCase):
         self.assertEqual([pid for pid in servers if os.path.exists("/proc/%d" % pid)], [],
                          "the tmux server of a killed run is still running")
 
+    def test_a_killed_process_group_leaves_no_tmux_server_and_no_folder(self):
+        # A runner's timeout (tools/full_checks.py does it) kills the whole process group, not one pid: the reaper
+        # must not be in the group of the test process, or it dies with it and leaves the server behind.
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        sock = os.path.join(folder, "s")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        code = ("import os, subprocess, sys, time, unittest\n"
+                "sys.path.insert(0, %r)\nimport test_round_launch as t\n"
+                "case = unittest.TestCase()\nt.reap_when_killed(case, %r)\n"
+                "subprocess.run(['tmux', '-S', %r, '-f', os.devnull, 'new-session', '-d', 'sleep 120'], check=True)\n"
+                "time.sleep(120)\n" % (HERE, folder, sock))
+        p = subprocess.Popen([sys.executable, "-B", "-c", code], start_new_session=True)
+        self.addCleanup(p.wait)
+        for _ in range(100):  # the server is up when its socket exists
+            if os.path.exists(sock):
+                break
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(sock), "the test run never started its tmux server")
+        servers = [pid for pid, q in rs.processes().items() if "-S" in q["argv"] and sock in q["argv"]]
+        self.assertEqual(len(servers), 1, servers)
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in servers if os.path.exists("/proc/%d" % pid)])
+        os.killpg(p.pid, signal.SIGKILL)
+        for _ in range(100):
+            if not os.path.exists(folder) and not os.path.exists("/proc/%d" % servers[0]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(folder), "the folder of a killed process group was left behind")
+        self.assertFalse(os.path.exists("/proc/%d" % servers[0]), "the tmux server of a killed group is still running")
+
     def test_a_run_that_ends_normally_closes_the_reaper(self):
         folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
         self.addCleanup(shutil.rmtree, folder, True)
