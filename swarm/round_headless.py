@@ -234,6 +234,8 @@ def git_text(cwd, *args):
     try:
         # The worktree is the run's: its own config could name a program to run (core.fsmonitor) or a hooks folder, and
         # this runs as the launcher, outside the guard. Neither is wanted for a status and a diff stat.
+        # Not closed: a clean filter (filter.<name>.clean with a .gitattributes or .git/info/attributes entry) still runs
+        # when status compares a file whose timestamp moved; config can name programs this call does not switch off.
         r = subprocess.run(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C", cwd] + list(args),
                            capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))

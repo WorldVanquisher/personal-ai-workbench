@@ -516,14 +516,13 @@ class Headless(L2Fixture):
         self.assertEqual(after, before)
         self.assertNotEqual(after[signal.SIGTERM], signal.SIG_IGN)
 
-    def test_git_in_the_worktree_runs_no_program_its_own_config_names(self):  # R8
+    def test_git_in_the_worktree_does_not_run_its_fsmonitor_program(self):  # R8: core.fsmonitor and core.hooksPath only; a clean filter named in the config still runs (see git_text)
         import shutil
         import round_headless
         if not shutil.which("git"):
             self.skipTest("no git")
         wt = os.path.join(self.tmp, "wt-r8")
         mark = os.path.join(self.tmp, "fsmonitor-ran")
-        hook_mark = os.path.join(self.tmp, "hook-ran")
         os.makedirs(os.path.join(wt, ".githooks"))
         script = os.path.join(self.tmp, "fsm.sh")
         with open(script, "w") as f:
@@ -545,7 +544,6 @@ class Headless(L2Fixture):
             out = round_headless.git_text(wt, "status", "--porcelain")
         self.assertIn("new.txt", out)
         self.assertFalse(os.path.exists(mark), "git ran the core.fsmonitor program of the worktree's config")
-        self.assertFalse(os.path.exists(hook_mark))
         (argv,) = calls
         self.assertEqual(argv[:6], ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C"])
 
