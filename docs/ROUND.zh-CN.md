@@ -302,7 +302,7 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 ```
 
 - `claude --model M --effort E` 来自这条 lane 的 `model` / `effort`（LANES.toml），否则是 `[routing.lanes.<lane>]`，再否则是
@@ -374,7 +374,9 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
-| `--timeout` | 默认 7200 秒，超时杀掉整个进程组；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
+| `--timeout` | 默认 7200 秒，超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
+| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单） |
+| 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
 

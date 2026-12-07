@@ -57,10 +57,12 @@ DEFAULT_GRACE = 30.0
 ERR_TAIL = 4000  # bytes of the .err file kept in a partial report
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
 AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")  # the caller's session, not the lane's
+TMUX_VARS = ("TMUX", "TMUX_PANE")  # the caller's tmux server: with TMUX set, a tmux client ignores TMUX_TMPDIR and talks to it
 CONTINUE = "继续：先读你工作目录里的 STATUS.md 和最新 checkpoint 的 RESTART.md（有的话），从停下的地方接着做，直到每个条目都是 done、prototype、blocked 或 owner-only，然后封存 final。无人值守，不要提问，问题写进交接。"
 
 
 RUN_ID_VAR = "PAI_RUN_ID"
+MAX_SWEEPS = 5  # passes over /proc in reap()
 REAP_GRACE = 3.0  # seconds between SIGTERM and SIGKILL for what a run left behind
 
 
@@ -141,26 +143,32 @@ def reap(run_id, tmpdir, grace=REAP_GRACE, tmux_dir=None):
                 rec["tmux_servers"] += 1
         except (OSError, subprocess.SubprocessError):
             pass
-    procs = marked_processes(run_id)
-    for sig, key in ((signal.SIGTERM, "killed_by_term"), (signal.SIGKILL, "killed_by_kill")):
-        if sig == signal.SIGKILL:
-            deadline = time.time() + grace
-            while time.time() < deadline and any(_alive(p) for p, _ in procs):
-                time.sleep(0.05)
-        for pid, cmd in procs:
-            if not _alive(pid) or (pid, cmd) not in marked_processes(run_id):  # re-checked: the marker, not the number
-                continue
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                continue
-            rec[key] += 1
+    everyone = {}
+    for _sweep in range(MAX_SWEEPS):  # a survivor may start new children while it is being ended: look again
+        procs = marked_processes(run_id)
+        if not procs:
+            break
+        everyone.update(procs)
+        for sig, key in ((signal.SIGTERM, "killed_by_term"), (signal.SIGKILL, "killed_by_kill")):
+            if sig == signal.SIGKILL:
+                deadline = time.time() + grace
+                while time.time() < deadline and any(_alive(p) for p, _ in procs):
+                    time.sleep(0.05)
+            still = set(marked_processes(run_id))  # one look at /proc per step; re-checked: the marker, not the number
+            for pid, cmd in procs:
+                if not _alive(pid) or (pid, cmd) not in still:
+                    continue
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    continue
+                rec[key] += 1
     deadline = time.time() + 2
-    while time.time() < deadline and any(_alive(p) for p, _ in procs):
+    while time.time() < deadline and any(_alive(p) for p in everyone):
         time.sleep(0.05)
-    rec["ended"] = [{"pid": p, "cmd": c[:200]} for p, c in procs if not _alive(p)]
+    rec["ended"] = [{"pid": p, "cmd": c[:200]} for p, c in everyone.items() if not _alive(p)]
     rec["processes"] = len(rec["ended"])
-    rec["survivors"] = [p for p, _ in procs if _alive(p)]
+    rec["survivors"] = [p for p, _ in marked_processes(run_id)]  # a fresh look, not the list of the first one
     for d in [tmpdir] + extra:  # exact paths this run made
         if os.path.isdir(d) and not os.path.islink(d):
             shutil.rmtree(d, ignore_errors=True)
@@ -472,7 +480,7 @@ def launch(r, ln, a, cfg, log):
         import tempfile
         fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=".json", dir=folder)
         err_path = out_path[:-5] + ".err"
-        env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+        env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS + TMUX_VARS}
         run_name = os.path.basename(out_path)[:-5]
         run_id = "%s/%s" % (ln["name"], run_name)
         tmpdir = os.path.join(folder, run_name + ".tmp")
@@ -488,6 +496,8 @@ def launch(r, ln, a, cfg, log):
                 p = subprocess.Popen(argv, cwd=ln["worktree"], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                      start_new_session=True)
             except OSError as e:
+                for d in {tmpdir, tmux_dir}:  # the folders made above for a run that never started
+                    shutil.rmtree(d, ignore_errors=True)
                 raise rnd.RoundError("cannot start %s: %s" % (argv[0], e.strerror or e))
             release()  # claude is started: a pause may be written now, and it sees this run
             def stop(signum, frame):  # a caller that ends us (a tool's own time limit) must not leave claude running

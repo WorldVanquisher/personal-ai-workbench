@@ -358,7 +358,7 @@ prompt.
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -418,7 +418,9 @@ yourself). It is for a machine where nobody can answer an interactive window.
 | refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
 | record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
 | `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |
-| `--timeout` | default 7200 s; the process group is killed, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+| `--timeout` | default 7200 s; the process group gets SIGTERM, then SIGKILL after `--grace`, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+| `--grace` | default 30 s (0 = none): between SIGTERM and SIGKILL after a timeout or an interrupt; a second interrupt skips the wait. The run then writes `<time>.partial.md` (git status and diff against the base, newest checkpoint, `.err` tail, what was reaped) |
+| private TMPDIR | each run gets `<work_dir>/headless/<time>.tmp/` and `PAI_RUN_ID`; when it ends, processes of this user that carry that `PAI_RUN_ID` are ended, tmux servers whose socket is in it are stopped with `-S`, and the folder is removed. A process that clears its environment is not found |
 
 `pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
 real Claude Code honours the hooks and the cap, how it reports a resumed session's cost, and which commands it may run in that

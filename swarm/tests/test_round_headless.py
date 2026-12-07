@@ -23,7 +23,7 @@ with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": text,
                         "agent_env": sorted(k for k in os.environ if k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")),
                         "tmpdir": os.environ.get("TMPDIR"), "run_id": os.environ.get("PAI_RUN_ID"),
-                        "tmux_tmpdir": os.environ.get("TMUX_TMPDIR")}) + "\\n")
+                        "tmux_tmpdir": os.environ.get("TMUX_TMPDIR"), "tmux_env": [k for k in ("TMUX", "TMUX_PANE") if k in os.environ]}) + "\\n")
 b = {}
 if os.path.exists(os.path.join(d, "behavior.json")):
     b = json.load(open(os.path.join(d, "behavior.json")))
@@ -234,8 +234,43 @@ class Headless(L2Fixture):
         self.assertEqual(ln["events"][-1]["reaped"]["tmpdir_removed"], True)
         self.assertEqual(os.path.basename(call["tmpdir"])[:-4], os.path.basename(ln["events"][-1]["output"])[:-5])
 
+    def test_reap_ends_a_survivor_that_keeps_starting_children(self):
+        import round_headless
+        rid = "alpha/respawn-%d" % os.getpid()
+        env = dict(os.environ, **{round_headless.RUN_ID_VAR: rid})
+        loop = "trap '' TERM; while true; do sleep 300 & sleep 0.3; done"  # ignores TERM; its children ignore it too
+        p = subprocess.Popen(["bash", "-c", loop], env=env, start_new_session=True, stdout=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: [os.kill(x, 9) for x, _ in round_headless.marked_processes(rid)])
+        self.addCleanup(p.kill)
+        time.sleep(0.5)
+        tmp = os.path.join(self.tmp, "respawn.tmp")
+        os.makedirs(tmp)
+        rec = round_headless.reap(rid, tmp, grace=0.5)
+        self.assertEqual(round_headless.marked_processes(rid), [], "nothing of the run is left after reap()")
+        self.assertEqual(rec["survivors"], [])
+
+    def test_the_callers_tmux_variable_is_not_passed_on(self):
+        # with TMUX set a tmux client uses that server's socket and ignores TMUX_TMPDIR: the run would reach the caller's tmux
+        with mock.patch.dict(os.environ, {"TMUX": "/nonexistent/sock,1,0", "TMUX_PANE": "%1"}):
+            self.behave()
+            code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.calls()[-1]["tmux_env"], [])
+
+    def test_a_claude_that_cannot_start_leaves_no_folder_behind(self):
+        with mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": os.path.join(self.tmp, "no-such-claude")}):
+            code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertNotEqual(code, 0)
+        folder = os.path.join(self.lane()["work_dir"], "headless")
+        self.assertEqual([f for f in os.listdir(folder) if f.endswith(".tmp")], [])
+
     def test_children_that_left_the_process_group_and_a_tmux_server_are_reaped(self):
         import shutil
+        import round_headless
+        deep = mock.patch.object(round_headless, "SOCKET_PATH_MAX", 10)  # whatever TMPDIR is, the socket does not fit
+        deep.start()
+        self.addCleanup(deep.stop)
         if not shutil.which("tmux"):
             self.skipTest("no tmux")
         self.behave(setsid=True, nohup=True, tmux=True)
