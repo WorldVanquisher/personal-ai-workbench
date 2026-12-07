@@ -161,13 +161,9 @@ def command(ln, add_dirs, st, budget, settings, session=None, allowed=()):
     return argv
 
 
-def result_of(path):
-    """claude's JSON result (the last JSON object of the output), or None."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read().strip()
-    except OSError:
-        return None
+def result_in(text):
+    """The same, from the text of the output."""
+    text = text.strip()
     for chunk in [text] + text.splitlines()[::-1]:
         try:
             d = json.loads(chunk)
@@ -203,8 +199,13 @@ def record(r, name, entry, session, reported):
                     session_total_usd=reported)
         if cost is not None:
             line["total_cost_usd"] = cost
-        with open(os.path.join(ln["work_dir"], "usage.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        try:  # the run is over and cost money: a folder taken away meanwhile is made again, and a log that still
+            # cannot be written must not stop the summary below from being recorded (J17)
+            os.makedirs(ln["work_dir"], exist_ok=True)
+            with open(os.path.join(ln["work_dir"], "usage.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError as e:
+            entry = dict(entry, usage_log="not written: %s" % (e.strerror or e))
         sessions = dict(h.get("sessions") or {})
         if session and reported is not None:
             sessions[session] = reported
@@ -275,7 +276,7 @@ def launch(r, ln, a, cfg, log):
                                         "effort": st["effort"], "guard": gpath, "output": out_path})
         log("  running  (output %s)" % out_path)
         started, why = time.time(), None
-        with os.fdopen(fd, "wb") as out, open(err_path, "wb") as err:
+        with os.fdopen(fd, "w+b") as out, open(err_path, "wb") as err:
             try:
                 p = subprocess.Popen(argv, cwd=ln["worktree"], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                      start_new_session=True)
@@ -301,7 +302,10 @@ def launch(r, ln, a, cfg, log):
             finally:
                 for s, h_ in old.items():
                     signal.signal(s, h_)
-        res = result_of(out_path) or {}
+            # read from the open file, not by its name: the folder may have been taken away while claude worked (J17)
+            out.flush()
+            out.seek(0)
+            res = result_in(out.read().decode("utf-8", errors="replace")) or {}
         reported = res.get("total_cost_usd", res.get("cost_usd"))
         reported = float(reported) if isinstance(reported, (int, float)) and not isinstance(reported, bool) else None
         failed = bool(why) or code != 0 or not res or bool(res.get("is_error"))

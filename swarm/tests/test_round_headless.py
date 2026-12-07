@@ -23,6 +23,8 @@ with open(os.path.join(d, "calls.jsonl"), "a") as f:
 b = {}
 if os.path.exists(os.path.join(d, "behavior.json")):
     b = json.load(open(os.path.join(d, "behavior.json")))
+if b.get("move"):  # a folder taken away while the run is going: [from, to]
+    os.rename(*b["move"])
 time.sleep(b.get("sleep", 0))
 if not b.get("silent"):
     print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
@@ -154,6 +156,19 @@ class Headless(L2Fixture):
         self.assertIn("UNKNOWN", out)
         h = self.lane()["headless"]
         self.assertEqual((h["unknown_cost_runs"], h["usd"], h["last_exit"]), (1, 0.0, 2))
+
+    def test_a_work_folder_taken_away_during_the_run_does_not_lose_the_run(self):
+        """J17: the run's own folder (work_dir: headless output, usage.jsonl, the lock) is moved while claude works,
+        for instance by a cleanup. The run still ended, cost money and has to be recorded, not left as a traceback."""
+        ln = self.lane()
+        moved = ln["work_dir"] + ".moved"
+        self.behave(move=[ln["work_dir"], moved])
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertNotIn("Traceback", out + err)
+        h = self.lane()["headless"]
+        self.assertEqual((h["runs"], h["usd"]), (1, 0.25), out + err)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("0.2500 USD", out)
 
     def test_a_budget_stop_is_not_ok_and_keeps_the_cost(self):
         self.behave(subtype="error_max_budget_usd", is_error=True, cost=1.01, exit=1)
