@@ -9,6 +9,8 @@ Three entry points, all fail-closed (a bug blocks the action instead of letting 
                                               and writes (>, >>, tee, sed -i, cp, mv, rm, dd of=,
                                               touch, truncate, ...) outside the repository or,
                                               when --allow is given, outside the task's paths.
+                                              With --strict-destructive [--lane-dir DIR ...] also the lane policy for
+                                              deleting and killing (see "destructive commands" below).
   guard.py edit  --root REPO [--allow PATH]   PreToolUse hook for Edit/Write/MultiEdit/NotebookEdit.
                                               Blocks writes into .git, outside the repo,
                                               and (when --allow is given) outside the task's paths.
@@ -402,6 +404,370 @@ def check_write_targets(command, root, allowed, cwd):
     return None
 
 
+# ---------------------------------------------------------------- destructive commands (lane policy)
+#
+# "A prompt is advice, a hook is enforcement." The rules below are the lane policy of `pai round launch`
+# (round_guard.py turns it on with --strict-destructive; plain pai-swarm workers keep the older, looser
+# behaviour). Shared /tmp may be written to but nothing may be deleted from it, and a process may only be
+# killed by the exact pid its owner recorded:
+#   - rm/rmdir/unlink/shred/find -delete/find -exec rm/xargs rm/rsync --delete: every target must be a LITERAL
+#     path (no glob, brace, variable, command substitution) strictly inside the worktree, the lane's own folders
+#     (--lane-dir: work, handoff) or a PRIVATE temporary folder (the process's TMPDIR, unless it is the shared /tmp);
+#   - pkill, killall, kill with a command substitution or a variable, kill -1/0/1, `... | xargs kill`: refused;
+#   - tmux kill-server/kill-session/kill-window/kill-pane only with `-S <socket inside a lane folder>`.
+# A program that deletes on its own (a script, python -c, a build tool) is not inspected: the hook sees tool calls.
+
+DELETERS = {"rm", "rmdir", "unlink", "shred"}
+KILLERS = {"pkill", "killall", "killall5"}
+TMUX_KILLS = ("kill-server", "kill-session", "kill-window", "kill-pane")
+SHARED_TMP = ("/", "/tmp", "/var/tmp", "/usr/tmp", "/dev/shm")
+SHELL_KEYWORDS = {"{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "time"}
+WRAP_VALUE_OPTS = {"nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-p", "-P", "-u"},
+                   "timeout": {"-s", "-k", "--signal", "--kill-after"}, "stdbuf": {"-i", "-o", "-e"},
+                   "env": {"-u", "-C", "--unset", "--chdir"}, "exec": {"-a"},
+                   "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-R", "-T"}}
+XARGS_VALUE_OPTS = {"-I", "-n", "-P", "-d", "-E", "-s", "-L", "-a", "-J", "--max-args", "--max-procs", "--delimiter"}
+GLOB_CHARS = set("*?[]{}$`")
+EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
+OP_SPLIT_RE = re.compile(r"&&|\|\||;;|\|&|&>>|&>|>>|<<<|<<|>&|>\||<>|[;&|()<>]")
+SUBST_RE = re.compile(r"`([^`]*)`")
+STRICT_HELP = ("Clean up only the exact paths you created and the exact pids you started, using the literal values you "
+               "noted down when you made them; never a pattern, never a lookup by name.")
+OPT_VALUE.setdefault("shred", set()).update({"-n", "--iterations", "-s", "--size", "--random-source"})
+
+
+def private_tmp(environ=None):
+    """The process's TMPDIR as a real path when it is a private folder, else None (unset, or a shared folder like /tmp)."""
+    d = (environ if environ is not None else os.environ).get("TMPDIR", "")
+    if not d or not os.path.isabs(d):
+        return None
+    real = _real(d)
+    return None if any(real == _real(s) for s in SHARED_TMP) else real
+
+
+def _inner_substitutions(word):
+    """The command texts inside $( ... ) and `...` of one (quoted) word."""
+    out, i = [], 0
+    while True:
+        j = word.find("$(", i)
+        if j < 0:
+            break
+        depth, k = 1, j + 2
+        while k < len(word) and depth:
+            depth += {"(": 1, ")": -1}.get(word[k], 0)
+            k += 1
+        out.append(word[j + 2:k - 1 if depth == 0 else k])
+        i = k
+    return out
+
+
+def _stream(command):
+    """Events [("cmd", words, has_substitution) | ("open",) | ("close",)] or None when it cannot be parsed. The
+    parentheses of a find expression and the semicolon that ends its -exec stay inside the find command."""
+    text = _strip_heredocs(command).replace("\n", " ; ")
+    text = SUBST_RE.sub(lambda m: " $(" + m.group(1) + ") ", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        toks = list(lex)
+    except ValueError:
+        return None
+    # the lexer joins neighbouring operator characters ("));" "&&(" ): split them into single operators
+    toks = [x for t in toks for x in (OP_SPLIT_RE.findall(t) if set(t) <= set(";&|()<>") else [t])]
+    ev, cur, subst = [], [], False
+    state = {"par": 0, "exec": False}
+
+    def flush():
+        nonlocal cur, subst
+        if cur:
+            ev.append(("cmd", cur, subst))
+        cur, subst = [], False
+        state["par"], state["exec"] = 0, False
+
+    def is_find():
+        w = _strip_prefix(cur)
+        return bool(w) and os.path.basename(w[0]) == "find"
+    i = 0
+    while i < len(toks):
+        t, nxt = toks[i], (toks[i + 1] if i + 1 < len(toks) else "")
+        if t.endswith("$") and nxt == "(":
+            subst = True
+            if t != "$":
+                cur.append(t[:-1])
+            flush()
+        elif t in ("(", ")") and is_find() and (t == "(" or state["par"] > 0):
+            state["par"] += 1 if t == "(" else -1
+            cur.append(t)
+        elif t == "(":
+            flush()
+            ev.append(("open",))
+        elif t == ")":
+            flush()
+            ev.append(("close",))
+        elif t == ";" and is_find() and state["exec"]:
+            cur.append(t)
+            state["exec"] = False
+        elif t in (";", "&&", "||", "|", "|&", "&", ";;"):
+            flush()
+        elif t and t[0] in "<>" and set(t) <= set("<>&|"):
+            if cur and len(cur[-1]) == 1 and cur[-1].isdigit():
+                cur.pop()  # the fd of 2>&1 / 2>file
+            if t not in ("<<<",) and nxt.startswith("&") is False and nxt and not (t.endswith("&") and (nxt.isdigit() or nxt == "-")):
+                i += 1  # the redirection target is not an argument
+            elif t.endswith("&") and (nxt.isdigit() or nxt == "-"):
+                i += 1
+        else:
+            if t == "+" and cur and cur[-1] == "{}" and state["exec"]:
+                state["exec"] = False
+            if t in EXEC_FLAGS and is_find():
+                state["exec"] = True
+            cur.append(t)
+            if "$(" in t:
+                subst = True
+                for inner in _inner_substitutions(t):
+                    ev.append(("sub", inner))
+        i += 1
+    flush()
+    return ev
+
+
+def _strip_prefix(words):
+    """The command words without leading shell keywords, VAR=x assignments and wrappers (sudo, env, nohup, nice -n 5, ...)."""
+    w = list(words)
+    while w:
+        head = os.path.basename(w[0])
+        if w[0] in SHELL_KEYWORDS:
+            w = w[1:]
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+            w = w[1:]
+        elif head in WRAPPERS or head in ("setsid", "chrt", "ionice", "unbuffer"):
+            takes = WRAP_VALUE_OPTS.get(head, set())
+            w = w[1:]
+            first = head == "timeout"
+            while w and (w[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])
+                         or (first and re.match(r"^[0-9.]+[smhd]?$", w[0]))):
+                if re.match(r"^[0-9.]+[smhd]?$", w[0]):
+                    first = False
+                if w[0] in takes:
+                    w = w[1:]
+                w = w[1:]
+        else:
+            break
+    return w
+
+
+class _Lane:
+    def __init__(self, root, dirs, cwd):
+        self.dirs = sorted({_real(d) for d in [root] + list(dirs) if d})
+        self.here = cwd or root
+        self.stack = []
+
+
+def _delete_target(t, lane, allow_root=False, verb="delete"):
+    """None if deleting T is allowed, else a reason."""
+    if any(c in GLOB_CHARS for c in t):
+        return ("`%s %s`: a pattern, brace, variable or command substitution can reach files you did not create. "
+                "%s" % (verb, t, STRICT_HELP))
+    p = os.path.expanduser(t)
+    if lane.here is None and not os.path.isabs(p):
+        return "cannot tell where the working directory is for `%s %s`; use an absolute path. %s" % (verb, t, STRICT_HELP)
+    p = os.path.abspath(os.path.join(lane.here or "/", p))
+    real = _real(p) if t.endswith("/") or t in (".", "..") else os.path.join(_real(os.path.dirname(p)), os.path.basename(p))
+    for d in lane.dirs:
+        if real == d:
+            if allow_root:
+                return None
+            return "`%s %s` would remove a lane folder itself. Remove files inside it, by literal path." % (verb, t)
+        if _under(real, d):
+            return None
+    return ("`%s %s` is outside this lane's folders (worktree, work, handoff, private TMPDIR). The shared /tmp can be written "
+            "but nothing in it may be deleted, whoever created it. %s" % (verb, t, STRICT_HELP))
+
+
+def _check_kill(words, subst):
+    if subst:
+        return "kill with a command substitution can hit other lanes' processes. " + STRICT_HELP
+    pids, i, after = [], 1, False
+    while i < len(words):
+        a = words[i]
+        if after or not a.startswith("-") or a == "-":
+            pids.append(a)
+        elif a == "--":
+            after = True
+        elif a == "-1":
+            return "kill -1 signals every process you own. " + STRICT_HELP
+        elif a in ("-s", "-n", "-q", "--signal"):
+            i += 1
+        i += 1
+    for a in pids:
+        if a == "$!":
+            continue
+        if any(c in GLOB_CHARS for c in a) or not re.match(r"^(%\d+|-?\d+)$", a):
+            return "kill %s: only literal pids are allowed. %s" % (a, STRICT_HELP)
+        if a.lstrip("-") in ("0", "1") or a == "-1":
+            return "kill %s would signal init or every process of your group. %s" % (a, STRICT_HELP)
+    return None
+
+
+def _check_tmux(words, lane, in_find=False):
+    i, sock, named = 1, None, False
+    while i < len(words) and words[i].startswith("-"):
+        w = words[i]
+        if w == "-S" and i + 1 < len(words):
+            sock, i = words[i + 1], i + 1
+        elif w.startswith("-S") and len(w) > 2:
+            sock = w[2:]
+        elif w == "-L" or (w.startswith("-L") and len(w) > 2):
+            named = True
+            i += 1 if w == "-L" else 0
+        elif w in ("-f", "-c", "-T"):
+            i += 1
+        i += 1
+    sub = words[i] if i < len(words) else ""
+    if not (len(sub) >= 6 and any(k.startswith(sub) for k in TMUX_KILLS)) and sub not in TMUX_KILLS:
+        return None
+    if in_find and sock == "{}":
+        return None  # a socket found by `find <lane folder> -type s -exec tmux -S {} ...`
+    if sock is None or named or any(c in GLOB_CHARS for c in sock):
+        return ("tmux %s without `-S <literal socket>` stops the default or a shared tmux server, which other lanes use. "
+                "Use `tmux -S <the socket you started, inside your lane folder> %s`. %s" % (sub, sub, STRICT_HELP))
+    return _delete_target(sock, lane, verb="tmux -S")
+
+
+def _check_find(words, lane, depth):
+    i = 1
+    while i < len(words) and (words[i] in ("-H", "-L", "-P") or words[i].startswith("-O") or words[i] == "-D"):
+        i += 2 if words[i] == "-D" else 1
+    starts = []
+    while i < len(words) and not (words[i].startswith("-") or words[i] in ("(", "!", ")")):
+        starts.append(words[i])
+        i += 1
+    expr = words[i:]
+    clauses, j = [], 0
+    while j < len(expr):
+        if expr[j] in EXEC_FLAGS:
+            k = j + 1
+            while k < len(expr) and not (expr[k] == ";" or (expr[k] == "+" and expr[k - 1] == "{}")):
+                k += 1
+            clauses.append(expr[j + 1:k])
+            j = k
+        j += 1
+    if "-delete" not in expr and not clauses:
+        return None
+    for s in starts or ["."]:
+        reason = _delete_target(s, lane, allow_root=True, verb="find")
+        if reason:
+            return reason
+    for c in clauses:
+        reason = _check_words(c, False, lane, depth + 1, in_find=True)
+        if reason:
+            return reason
+    return None
+
+
+def _check_words(words, subst, lane, depth, in_find=False):
+    words = _strip_prefix(words)
+    if not words:
+        return None
+    prog = os.path.basename(words[0])
+    if prog in DELETERS:
+        if subst:
+            return "`%s` with a command substitution can reach files you did not create. %s" % (prog, STRICT_HELP)
+        for t in _operands(words, prog):
+            if in_find and t == "{}":
+                continue
+            reason = _delete_target(t, lane, verb=prog)
+            if reason:
+                return reason
+    elif prog in KILLERS or prog in TMUX_KILLS:
+        return ("`%s` matches processes by name, which includes other lanes' processes and the owner's. Stop only what you "
+                "started: `kill <pid>` with the literal pid you recorded when you started it. %s" % (prog, STRICT_HELP))
+    elif prog == "kill":
+        return _check_kill(words, subst)
+    elif prog == "tmux":
+        return _check_tmux(words, lane, in_find)
+    elif prog == "find":
+        return _check_find(words, lane, depth)
+    elif prog == "rsync" and any(w.startswith(("--delete", "--remove-source-files")) for w in words):
+        for t in _operands(words, prog):
+            reason = _delete_target(t, lane, allow_root=True, verb="rsync --delete")
+            if reason:
+                return reason
+    elif prog == "xargs":
+        rest, i = [], 1
+        while i < len(words):
+            w = words[i]
+            if w.startswith("-") and len(rest) == 0:
+                i += 2 if w in XARGS_VALUE_OPTS else 1
+                continue
+            rest.append(w)
+            i += 1
+        head = os.path.basename(_strip_prefix(rest)[0]) if _strip_prefix(rest) else ""
+        if head in DELETERS | KILLERS | SHELLS | {"kill", "tmux", "find"}:
+            return ("`xargs %s` takes its targets from another command's output, so they cannot be checked and may include "
+                    "files or processes of other lanes. Name each target literally: `%s PATH1 PATH2`. %s"
+                    % (head, head, STRICT_HELP))
+    elif prog in SHELLS and depth < TEXT_LIMIT_DEPTH:
+        code = []
+        if prog == "eval":
+            code = [" ".join(words[1:])]
+        else:
+            for k, w in enumerate(words[1:-1], 1):
+                if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", w):
+                    code = [words[k + 1]]
+                    break
+        for c in code:
+            reason = check_destructive_lane(c, lane, depth + 1, in_find)
+            if reason:
+                return reason
+    elif prog == "cd":
+        d = words[1] if len(words) > 1 else "~"
+        if d == "-" or any(c in GLOB_CHARS for c in d):
+            lane.here = None
+        else:
+            lane.here = os.path.join(lane.here or "/", os.path.expanduser(d)) if (lane.here or os.path.isabs(
+                os.path.expanduser(d))) else None
+    elif prog in ("pushd", "popd"):
+        lane.here = None
+    return None
+
+
+def check_destructive_lane(command, lane, depth=0, in_find=False):
+    if depth > TEXT_LIMIT_DEPTH:
+        return "command nesting too deep to check"
+    ev = _stream(command)
+    if ev is None:
+        if re.search(r"\b(rm|rmdir|unlink|shred|find|xargs|pkill|killall|kill|tmux|rsync)\b", command):
+            return "cannot parse this command to check what it deletes or kills (unbalanced quotes?); simplify it"
+        return None
+    for e in ev:
+        if e[0] == "open":
+            lane.stack.append(lane.here)
+        elif e[0] == "close":
+            if lane.stack:
+                lane.here = lane.stack.pop()
+        elif e[0] == "sub":
+            reason = check_destructive_lane(e[1], lane, depth + 1, in_find)
+            if reason:
+                return reason
+        else:
+            reason = _check_words(e[1], e[2], lane, depth, in_find)
+            if reason:
+                return reason
+    return None
+
+
+def check_destructive(command, root, lane_dirs, cwd, tmpdir=None):
+    """None if the command deletes and kills only what the lane policy allows, else a reason that says what to do instead.
+    TMPDIR counts as a lane folder only when it is private (not the shared /tmp)."""
+    dirs = list(lane_dirs or [])
+    priv = private_tmp() if tmpdir is None else (tmpdir or None)
+    if priv:
+        dirs.append(priv)
+    return check_destructive_lane(command, _Lane(root, dirs, cwd))
+
+
 # ---------------------------------------------------------------- entry points
 
 def _parse(argv):
@@ -433,6 +799,9 @@ def hook_main(mode, argv):
     if mode == "bash":
         command = tin.get("command", "")
         reason = check_command(command) or check_write_targets(command, root, allowed, cwd)
+        if not reason and "--strict-destructive" in argv:
+            lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
+            reason = check_destructive(command, root, lane_dirs, cwd)
     else:
         path = tin.get("file_path") or tin.get("notebook_path") or tin.get("path")
         reason = check_edit_path(path, root, allowed, cwd)
