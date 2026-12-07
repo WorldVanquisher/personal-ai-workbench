@@ -4,7 +4,9 @@ process name is claude). It never talks to anything.
 
 $FAKE_ROUND_DIR/behavior.json: {"trust": true} shows a 2.1-style folder-trust dialog first (a
 line "1" trusts, anything else exits); {"busy_after_submit": seconds} keeps the footer at
-"esc to interrupt" that long after a prompt is submitted; {"dialog": true} shows a "Teach auto
+"esc to interrupt" that long after a prompt is submitted ({"hold_until_file": NAME} instead keeps it busy
+until the file $FAKE_ROUND_DIR/NAME exists, for a test that must act while a job runs however slow the machine is,
+and then finishes the job by creating the file); {"dialog": true} shows a "Teach auto
 mode about your environment?" dialog first (a line "2" closes it); {"draft": TEXT} shows TEXT typed
 (not dim) in the input box ({"keep_draft": true}: Ctrl-U does not clear it); {"ignore_exit": true} keeps running after /exit; {"busy": true} stays working: a submitted prompt is queued (logged
 with "queued": true) and the screen shows "Press up to edit queued messages".
@@ -119,7 +121,13 @@ try:
                     out(QUEUED)
                     continue
                 out(BUSY)
-                time.sleep(float(behavior.get("busy_after_submit", 0.5)))
+                if behavior.get("hold_until_file"):
+                    release = os.path.join(d, behavior["hold_until_file"])
+                    end = time.time() + 120  # a safety stop: a test that forgot to release must not hang for ever
+                    while not os.path.exists(release) and time.time() < end:
+                        time.sleep(0.05)
+                else:
+                    time.sleep(float(behavior.get("busy_after_submit", 0.5)))
                 out(IDLE)
                 continue
             break

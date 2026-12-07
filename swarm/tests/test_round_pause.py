@@ -510,7 +510,7 @@ class Live(unittest.TestCase):
         self.assertEqual(self.jsonl("starts.jsonl"), [])
 
     def test_a_job_running_at_pause_finishes_and_is_collected_then_resume_dispatches(self):
-        self.start(busy_after_submit=4)
+        self.start(hold_until_file="finish-job")  # busy until the test says so: no fixed number of seconds to race
         self.assertEqual(rl.inject(self.load(), self.ln, "the last block", log=self.lines.append, tmux=self.tmux), 0,
                          self.lines)
         self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
@@ -518,6 +518,8 @@ class Live(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual([x["lane"] for x in self.load()["pause"]["pending"]], ["alpha"])
         self.assertEqual([x["lane"] for x in self.status_json()["pending"]], ["alpha"])
+        self.assertEqual(self.row()["state"], "running", "the job is still running when the pause is on record")
+        open(os.path.join(self.fake, "finish-job"), "w").close()  # the job ends
         self.assertTrue(self.wait_until(lambda: self.row()["state"] == "idle", 15), self.row())
         self.assertEqual([g["text"] for g in self.jsonl("received.jsonl")], ["the last block"])  # pause sent nothing
         seal_fixture(self.ln)  # what the finished worker does
