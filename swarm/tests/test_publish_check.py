@@ -306,6 +306,33 @@ class Leftovers(helpers.Fixture):
         self.assertEqual(p.returncode, 0)
         self.assertRegex(p.stdout, r"^publication check: OK, no AI attribution in 1 item\(s\)")
 
+    def test_what_the_patch_text_hides_is_still_found(self):
+        """Files the patch text does not show as lines, a name it quotes or ends with a tab, and a line that looks
+        like a file header."""
+        cases = (("an empty new zz file", "zz_scratch.py", ""), ("a binary new zz file", "zzBin.py", "\0\0x"),
+                 ("a spaced name", "my file.orig", "x\n"), ("a tab in the name", "t\tab.py", "x = 1  # %s\n" % EXP),
+                 ("a quote in the name", 'q"uote.py', "x = 1  # %s\n" % EXP),
+                 ("a line that starts with ++", "pp.txt", "++ %s\n" % EXP))
+        for what, name, text in cases:
+            git(self.repo, "reset", "-q", "--hard", self.base)
+            with open(os.path.join(self.repo, name), "w", newline="") as f:
+                f.write(text)
+            git(self.repo, "add", "-A")
+            git(self.repo, "commit", "-q", "-m", "test: add")
+            self.assertEqual(self.rules()[0], 1, what)
+
+    def test_a_gitattributes_that_hides_the_diff_does_not_hide_the_line(self):
+        commit(self.repo, ".gitattributes", "*.py -diff\n", "chore: attributes")
+        mid = git(self.repo, "rev-parse", "HEAD")
+        commit(self.repo, "e.py", "x = 1  # %s\n" % EXP, "wip")
+        p = subprocess.run([sys.executable, "-B", GUARD, "--repo", self.repo, "--range", mid + "..HEAD"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_a_spaced_name_is_checked_for_a_tmp_path(self):
+        commit(self.repo, "my file.py", 'open("/tmp/x")\n', "test: write")  # publish-check: allow
+        self.assertEqual(self.rules("--tmp-paths")[0], 1)
+
     def test_a_path_with_unusual_characters_is_named_as_written(self):
         commit(self.repo, "caf\u00e9 \u4e2d.py", "x = 1  # %s\n" % EXP, "wip")
         code, found = self.rules()

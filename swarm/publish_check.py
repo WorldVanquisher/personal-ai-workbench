@@ -170,49 +170,61 @@ def check_commit(repo, sha):
     return found + check_text(field + " message", message)
 
 
-def added_lines(diff):
-    """[(path, line number, text, is_new_file)] for every line a diff (-U0) adds."""
-    out, path, new, n = [], None, False, 0
+def added_by_file(diff):
+    """[[(line number, text)]]: for each `diff --git` section of a -U0 diff, in order, the lines it adds. Only a line
+    after the section's first hunk header counts as content, so an added line that starts with `++ ` is not
+    mistaken for a `+++ ` file header."""
+    out, hunk, n = [], False, 0
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
-            path, new = None, False
-        elif line.startswith("new file mode"):
-            new = True
-        elif line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
-            if path is not None:
-                out.append((path, 0, None, new))  # the file itself, for the name check
+            out.append([])
+            hunk = False
+        elif not out:
+            continue
         elif line.startswith("@@"):
             m = re.match(r"@@ -\S+ \+(\d+)", line)
-            n = int(m.group(1)) if m else 0
-        elif line.startswith("+") and path is not None:
-            out.append((path, n, line[1:], new))
+            n, hunk = int(m.group(1)) if m else 0, True
+        elif hunk and line.startswith("+"):
+            out[-1].append((n, line[1:]))
             n += 1
+    return out
+
+
+def changed_files(repo, sha):
+    """[(status letter, path)] of the commit, from `diff-tree --raw -z`: complete for an empty or binary file, and a
+    path with a space, a tab or a quote is given as written (the patch text quotes it or ends it with a tab)."""
+    raw = _git(repo, "diff-tree", "--raw", "-z", "-r", "--root", "--no-commit-id", "--no-renames", sha)
+    parts, out = raw.decode("utf-8", "replace").split("\0"), []
+    for i in range(0, len(parts) - 1, 2):
+        out.append((parts[i].split()[-1][:1], parts[i + 1]))
     return out
 
 
 def check_leftovers(repo, sha, tmp_paths=False):
     """Findings in what commit SHA adds: unfinished-work markers, experiment copies, /tmp paths."""
-    diff = _git(repo, "-c", "core.quotepath=off", "diff-tree", "-p", "-r", "--root", "--no-renames", "--no-ext-diff",
-                "--no-textconv", "--no-color", "-U0", sha).decode("utf-8", "replace")
+    diff = _git(repo, "diff-tree", "-p", "-r", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+                "--text", "--no-commit-id", "-U0", sha).decode("utf-8", "replace")
+    files, sections = changed_files(repo, sha), added_by_file(diff)
+    if len(files) != len(sections):
+        raise CannotInspect("the files of commit %s do not match its diff (%d against %d)"
+                            % (sha[:12], len(files), len(sections)))
     field, found = "commit %s" % sha[:12], []
-    for path, n, text, new in added_lines(diff):
+    for (status, path), lines in zip(files, sections):
         where = "%s %s" % (field, path)
-        if text is None:
-            if new and TEMP_NAME.search(os.path.basename(path)):
-                found.append({"field": where, "line": 0, "rule": "experiment-file",
-                              "detail": "a new file that looks like an experiment copy (%s); remove it, or rename it"
-                                        % os.path.basename(path)})
-            continue
-        if ALLOW_LINE in text:
-            continue
-        m = MARKER.search(text)
-        if m:
-            found.append({"field": where, "line": n, "rule": "experiment-marker",
-                          "detail": "%s: finish or remove it before it is published: %s" % (m.group(0), text.strip()[:100])})
-        if tmp_paths and CODE_FILE.search(path) and TMP_PATH.search(text):
-            found.append({"field": where, "line": n, "rule": "tmp-path",
-                          "detail": "hard-coded /tmp/ path; use tempfile or $TMPDIR: %s" % text.strip()[:100]})
+        if status == "A" and TEMP_NAME.search(os.path.basename(path)):
+            found.append({"field": where, "line": 0, "rule": "experiment-file",
+                          "detail": "a new file that looks like an experiment copy (%s); remove it, or rename it"
+                                    % os.path.basename(path)})
+        for n, text in lines:
+            if ALLOW_LINE in text:
+                continue
+            m = MARKER.search(text)
+            if m:
+                found.append({"field": where, "line": n, "rule": "experiment-marker",
+                              "detail": "%s: finish or remove it before it is published: %s" % (m.group(0), text.strip()[:100])})
+            if tmp_paths and CODE_FILE.search(path) and TMP_PATH.search(text):
+                found.append({"field": where, "line": n, "rule": "tmp-path",
+                              "detail": "hard-coded /tmp/ path; use tempfile or $TMPDIR: %s" % text.strip()[:100]})
     return found
 
 
