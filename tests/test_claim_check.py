@@ -44,6 +44,10 @@ GUARD = textwrap.dedent('''\
 WEAK = GUARD.split("    def test_limit")[0]  # does not look at limit() at all
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # as tests/test_cold_start_kit.py
+
+
+@needs_git  # inherited by every class built on Repo
 class Repo(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai-claim-check-")
