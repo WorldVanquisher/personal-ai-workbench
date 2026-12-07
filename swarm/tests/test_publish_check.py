@@ -273,6 +273,22 @@ class ReleaseNotes(helpers.Fixture):
         self.assertEqual((code, d["stale"], d["current"]), (0, [], 4))
         self.assertEqual(git(self.repo, "for-each-ref"), refs, "the repository is not changed")
 
+    def test_a_number_written_against_a_letter_digit_or_underscore_is_not_seen(self):
+        """RC.md says so: `_abc1234_` and the `gabc1234` of `git describe` are skipped, with no warning."""
+        old = self.three()
+        a = self.short(old[0])
+        self.write("plain %s\n" % a)
+        self.assertEqual(self.run_notes().returncode, 0)
+        self.rebase()
+        for text in ("_%s_", "__%s__", "v1.0.0-3-g%s", "x%s", "%sx", "9x%s"):
+            self.write((text % a + "\n").encode())
+            code, d = self.result()
+            self.assertEqual((code, d["stale"], d["unknown"]), (0, [], []), text)
+        self.write("(%s) and 提交%s。\n" % (a, a))
+        code, d = self.result()
+        self.assertEqual((code, [f["line"] for f in d["stale"]]), (1, [1, 1]),
+                         "punctuation and Chinese text do not hide a number")
+
     def test_a_subject_that_is_not_unique_in_the_range_is_never_replaced(self):
         old = self.three("wip", "wip", "feat: only once")
         self.write("%s and %s\n" % (self.short(old[0]), self.short(old[2])))
