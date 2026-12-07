@@ -10,6 +10,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import agents_inbox  # noqa: E402
+from helpers import GIT_ISOLATION  # noqa: E402
 import agents_plan  # noqa: E402
 import lane_l2  # noqa: E402
 import rules_view  # noqa: E402
@@ -31,7 +32,7 @@ def read_json(path):
 
 
 def git(cwd, *a):
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+    env = dict(os.environ, **GIT_ISOLATION, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@example.invalid")
     return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, env=env, check=True).stdout
 

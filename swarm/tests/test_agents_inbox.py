@@ -12,9 +12,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import agents_inbox as ai  # noqa: E402
+from helpers import GIT_ISOLATION  # noqa: E402
 sys.path.insert(0, os.path.dirname(HERE))
 
-ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+ENV = dict(os.environ, **GIT_ISOLATION, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.invalid")
 AGENTS = "# Rules\n\n## Safety\n- Agents never push.\n- Agents run no git commands.\n\n## Style\n- Short lines.\n"
 PATCH = ("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -3,4 +3,4 @@\n ## Safety\n - Agents never push.\n"

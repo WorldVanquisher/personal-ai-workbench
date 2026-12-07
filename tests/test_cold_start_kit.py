@@ -124,7 +124,7 @@ class Kit(unittest.TestCase):
         self.assertFalse(rows["mastermind manual installed in the main clone"])
         self.assertTrue(rows["no agent memory (real config)"])
         self.assertFalse(rows["created by the mastermind: INTAKE"])
-        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
         ml.install(repo, "# manual\n", write=True)
         self.round_folder(os.path.join(self.base, "vault"))
         rows = {n: ok for n, ok, _ in kit.after(self.base)}

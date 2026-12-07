@@ -36,7 +36,7 @@ def write_repo(tmp, text, name="AGENTS.md", git=False):
     with open(os.path.join(tmp, name), "w", encoding="utf-8", newline="") as f:
         f.write(text)
     if git:
-        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+        env = dict(os.environ, **helpers.GIT_ISOLATION, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
                    GIT_COMMITTER_EMAIL="t@example.invalid")
         subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True)
         subprocess.run(["git", "-C", tmp, "add", "-A"], check=True, env=env)
