@@ -54,6 +54,14 @@ HOST_ONLY = ("TMUX", "TMUX_PANE", "TYPESAFE_API_KEY", "PAI_SWARM_GIT", "GIT_DIR"
 os.environ.setdefault("PAI_JEV_USAGE_LOG", os.devnull)
 
 
+# Git's own isolation for every repository a test builds: no system configuration, no user configuration (the
+# per-variable GIT_CONFIG_GLOBAL below), and no automatic maintenance. A `git commit` otherwise starts
+# `git maintenance run --auto --quiet --detach`, a detached process that can outlive the test and its folder.
+# GIT_CONFIG_COUNT is git's own way to set configuration from the environment (git 2.31 or newer).
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+
 def default_signals():
     """For `preexec_fn`: HUP, INT and TERM act as usual in the child, whatever the test run itself ignores. A run
     under `nohup` or `trap '' HUP` has SIGHUP ignored, and an ignored signal stays ignored across exec, so every
@@ -69,7 +77,7 @@ def hermetic_env(base=None, **extra):
     e = dict(os.environ if base is None else base)
     for k in HOST_ONLY:
         e.pop(k, None)
-    e.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_TERMINAL_PROMPT="0", **HUMAN)
+    e.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_TERMINAL_PROMPT="0", **HUMAN, **GIT_ISOLATION)
     for k, v in extra.items():
         if v is None:
             e.pop(k, None)

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(SWARM))
 import rc  # noqa: E402
 import round as rnd  # noqa: E402
 import round_status as rs  # noqa: E402
+from helpers import GIT_ISOLATION  # noqa: E402
 
 SCREENS = os.path.join(HERE, "fixtures", "round_screens")
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -155,7 +156,7 @@ class Status(unittest.TestCase):
         with open(self.claude, "w") as f:
             f.write(FAKE)
         os.chmod(self.claude, 0o755)
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **IDENT)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **GIT_ISOLATION, **IDENT)
         self.wt = os.path.join(self.tmp, "wt")
         subprocess.run(["git", "init", "-q", "-b", "main", self.wt], check=True, env=env)
         open(os.path.join(self.wt, "a"), "w").close()
