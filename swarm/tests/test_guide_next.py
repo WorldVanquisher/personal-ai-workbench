@@ -9,9 +9,11 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
 import guide  # noqa: E402
+import test_guide  # noqa: E402
 
 
 class NextLines(unittest.TestCase):
@@ -70,6 +72,7 @@ class Socket(unittest.TestCase):
 class GuideEnds(unittest.TestCase):
     def test_a_real_guide_run_ends_with_the_first_use_step(self):
         with tempfile.TemporaryDirectory() as d:
+            test_guide.reap_when_killed(self, d)  # a killed run leaves neither the demo's tmux server nor d
             demo = os.path.join(d, "demo")
             env = dict(os.environ, HOME=d, PYTHONDONTWRITEBYTECODE="1")
             env.pop("TMUX", None)

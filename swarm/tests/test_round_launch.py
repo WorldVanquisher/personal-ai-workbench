@@ -62,12 +62,76 @@ def fake_tmux_36(folder):
 PROMPT = "你是 R9 的 worker。\n线名：alpha。\n第三行，带 \"引号\" 和 $HOME。\n"
 
 
+def reap_when_killed(case, folder):
+    """Whatever ends this test run, even SIGKILL or a runner's timeout (which skip every addCleanup), the tmux
+    servers with a socket under FOLDER are stopped and FOLDER removed (also a tree sealed read-only). A detached process holds the read end of a
+    pipe the test process keeps the write end of: when the test process is gone the pipe reaches end of file."""
+    p = subprocess.Popen(["sh", "-c", 'cat >/dev/null; find "$1" -type s -exec tmux -S {} kill-server \\; '
+                         '2>/dev/null; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"', "reaper", folder], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def release():  # the normal end: the test has cleaned up itself, the reaper has nothing left to do
+        p.stdin.close()
+        p.wait(timeout=30)
+    case.addCleanup(release)  # registered first of the cleanups that matter, so it runs after them
+
+
+@needs_tmux
+class ReapWhenKilled(unittest.TestCase):
+    def test_a_killed_test_run_leaves_no_tmux_server_and_no_folder(self):
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        sock = os.path.join(folder, "s")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        sealed = os.path.join(folder, "inbox", "cp-A")  # a sealed checkpoint: read-only files in a read-only folder
+        os.makedirs(sealed)
+        with open(os.path.join(sealed, "SEAL.json"), "w") as f:
+            f.write("{}\n")
+        os.chmod(os.path.join(sealed, "SEAL.json"), 0o444)
+        os.chmod(sealed, 0o555)
+
+        def unseal():  # only when the reaper did not remove it: the test's own cleanup must be able to
+            if os.path.isdir(sealed):
+                os.chmod(sealed, 0o755)
+        self.addCleanup(unseal)
+        code = ("import os, signal, subprocess, sys, unittest\n"
+                "sys.path.insert(0, %r)\nimport test_round_launch as t\n"
+                "case = unittest.TestCase()\nt.reap_when_killed(case, %r)\n"
+                "subprocess.run(['tmux', '-S', %r, '-f', os.devnull, 'new-session', '-d', 'sleep 120'], check=True)\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n" % (HERE, folder, sock))
+        p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, -signal.SIGKILL, p.stderr)
+        for _ in range(100):  # the reaper is a separate process: give it a moment
+            if not os.path.exists(folder):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(folder), "the folder of a killed run was left behind")
+        # not by asking the socket: a server whose socket was removed is alive and cannot be asked any more
+        servers = [pid for pid, p in rs.processes().items() if "-S" in p["argv"] and sock in p["argv"]]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in servers if os.path.exists("/proc/%d" % pid)])
+        for _ in range(100):
+            if not any(os.path.exists("/proc/%d" % pid) for pid in servers):
+                break
+            time.sleep(0.1)
+        self.assertEqual([pid for pid in servers if os.path.exists("/proc/%d" % pid)], [],
+                         "the tmux server of a killed run is still running")
+
+    def test_a_run_that_ends_normally_closes_the_reaper(self):
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        self.addCleanup(shutil.rmtree, folder, True)
+        case = unittest.TestCase()
+        reap_when_killed(case, folder)
+        case.doCleanups()  # waits for the reaper to end: it does not stay behind
+        self.assertFalse(os.path.exists(folder))
+
+
 @needs_tmux
 class Launch(unittest.TestCase):
     OLD = False  # True: run through the 3.6 wrapper
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="prl", dir="/tmp")
+        reap_when_killed(self, self.tmp)
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.sock = os.path.join(self.tmp, "s")
         self.fake = os.path.join(self.tmp, "fake")
