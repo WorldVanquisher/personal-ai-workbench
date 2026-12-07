@@ -94,12 +94,27 @@ def short_tmpdir(case, longest=60):
         tempfile.tempdir = "/tmp"
 
 
+def reap_when_killed(case, folder):
+    """Whatever ends this test run, even SIGKILL or a runner's timeout (which skip every addCleanup), the tmux
+    servers with a socket under FOLDER are stopped and FOLDER removed (also a tree sealed read-only). A detached process holds the read end of a
+    pipe the test process keeps the write end of: when the test process is gone the pipe reaches end of file."""
+    p = subprocess.Popen(["sh", "-c", 'cat >/dev/null; find "$1" -type s -exec tmux -S {} kill-server \\; '
+                         '2>/dev/null; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"', "reaper", folder], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def release():  # the normal end: the test has cleaned up itself, the reaper has nothing left to do
+        p.stdin.close()
+        p.wait(timeout=30)
+    case.addCleanup(release)  # registered first of the cleanups that matter, so it runs after them
+
+
 class Fixture(unittest.TestCase):
     """tmp/origin.git (bare, the remote), tmp/upstream (the remote owner's clone, used to
     move main), tmp/repo (the operator's clone), tmp/workers (worktree root), tmp/home."""
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pai-swarm-test-"))
+        reap_when_killed(self, self.tmp)
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.origin, self.upstream = os.path.join(self.tmp, "origin.git"), os.path.join(self.tmp, "upstream")
         self.repo, self.root = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "workers")
@@ -152,6 +167,8 @@ class Fixture(unittest.TestCase):
     def tmux_socket(self):
         if not self.socket:
             d = self.tmp if len(self.tmp) < 80 else tempfile.mkdtemp(prefix="prc", dir="/tmp")
+            if d != self.tmp:
+                reap_when_killed(self, d)
             self.addCleanup(shutil.rmtree, d, ignore_errors=True)
             self.socket = os.path.join(d, "t.sock")
             self.addCleanup(self.tmux, "kill-server")
