@@ -261,7 +261,7 @@ class Concurrency(Base):
         self.behavior(codex_trust=["a"])
         self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "3")
         self.answer_trust("a")
-        self.faults(slow_paste=4)
+        self.faults(slow_paste=10)  # two more pai commands must start while the first resume still holds the lane
         first = subprocess.Popen([sys.executable, "-B", PAI, "resume", "--wait", "15"], cwd=self.repo, env=self.env,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
         try:
