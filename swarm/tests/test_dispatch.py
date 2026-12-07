@@ -39,6 +39,15 @@ def tmux_fault_wrapper(bindir):
     path = os.path.join(bindir, "tmux-fault")
     with open(path, "w") as f:
         f.write('#!/bin/sh\n'
+                # A gate for a lock test: while $FAKE_RC_DIR/hold-paste exists, a paste-buffer says it is
+                # held (paste-held) and waits for release-paste, however long the other commands take.
+                'for a in "$@"; do\n'
+                '    if [ "$a" = paste-buffer ] && [ -n "$FAKE_RC_DIR" ] && [ -e "$FAKE_RC_DIR/hold-paste" ]; then\n'
+                '        : > "$FAKE_RC_DIR/paste-held"\n'
+                '        n=0\n'
+                '        while [ ! -e "$FAKE_RC_DIR/release-paste" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done\n'
+                '    fi\n'
+                'done\n'
                 'fake() { exec %s %s "$@"; }\n'
                 '[ -n "$FAKE_TMUX_REAL" ] || fake "$@"\n'
                 'for a in "$@"; do\n'
@@ -261,19 +270,25 @@ class Concurrency(Base):
         self.behavior(codex_trust=["a"])
         self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "3")
         self.answer_trust("a")
-        self.faults(slow_paste=10)  # two more pai commands must start while the first resume still holds the lane
+        # Two more pai commands must run while the first resume still holds the lane: its paste is held
+        # until they have both been refused, however long that takes on a loaded machine.
+        hold, held, release = (os.path.join(self.ctl, n) for n in ("hold-paste", "paste-held", "release-paste"))
+        open(hold, "w").close()
         first = subprocess.Popen([sys.executable, "-B", PAI, "resume", "--wait", "15"], cwd=self.repo, env=self.env,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
         try:
-            self.assertTrue(self.wait_for(lambda: self.pastes("a") == 1, timeout=20), "the first resume is pasting")
+            self.assertTrue(self.wait_for(lambda: os.path.exists(held), timeout=30),
+                            "the first resume never reached its paste (and so holds the lane)")
             second = self.pai("resume", "--wait", "2")
             self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
             self.assertIn("another", second.stdout + second.stderr)
             mark = self.pai("resume", "--lane", "a", "--mark-delivered")
             self.assertEqual(mark.returncode, 1, mark.stdout + mark.stderr)
             self.assertIn("another", mark.stdout + mark.stderr)
+            open(release, "w").close()
             out, _ = first.communicate(timeout=60)
         finally:
+            open(release, "w").close()  # whatever happened above, nothing stays held
             if first.poll() is None:
                 first.kill()
                 first.communicate()
