@@ -86,7 +86,8 @@ class MissingPai(unittest.TestCase):
 
 class SocketPath(unittest.TestCase):
     """The acceptance run's tmux socket lives in its work folder, unless that path is too long for
-    a Unix socket: with a long TMPDIR every check from `pai run` on failed ("File name too long")."""
+    a Unix socket: with a long TMPDIR the checks that need the tmux session (`pai run`, `pai paste`, `pai web`)
+    failed ("File name too long"); the checks that do not start tmux still passed."""
 
     def test_a_short_work_folder_keeps_its_socket(self):
         self.assertEqual(oa.socket_path("/tmp/w"), "/tmp/w/tmux.sock")
