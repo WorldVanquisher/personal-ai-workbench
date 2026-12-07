@@ -1,0 +1,268 @@
+"""tools/claim_check.py: the verdicts on small throwaway repositories, and each mutation operator by itself."""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+import unittest.mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("claim_check", os.path.join(ROOT, "tools", "claim_check.py"))
+cc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cc)
+
+CALC = textwrap.dedent('''\
+    def add(a, b):
+        return a + b
+
+
+    def limit(n):
+        if n > 10:
+            return 10
+        return n
+''')
+BUGGY = CALC.replace("n > 10", "n > 20")
+GUARD = textwrap.dedent('''\
+    import unittest
+    import calc
+
+
+    class T(unittest.TestCase):
+        def test_add(self):
+            self.assertEqual(calc.add(2, 3), 5)
+
+        def test_limit(self):
+            self.assertEqual(calc.limit(11), 10)
+            self.assertEqual(calc.limit(3), 3)
+            self.assertEqual(calc.limit(10), 10)
+''')
+WEAK = GUARD.split("    def test_limit")[0]  # does not look at limit() at all
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pai-claim-check-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.path.join(self.tmp, "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+                        GIT_COMMITTER_EMAIL="t@example.invalid")
+        for args in (["init", "-q", "-b", "main"], ["config", "maintenance.auto", "false"],
+                     ["config", "gc.auto", "0"]):
+            self.git(*args)
+
+    def git(self, *args):
+        p = subprocess.run(["git", "-C", self.repo] + list(args), capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def commit(self, subject, **files):
+        for name, text in files.items():
+            with open(os.path.join(self.repo, name.replace("__", "/")), "w") as f:
+                f.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def check(self, base, *extra, timeout=60):
+        argv = ["--repo", self.repo, "--range", base + "..HEAD", "--json", "--timeout", str(timeout)] + list(extra)
+        p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py")] + argv,
+                           capture_output=True, text=True, env=dict(self.env, TMPDIR=self.tmp))
+        self.assertIn(p.returncode, (0, 1), p.stdout + p.stderr)
+        return p.returncode, json.loads(p.stdout)
+
+
+class Verdicts(Repo):
+    def base(self):
+        return self.commit("base", **{"calc.py": BUGGY, "test_calc.py": WEAK})
+
+    def test_a_test_that_fails_without_the_fix_is_verified(self):
+        base = self.base()
+        self.commit("fix: clamp at ten", **{"calc.py": CALC, "test_calc.py": GUARD})
+        code, res = self.check(base)
+        self.assertEqual([r["verdict"] for r in res], ["verified"], res)
+        self.assertEqual(res[0]["kind"], "fix")
+        self.assertEqual(code, 0)
+
+    def test_one_added_test_that_passes_without_the_fix_is_named(self):
+        base = self.base()
+        two = GUARD + "\n    def test_add_again(self):\n        self.assertEqual(calc.add(0, 0), 0)\n"
+        self.commit("fix: clamp at ten", **{"calc.py": CALC, "test_calc.py": two})
+        code, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "contradicted", res)
+        self.assertEqual(len(res[0]["contradictions"]), 1, res)
+        self.assertIn("test_add_again", res[0]["contradictions"][0])
+        self.assertIn("1 of 2", res[0]["contradictions"][0])  # test_add is not new; test_limit is red
+        self.assertNotIn("test_limit", res[0]["contradictions"][0])
+
+    def test_a_changed_test_counts_as_well_as_a_new_one(self):
+        base = self.base()
+        changed = GUARD.replace("calc.add(2, 3)", "calc.add(3, 2)")
+        self.commit("fix: clamp at ten", **{"calc.py": CALC, "test_calc.py": changed})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "contradicted", res)
+        self.assertIn("test_add", res[0]["contradictions"][0])
+        self.assertIn("1 of 2", res[0]["contradictions"][0])
+
+    def test_a_test_that_passes_without_the_fix_is_contradicted(self):
+        base = self.base()
+        self.commit("fix: clamp at ten", **{"calc.py": CALC, "test_calc.py": WEAK + "\n# touched\n"})
+        code, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "contradicted", res)
+        self.assertIn("still pass", res[0]["contradictions"][0])
+        self.assertEqual(code, 1)
+
+    def test_a_commit_whose_own_tests_fail_is_not_judged(self):
+        base = self.base()
+        self.commit("fix: broken", **{"calc.py": CALC.replace("a + b", "a - b"), "test_calc.py": GUARD})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "unverifiable", res)
+        self.assertIn("do not pass", res[0]["details"][0])
+
+    def test_a_timeout_is_unverifiable_and_the_run_is_stopped(self):
+        base = self.base()
+        slow = GUARD.replace("def test_add(self):", "def test_add(self):\n        import time; time.sleep(30)")
+        self.commit("fix: slow", **{"calc.py": CALC, "test_calc.py": slow})
+        started = time.time()
+        _, res = self.check(base, timeout=2)
+        self.assertEqual(res[0]["verdict"], "unverifiable", res)
+        self.assertLess(time.time() - started, 20)
+
+    def test_product_without_test_and_docs_only(self):
+        base = self.base()
+        self.commit("feat: more", **{"calc.py": CALC})
+        self.commit("docs: words", **{"README.md": "hello\n"})
+        _, res = self.check(base)
+        self.assertEqual([(r["kind"], r["verdict"]) for r in res], [("product-only", "unverifiable"),
+                                                                   ("docs", "unverifiable")])
+
+    def test_the_repository_is_left_as_it_was(self):
+        base = self.base()
+        self.commit("fix: clamp", **{"calc.py": CALC, "test_calc.py": GUARD})
+        before = self.git("status", "--porcelain=v1", "--ignored"), self.git("rev-parse", "HEAD")
+        work = os.path.join(self.tmp, "work")
+        self.check(base, "--workdir", work)
+        self.assertEqual((self.git("status", "--porcelain=v1", "--ignored"), self.git("rev-parse", "HEAD")), before)
+        self.assertEqual(os.listdir(work), [], "the folder the run made inside --workdir is removed")
+
+    def test_a_constant_assertion_is_contradicted(self):
+        base = self.base()
+        vacuous = GUARD.replace("self.assertEqual(calc.limit(10), 10)", 'self.assertEqual(calc.NAME, "calc")')
+        self.commit("test: name", **{"test_calc.py": vacuous, "calc.py": CALC + 'NAME = "calc"\n'})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "contradicted", res)
+        self.assertTrue(any("constant-assertion" in c for c in res[0]["contradictions"]), res)
+
+
+class TestsOnly(Repo):
+    def test_survivors_are_listed_and_a_complete_test_has_none(self):
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": WEAK.replace("5)", "5)\n        self.assertEqual(calc.add(1, 1), 2)")})
+        code, res = self.check(base, "--mutate", "calc.py")
+        survivors = [m for m in res[0]["mutants"] if m["outcome"] == "survived"]
+        self.assertEqual(res[0]["verdict"], "contradicted", res)
+        self.assertTrue(any(m["line"] == 6 for m in survivors), survivors)  # `n > 10` is never looked at
+        self.assertEqual(code, 1)
+        self.commit("test: limit", **{"test_calc.py": GUARD})
+        base2 = self.git("rev-parse", "HEAD~1")
+        _, res2 = self.check(base2, "--mutate", "calc.py")
+        left = [m for m in res2[0]["mutants"] if m["outcome"] == "survived"]
+        # nothing that changes limit() or add() survives except changes that cannot be seen: `return None` in add
+        self.assertTrue(res2[0]["mutants"] and all(m["line"] not in (2, 6, 7) for m in left), left)
+
+    def test_lines_limits_where_mutants_are_made(self):
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": GUARD})
+        _, res = self.check(base, "--mutate", "calc.py", "--lines", "1-2")
+        self.assertTrue(res[0]["mutants"])
+        self.assertEqual({m["line"] for m in res[0]["mutants"]} - {1, 2}, set())
+        _, res = self.check(base, "--mutate", "calc.py", "--lines", "5-8")
+        self.assertTrue({m["line"] for m in res[0]["mutants"]} & {6, 7})
+
+    def test_without_mutate_the_commit_is_unverifiable(self):
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": GUARD})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "unverifiable")
+
+
+class Environment(unittest.TestCase):
+    def test_pai_variables_do_not_reach_the_test_command(self):
+        with unittest.mock.patch.dict(os.environ, {"PAI_ROUND_CONFIG": "x", "KEEP_ME": "y"}):
+            rc, out = cc.run([sys.executable, "-c", "import os; print(sorted(k for k in os.environ if "
+                              "k in ('PAI_ROUND_CONFIG', 'KEEP_ME')), os.environ['TMPDIR'])"], ROOT, 30, "/x")
+        self.assertEqual((rc, out.strip()), (0, "['KEEP_ME'] /x"))
+
+
+class MutateFile(Repo):
+    def test_the_file_is_put_back_after_the_mutants(self):
+        path = os.path.join(self.repo, "calc.py")
+        with open(path, "w") as f:
+            f.write(CALC)
+        with open(os.path.join(self.repo, "test_calc.py"), "w") as f:
+            f.write(GUARD)
+        argv = [sys.executable, "-B", "-m", "unittest", "test_calc"]
+        res = cc.mutate_file("calc.py", CALC, argv, self.repo, 60, self.tmp, 0)
+        self.assertGreaterEqual(len(res), 4)
+        with open(path) as f:
+            self.assertEqual(f.read(), CALC)
+
+
+class Operators(unittest.TestCase):
+    def made(self, source):
+        src = source.encode()
+        return [(op, what, (src[:s] + r + src[e:]).decode()) for _, op, what, s, e, r in cc.mutations(source)]
+
+    def ops(self, source):
+        return {op: text for op, _, text in self.made(source)}
+
+    def test_delete_call(self):
+        self.assertIn("pass\n", self.ops("def f():\n    g()\n    return 1\n")["delete-call"])
+
+    def test_flip_compare_each_operator(self):
+        for old, new in (("==", "!="), ("!=", "=="), ("<", ">="), ("<=", ">"), (">", "<="), (">=", "<"),
+                         ("is", "is not"), ("is not", "is"), ("in", "not in"), ("not in", "in")):
+            text = self.ops("x = a %s b\n" % old)["flip-compare"]
+            self.assertEqual(text, "x = a %s b\n" % new, old)
+
+    def test_constants(self):
+        got = self.made("a = 7\nb = True\nc = 'text'\n")
+        self.assertEqual(sorted(w for o, w, _ in got), ["7 became 8", "True became False"])
+
+    def test_early_return_at_the_first_statement_after_a_docstring(self):
+        text = self.ops('def f(x):\n    """doc"""\n    y = x\n    return y\n')["early-return"]
+        self.assertEqual(text, 'def f(x):\n    """doc"""\n    return None\n    y = x\n    return y\n')
+
+    def test_no_early_return_in_a_generator_or_an_empty_function(self):
+        self.assertNotIn("early-return", self.ops("def g():\n    yield 1\n"))
+        self.assertNotIn("early-return", self.ops("def h():\n    pass\n"))
+
+    def test_every_mutant_compiles_and_differs(self):
+        with open(os.path.join(ROOT, "swarm", "round_testdiff.py")) as f:
+            source = f.read()
+        found = self.made(source)
+        self.assertGreater(len(found), 100)
+        for op, what, text in found[::37]:
+            compile(text, "x", "exec")
+            self.assertNotEqual(text, source, what)
+
+    def test_sampling_is_even_and_repeatable(self):
+        items = list(range(100))
+        self.assertEqual(cc.sample(items, 4), [0, 25, 50, 75])
+        self.assertEqual(cc.sample(items, 0), items)
+
+    def test_a_module_constant_against_a_literal_is_a_constant_assertion(self):
+        src = 'import m\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n' \
+              '        self.assertIn(m.MARK, "<!-- x")\n        self.assertIn(m.MARK, m.read())\n'
+        self.assertEqual([l for l, _ in cc.constant_assertions(src)], [6])
+        self.assertEqual(cc.constant_assertions(src, src), [], "an assertion that was already there is not new")
+
+
+if __name__ == "__main__":
+    unittest.main()
