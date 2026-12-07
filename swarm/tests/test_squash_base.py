@@ -1,6 +1,11 @@
 """swarm/squash_base.py: after a squash merge, which `git rebase --onto` moves the rest of a
 branch onto main, how many commits it replays and where it will stop. Disposable local
-repositories only; the planner must leave every byte of them as it found them."""
+repositories only; the planner must leave every byte of them as it found them.
+
+Git versions: the whole module needs Git 2.38 (`merge-tree --write-tree`) and is skipped below it. The
+partial-clone test also needs Git 2.44 (GIT_NO_LAZY_FETCH, which the planner sets so that a trial merge never fetches),
+so on Git 2.38 to 2.43 that one test is skipped and "no fetch in a partial clone" is not checked there; the reason
+is printed in the skip line of a verbose run (`python3 -m unittest -v`)."""
 import hashlib
 import json
 import os
@@ -161,6 +166,37 @@ class SquashBase(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "REBASE_HEAD"), clash)
         self.assertEqual(self.git("rev-parse", "HEAD~1"), extra, "the commit before it was replayed onto main")
         self.assertEqual(self.git("log", "-1", "--format=%s", "HEAD"), self.git("log", "-1", "--format=%s", clean))
+
+    def clash_after_the_squash(self, attributes_on_the_branch=False):
+        """feat: two (squashed into main), then optionally a .gitattributes commit, then a NOTES.md edit that clashes
+        with the release commit main gets after the squash. The checkout is main."""
+        self.switch("feat", "main")
+        b = self.commit("NOTES.md", NOTES + "- two\n", "feat: two")
+        if attributes_on_the_branch:
+            self.commit(".gitattributes", "NOTES.md merge=union\n", "feat: merge attribute")
+        clash = self.commit("NOTES.md", NOTES + "- two\n- three (branch)\n", "docs: three")
+        self.squash(b)
+        self.commit("NOTES.md", NOTES + "- two\n- released\n", "release: 1.0")
+        return clash
+
+    def test_merge_attributes_are_read_from_the_checkout_and_change_the_prediction(self):
+        """The module docstring says so, and says the prediction can then be wrong in either direction."""
+        clash = self.clash_after_the_squash()
+        stop = self.plan()["candidates"][0]["prediction"]["stop"]
+        self.assertEqual((stop["sha"], stop["files"]), (clash, ["NOTES.md"]), "without the attribute: a conflict")
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:  # in the checkout only: not committed anywhere
+            f.write("NOTES.md merge=union\n")
+        best = self.plan()["candidates"][0]["prediction"]
+        self.assertTrue(best["available"], best)
+        self.assertEqual((best["stop"], best["conflict_files"]), (None, []), "the checkout's union attribute is used")
+
+    def test_merge_attributes_in_the_replayed_commits_are_not_used(self):
+        clash = self.clash_after_the_squash(attributes_on_the_branch=True)
+        best = self.plan()["candidates"][0]
+        self.assertEqual(best["replay_count"], 2)
+        stop = best["prediction"]["stop"]
+        self.assertEqual((stop["sha"], stop["files"]), (clash, ["NOTES.md"]),
+                         "the branch's own .gitattributes does not reach the trial merge")
 
     def test_two_squashes_list_both_candidates_and_choose_the_newest(self):
         self.switch("feat", "main")
@@ -513,7 +549,8 @@ class SquashBase(unittest.TestCase):
     def git_in(self, where, *args):
         return git(where, *args)
 
-    @unittest.skipUnless(git_at_least(2, 44), "GIT_NO_LAZY_FETCH needs Git 2.44")
+    @unittest.skipUnless(git_at_least(2, 44), "GIT_NO_LAZY_FETCH needs Git 2.44: on 2.38-2.43 a partial clone's "
+                                                "no-fetch behaviour is not checked")
     def test_a_partial_clone_is_not_fetched_into(self):
         """Nothing is fetched: a blob the trial merge needs that is not there means NOT PREDICTED."""
         self.switch("feat", "main")
