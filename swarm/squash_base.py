@@ -22,10 +22,13 @@ Every matching pair is listed; the first one is the newest on MAIN, then on BRAN
 --upstream COMMIT checks an upstream you already have in mind and says how many commits a
 rebase from it would replay.
 
-Nothing in the repository is written: no ref, no index, no worktree and no object (the trial
-merges go to a temporary object directory that is removed afterwards). Nothing is fetched.
-The trial merges use `git merge-tree` (Git 2.38 or later) and the repository's own merge
-settings, so a merge driver configured there runs as it would during the rebase.
+Nothing in the repository is written: no ref, no index, no worktree and no new object (the
+trial merges go to a temporary object directory that is removed afterwards). Git may refresh
+the modification time of an object that already exists. Nothing is fetched.
+The trial merges use `git merge-tree` (Git 2.38 or later). It reads the merge attributes
+(`.gitattributes`, `merge=` drivers) from the checkout in --repo, not from the commits being
+replayed, so if those differ from what main has, the prediction can be wrong in either
+direction. A repository that uses merge attributes should read the prediction with that in mind.
 
 Exit: 0 a command is printed, or no rebase is needed; 1 no identical tree was found, or the
 --upstream commit is not in the branch's history; 2 usage, or the repository could not be read.

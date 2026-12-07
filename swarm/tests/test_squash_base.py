@@ -16,18 +16,23 @@ import helpers  # noqa: E402
 from helpers import git, commit  # noqa: E402
 
 TOOL = os.path.join(helpers.SWARM, "squash_base.py")
+sys.path.insert(0, helpers.SWARM)
 
 
-def merge_tree_available():
-    """`git merge-tree --write-tree` (Git 2.38), which the conflict prediction uses."""
+def git_at_least(major, minor):
     if not shutil.which("git"):
         return False
     p = subprocess.run(["git", "version"], capture_output=True, text=True)
     try:
-        major, minor = (int(x) for x in p.stdout.split()[2].split(".")[:2])
+        have = tuple(int(x) for x in p.stdout.split()[2].split(".")[:2])
     except (IndexError, ValueError):
         return False
-    return (major, minor) >= (2, 38)
+    return have >= (major, minor)
+
+
+def merge_tree_available():
+    """`git merge-tree --write-tree` (Git 2.38), which the conflict prediction uses."""
+    return git_at_least(2, 38)
 
 
 NOTES = "# notes\n\n## next\n\n- one\n"
@@ -418,6 +423,123 @@ class SquashBase(unittest.TestCase):
         subprocess.run(["git", "init", "-q", other], check=True, env=self.env)
         self.env = dict(self.env, GIT_DIR=os.path.join(other, ".git"), GIT_OBJECT_DIRECTORY=os.path.join(other, "o"))
         self.assertEqual(self.plan()["candidates"][0]["upstream"], self.b)
+
+
+    # -- guards that no other test noticed when they were taken out
+    def test_a_pair_the_target_already_contains_is_not_a_candidate(self):
+        """main took the branch's first commit by a merge: that is not a squash, so no command is offered."""
+        self.switch("feat", "main")
+        a = self.commit("a.txt", "a\n", "feat: a")
+        self.switch("main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        self.assertEqual(self.git("rev-parse", "main^{tree}"), self.git("rev-parse", a + "^{tree}"))
+        self.switch("feat")
+        self.commit("c.txt", "c\n", "feat: c")
+        info = self.plan(code=1)
+        self.assertEqual((info["status"], info["candidates"]), ("not-found", []))
+
+    def test_rebase_update_refs_is_warned_about_only_when_it_is_set(self):
+        self.stacked()
+        self.assertFalse(any("updateRefs" in w for w in self.plan()["candidates"][0]["warnings"]))
+        self.git("config", "rebase.updateRefs", "true")
+        best = self.plan()["candidates"][0]
+        self.assertTrue(any("rebase.updateRefs" in w for w in best["warnings"]), best["warnings"])
+        self.assertIn("rebase.updateRefs", self.run_tool().stdout)
+
+    def test_a_shallow_clone_is_warned_about(self):
+        self.stacked()
+        self.assertEqual(self.plan()["warnings"], [])
+        with open(os.path.join(self.repo, ".git", "shallow"), "w") as f:
+            f.write(self.c0 + "\n")
+        self.assertEqual(self.git("rev-parse", "--is-shallow-repository"), "true")
+        info = self.plan()
+        self.assertTrue(any("shallow clone" in w for w in info["warnings"]), info["warnings"])
+        self.assertIn("WARNING          this is a shallow clone", self.run_tool().stdout)
+
+    def test_an_operation_in_progress_in_the_checkout_is_warned_about(self):
+        self.stacked()
+        self.switch("side", self.c0)
+        self.commit("NOTES.md", NOTES + "- side\n", "side: notes")
+        self.switch("main")
+        self.commit("NOTES.md", NOTES + "- main\n", "main: notes")
+        merge = subprocess.run(["git", "-C", self.repo, "merge", "side"], capture_output=True, env=self.env)
+        self.assertEqual(merge.returncode, 1, merge.stdout)
+        best = self.plan()["candidates"][0]
+        self.assertTrue(any("operation is in progress" in w and "merge" in w for w in best["warnings"]),
+                        best["warnings"])
+
+    def test_a_replay_too_long_to_simulate_says_so_and_claims_nothing(self):
+        import squash_base
+        self.stacked()
+        self.addCleanup(setattr, squash_base, "PREDICT_COMMITS", squash_base.PREDICT_COMMITS)
+        squash_base.PREDICT_COMMITS = 0
+        best = squash_base.plan(self.repo, "feat", "main")["candidates"][0]
+        self.assertEqual((best["replay_count"], best["prediction"]["available"]), (1, False))
+        self.assertIn("more than the 0", best["prediction"]["reason"])
+        text = squash_base.render(squash_base.plan(self.repo, "feat", "main"))
+        self.assertIn("NOT PREDICTED", text)
+        self.assertNotIn("predicted for exactly", text)
+        squash_base.PREDICT_COMMITS = 500
+        text = squash_base.render(squash_base.plan(self.repo, "feat", "main"))
+        self.assertIn("predicted for exactly", text)
+
+    def test_only_the_newest_pairs_are_simulated(self):
+        import squash_base
+        self.switch("feat", "main")
+        one = self.commit("a.txt", "a\n", "feat: a")
+        two = self.commit("b.txt", "b\n", "feat: b")
+        self.commit("c.txt", "c\n", "feat: c")
+        self.squash(one, "squash a (#1)")
+        self.git("merge", "-q", "--squash", "-X", "theirs", two)
+        self.git("commit", "-q", "-m", "squash b (#2)")
+        self.addCleanup(setattr, squash_base, "PREDICT_CANDIDATES", squash_base.PREDICT_CANDIDATES)
+        squash_base.PREDICT_CANDIDATES = 1
+        newest, older = squash_base.plan(self.repo, "feat", "main")["candidates"]
+        self.assertTrue(newest["prediction"]["available"])
+        self.assertFalse(older["prediction"]["available"])
+        self.assertIn("only the 1 newest pairs", older["prediction"]["reason"])
+
+    def partial_clone(self):
+        """A clone of the stacked repository that has no blobs but main's: the promisor is the original."""
+        origin = os.path.join(self.tmp, "origin.git")
+        subprocess.run(["git", "clone", "-q", "--bare", self.repo, origin], check=True, env=self.env)
+        self.git_in(origin, "config", "uploadpack.allowFilter", "true")
+        self.git_in(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = os.path.join(self.tmp, "clone")
+        subprocess.run(["git", "clone", "-q", "--no-local", "--filter=blob:none", "--no-single-branch",
+                        "file://" + origin, clone], check=True, env=self.env)
+        return origin, clone
+
+    def git_in(self, where, *args):
+        return git(where, *args)
+
+    @unittest.skipUnless(git_at_least(2, 44), "GIT_NO_LAZY_FETCH needs Git 2.44")
+    def test_a_partial_clone_is_not_fetched_into(self):
+        """Nothing is fetched: a blob the trial merge needs that is not there means NOT PREDICTED."""
+        self.switch("feat", "main")
+        b = self.commit("NOTES.md", NOTES + "- two\n", "feat: two")
+        self.commit("NOTES.md", NOTES + "- two\n- three\n", "docs: three")
+        self.squash(b)
+        self.commit("NOTES.md", NOTES + "- two\n- released\n", "release")
+        origin, clone = self.partial_clone()
+        self.assertEqual(self.git_in(clone, "config", "remote.origin.promisor"), "true")
+        trace = os.path.join(self.tmp, "trace.txt")
+        self.env["GIT_TRACE"] = trace
+        before = self.snapshot_of(clone)
+        info = self.plan(repo=clone, onto="origin/main", branch="origin/feat")
+        best = info["candidates"][0]
+        self.assertFalse(best["prediction"]["available"], best["prediction"])
+        with open(trace) as f:
+            self.assertNotIn(" fetch", f.read(), "git was asked to fetch a missing object")
+        self.assertEqual(self.snapshot_of(clone), before, "the clone gained or changed a file")
+
+    def snapshot_of(self, root):
+        res = {}
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                path = os.path.join(dirpath, f)
+                res[path] = os.stat(path).st_size
+        return res
 
 
 if __name__ == "__main__":
