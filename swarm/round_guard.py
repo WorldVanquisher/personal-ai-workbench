@@ -9,7 +9,7 @@ written to the worktree, to the repository or to anyone's global settings. The f
     own handoff and work folders (a worker must write its handoff and queue there) and scratch space; and, when the lane
     definition has a scope, writes inside the worktree outside scope.write + scope.append_only are blocked.
     and deletes and kills follow the lane policy (swarm/guard.py check_destructive): only literal paths inside the worktree, the
-    lane's own folders or a private TMPDIR (the shared /tmp can be written to, not deleted from); no pkill/killall/kill $(...);
+    lane's own folders or a private TMPDIR inside them (the shared /tmp can be written to, not deleted from); no pkill/killall/kill $(...);
     tmux kill-server/kill-session only with -S and a socket inside the lane.
 Fail closed: a bug here blocks the call (exit 2, the reason goes to the model).
 

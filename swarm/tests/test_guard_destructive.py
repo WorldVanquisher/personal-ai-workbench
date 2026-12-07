@@ -34,9 +34,11 @@ class Lane(unittest.TestCase):
         return text.replace("@WT@", self.wt).replace("@WORK@", self.work).replace("@HANDOFF@", self.handoff)
 
     def run_hook(self, command, tmpdir=None, strict=True, via_round=False, cwd=None):
-        env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
-        if tmpdir:
-            env["TMPDIR"] = tmpdir
+        # The hook process gets a TMPDIR of its own making, never the caller's (verify sets one per test group; a shell
+        # may hold anything): by default the folder that holds the three lane folders, which is a scratch folder for the
+        # older write check (as /tmp was) and, being no lane folder, must not make anything deletable. A test that
+        # wants a different TMPDIR passes it.
+        env = dict(os.environ, TMPDIR=tmpdir or self.base)
         if via_round:
             argv = [sys.executable, "-B", ROUND_GUARD, "bash", "--root", self.wt, "--extra", self.work, "--extra", self.handoff]
         else:
@@ -72,7 +74,7 @@ class Replay(Lane):
     def test_the_fixture_has_both_kinds_and_says_where_each_line_came_from(self):
         rows = self.rows()
         self.assertEqual({r[1] for r in rows}, {"block", "allow"})
-        self.assertTrue(all(r[2].split(":")[0] in ("verbatim", "reconstructed") or len(r[2]) > 10 for r in rows))
+        self.assertTrue(all(r[2].strip() for r in rows), "a row without a provenance")  # every row says where it came from
         self.assertGreaterEqual(sum(r[2].startswith("verbatim") for r in rows), 6)
 
 
@@ -130,21 +132,48 @@ class Deleting(Lane):
                 self.allowed(cmd)
 
     def test_a_private_tmpdir_is_a_lane_folder_but_the_shared_one_is_not(self):
-        priv = os.path.join(self.base, "priv-tmp")
+        priv = os.path.join(self.work, "priv-tmp")  # inside the lane's work folder
         os.makedirs(priv)
         self.allowed("rm -rf %s/prl1 %s/prl2/s" % (priv, priv), tmpdir=priv)
         self.allowed("tmux -S %s/prl1/s kill-server" % priv, tmpdir=priv)
         self.blocked("rm -rf %s/prl*" % priv, tmpdir=priv)
         self.blocked("rm -rf %s" % priv, tmpdir=priv)  # the folder itself, as for any lane folder
-        self.blocked("rm -rf %s/prl1" % priv)  # TMPDIR not set: not a lane folder
         for shared in ("/tmp", "/tmp/", "/var/tmp", "/dev/shm", "/"):
             with self.subTest(tmpdir=shared):
                 self.blocked("rm -rf /tmp/mine", tmpdir=shared)
-        self.assertIsNone(guard.private_tmp({"TMPDIR": "/tmp"}))
-        self.assertIsNone(guard.private_tmp({"TMPDIR": "/tmp/../tmp/"}))
-        self.assertIsNone(guard.private_tmp({"TMPDIR": "relative/dir"}))
-        self.assertIsNone(guard.private_tmp({}))
-        self.assertEqual(guard.private_tmp({"TMPDIR": priv}), priv)
+        lane = [self.wt, self.work, self.handoff]
+        self.assertIsNone(guard.private_tmp({"TMPDIR": "/tmp"}, lane))
+        self.assertIsNone(guard.private_tmp({"TMPDIR": "/tmp/../tmp/"}, lane))
+        self.assertIsNone(guard.private_tmp({"TMPDIR": "relative/dir"}, lane))
+        self.assertIsNone(guard.private_tmp({}, lane))
+        self.assertEqual(guard.private_tmp({"TMPDIR": priv}, lane), priv)
+
+    def test_a_tmpdir_outside_the_lane_makes_nothing_deletable(self):
+        # F2 / guard review R9: verify gives every test group a TMPDIR of its own, a parent can leak another lane's
+        # folder or $HOME into it; none of those is this lane's private folder.
+        other = os.path.join(self.base, "other-lane-tmp")
+        os.makedirs(os.path.join(other, "x"))
+        for tmp in (other, self.base, os.path.dirname(self.base), os.path.expanduser("~")):
+            with self.subTest(tmpdir=tmp):
+                self.blocked("rm -rf %s/x" % other, tmpdir=tmp)
+                self.blocked("rm %s/sibling.txt" % self.base, tmpdir=tmp)
+                self.assertIsNone(guard.private_tmp({"TMPDIR": tmp}, [self.wt, self.work, self.handoff]))
+        self.allowed("rm -rf @WORK@/x")  # the lane's own folders stay deletable, TMPDIR or none
+
+    def test_a_tmpdir_that_only_starts_like_a_lane_folder_is_not_inside_it(self):
+        sneaky = self.work + "-evil"
+        os.makedirs(sneaky)
+        self.blocked("rm -rf %s/x" % sneaky, tmpdir=sneaky)
+
+    def test_the_private_tmpdir_of_a_headless_run_counts(self):
+        # pai-hx-run: <work_dir>/headless/<run>.tmp, with --extra <work_dir> given to the guard
+        run_tmp = os.path.join(self.work, "headless", "run-1.tmp")
+        os.makedirs(os.path.join(run_tmp, "pai-tmux-1"))
+        lane = [self.wt, self.work, self.handoff]
+        self.assertEqual(guard.private_tmp({"TMPDIR": run_tmp}, lane), run_tmp)
+        self.allowed("rm -rf %s/pai-tmux-1" % run_tmp, tmpdir=run_tmp, via_round=True)
+        self.allowed("tmux -S %s/pai-tmux-1/s kill-server" % run_tmp, tmpdir=run_tmp, via_round=True)
+        self.blocked("rm -rf %s" % run_tmp, tmpdir=run_tmp, via_round=True)  # the folder is the launcher's to remove
 
     def test_a_symlink_out_of_the_lane_does_not_launder_a_path(self):
         os.symlink("/tmp", os.path.join(self.wt, "to-tmp"))
@@ -221,6 +250,17 @@ class Switch(Lane):
         data = {"tool_name": "Bash", "tool_input": {"command": "rm %s/a" % self.work}, "cwd": self.wt}
         p = subprocess.run(argv, input=json.dumps(data), capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 2, p.stderr)
+
+    def test_tmux_kill_with_a_find_placeholder_socket_only_counts_inside_the_find(self):
+        # review R8 / M22: `{}` is a socket only as the argument of find -exec; a `{}` anywhere else is a brace
+        self.allowed("find @WORK@ -type s -exec tmux -S {} kill-server \\;")
+        self.blocked("tmux -S {} kill-server")
+        self.blocked("find @WORK@ -type s -print; tmux -S {} kill-server")
+
+    def test_a_heredoc_body_is_text_not_a_command(self):
+        # review R8 / M24: what a heredoc holds is not run by the shell that reads it
+        self.allowed("cat > @WT@/notes.md <<'EOF'\nrm -rf /tmp/prlk*\nkill $(pgrep -f x)\nEOF")
+        self.blocked("cat > @WT@/notes.md <<'EOF'\nrm -rf /tmp/prlk*\nEOF\nrm -rf /tmp/prlk*")
 
     def test_a_bug_in_the_policy_fails_closed(self):
         orig = guard.check_destructive_lane

@@ -412,7 +412,9 @@ def check_write_targets(command, root, allowed, cwd):
 # killed by the exact pid its owner recorded:
 #   - rm/rmdir/unlink/shred/find -delete/find -exec rm/xargs rm/rsync --delete: every target must be a LITERAL
 #     path (no glob, brace, variable, command substitution) strictly inside the worktree, the lane's own folders
-#     (--lane-dir: work, handoff) or a PRIVATE temporary folder (the process's TMPDIR, unless it is the shared /tmp);
+#     (--lane-dir: work, handoff) or a PRIVATE temporary folder (the process's TMPDIR, only when it lies strictly inside
+#     one of those folders: the headless run's <work>/headless/<run>.tmp does; the shared /tmp, $HOME, a folder another
+#     tool or lane set in TMPDIR does not, and then it makes nothing deletable);
 #   - pkill, killall, kill with a command substitution or a variable, kill -1/0/1, `... | xargs kill`: refused;
 #   - tmux kill-server/kill-session/kill-window/kill-pane only with `-S <socket inside a lane folder>`.
 # A program that deletes on its own (a script, python -c, a build tool) is not inspected: the hook sees tool calls.
@@ -436,13 +438,21 @@ STRICT_HELP = ("Clean up only the exact paths you created and the exact pids you
 OPT_VALUE.setdefault("shred", set()).update({"-n", "--iterations", "-s", "--size", "--random-source"})
 
 
-def private_tmp(environ=None):
-    """The process's TMPDIR as a real path when it is a private folder, else None (unset, or a shared folder like /tmp)."""
+def private_tmp(environ=None, lane_dirs=()):
+    """The process's TMPDIR as a real path when it is a private folder of THIS lane: strictly inside one of
+    LANE_DIRS (the worktree, --lane-dir/--extra folders). None when it is unset, relative, a shared folder like /tmp,
+    or anywhere else: a TMPDIR that a caller (a verify run, another lane, $HOME) happened to set is not the lane's own."""
     d = (environ if environ is not None else os.environ).get("TMPDIR", "")
     if not d or not os.path.isabs(d):
         return None
     real = _real(d)
-    return None if any(real == _real(s) for s in SHARED_TMP) else real
+    if any(real == _real(s) for s in SHARED_TMP):
+        return None
+    for lane in lane_dirs:
+        top = _real(lane)
+        if top != "/" and real.startswith(top.rstrip("/") + "/"):
+            return real
+    return None
 
 
 def _inner_substitutions(word):
@@ -582,13 +592,12 @@ def _delete_target(t, lane, allow_root=False, verb="delete"):
     p = os.path.join(lane.here or "/", p)  # not abspath(): `link/../x` is not `x` when link is a symlink
     rp = os.path.realpath  # not _real(): its abspath() collapses `link/..` lexically before the symlink is resolved
     real = rp(p) if t.endswith("/") or os.path.basename(p) in (".", "..") else os.path.join(rp(os.path.dirname(p)), os.path.basename(p))
-    for d in lane.dirs:
-        if real == d:
-            if allow_root:
-                return None
-            return "`%s %s` would remove a lane folder itself. Remove files inside it, by literal path." % (verb, t)
-        if _under(real, d):
+    if real in lane.dirs:  # every folder first: a private TMPDIR inside the work folder is a lane folder itself
+        if allow_root:
             return None
+        return "`%s %s` would remove a lane folder itself. Remove files inside it, by literal path." % (verb, t)
+    if any(_under(real, d) for d in lane.dirs):
+        return None
     return ("`%s %s` is outside this lane's folders (worktree, work, handoff, private TMPDIR). The shared /tmp can be written "
             "but nothing in it may be deleted, whoever created it. %s" % (verb, t, STRICT_HELP))
 
@@ -814,9 +823,10 @@ def check_destructive_lane(command, lane, depth=0, in_find=False):
 
 def check_destructive(command, root, lane_dirs, cwd, tmpdir=None):
     """None if the command deletes and kills only what the lane policy allows, else a reason that says what to do instead.
-    TMPDIR counts as a lane folder only when it is private (not the shared /tmp)."""
+    TMPDIR counts as a lane folder only when it is private: strictly inside the worktree or one of the lane folders."""
     dirs = list(lane_dirs or [])
-    priv = private_tmp() if tmpdir is None else (tmpdir or None)
+    tops = [root] + dirs
+    priv = private_tmp(None, tops) if tmpdir is None else (private_tmp({"TMPDIR": tmpdir}, tops) if tmpdir else None)
     if priv:
         dirs.append(priv)
     return check_destructive_lane(command, _Lane(root, dirs, cwd))
