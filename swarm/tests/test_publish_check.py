@@ -197,6 +197,123 @@ class Commits(helpers.Fixture):
         self.assertNotEqual(git(self.repo, "ls-remote", "origin", "refs/heads/feature2"), "")
 
 
+# The markers are built here, so that this file does not carry them as written text.
+EXP = "EXPER" + "IMENT"
+DNC = "DO NOT " + "COMMIT"
+NOC = "NO" + "COMMIT"
+DNM = "DO_NOT_" + "MERGE"
+
+
+@helpers.needs_git
+class Leftovers(helpers.Fixture):
+    """The experiment-leftover check: what an `edit, run, put back` experiment forgets in a commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "switch", "-q", "-c", "feature")
+
+    def guard(self, *args):
+        return subprocess.run([sys.executable, "-B", GUARD, "--repo", self.repo, "--range", self.base + "..HEAD"]
+                              + list(args), capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL)
+
+    def rules(self, *args):
+        p = self.guard("--json", *args)
+        return p.returncode, [(f["rule"], f["line"], f["field"]) for f in json.loads(p.stdout)["findings"]]
+
+    def test_the_slow_start_line_of_8e5d8f0_is_found_with_its_line(self):
+        """The shape of the commit that left a slow-start experiment in a test (PaneReadsPidZero, E22)."""
+        commit(self.repo, "t.py", 'a = 1\nrc("up", "--remote-control", "--name", "{name}"])  # %s: a slow start\n' % EXP,
+               "test(rc): wait for the verified state")
+        code, found = self.rules()
+        self.assertEqual(code, 1)
+        self.assertEqual([(r, n) for r, n, _ in found], [("experiment-marker", 2)])
+        self.assertIn("t.py", found[0][2])
+        out = self.guard().stderr
+        self.assertIn("REJECTED", out)
+        self.assertIn("line 2", out)
+
+    def test_the_same_line_removed_in_the_next_commit_is_clean(self):
+        commit(self.repo, "t.py", "a = 1\n", "test: ok")
+        self.assertEqual(self.rules(), (0, []))
+
+    def test_other_markers_and_only_in_capitals(self):
+        for text, hit in (("# %s\n" % DNC, True), ("x = 1  # %s\n" % NOC, True), ("# %s\n" % DNM, True),
+                          ("# Do not commit this\n", False), ("# an experiment with the clock\n", False),
+                          ("%s_ID = 3\n" % EXP, False), ("x = '%s'\n" % EXP.lower(), False)):
+            git(self.repo, "reset", "-q", "--hard", self.base)
+            commit(self.repo, "m.py", text, "test: marker")
+            self.assertEqual(self.rules()[0], 1 if hit else 0, text)
+
+    def test_only_the_lines_a_commit_adds_count(self):
+        commit(self.repo, "m.py", "x = 1  # %s\n" % EXP, "wip")
+        mid = git(self.repo, "rev-parse", "HEAD")
+        commit(self.repo, "m.py", "x = 1  # %s\ny = 2\n" % EXP, "more")
+        p = subprocess.run([sys.executable, "-B", GUARD, "--repo", self.repo, "--range", mid + "..HEAD", "--json"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(json.loads(p.stdout)["findings"], [])
+        self.assertEqual(p.returncode, 0)
+
+    def test_a_line_that_says_allow_is_left_alone(self):
+        commit(self.repo, "m.py", "x = 1  # %s publish-check: allow\n" % EXP, "test: a deliberate word")
+        self.assertEqual(self.rules(), (0, []))
+
+    def test_new_files_that_look_like_experiment_copies(self):
+        for name in ("zzAppOrig.test.tsx", "zz_scratch.py", "AppOrig.py", "t.py.orig", "x.rej", "y.bak"):
+            git(self.repo, "reset", "-q", "--hard", self.base)
+            commit(self.repo, name, "x\n", "test: add")
+            code, found = self.rules()
+            self.assertEqual((code, [r for r, _, _ in found]), (1, ["experiment-file"]), name)
+
+    def test_an_ordinary_new_file_and_an_edited_old_one_are_not_experiment_files(self):
+        git(self.repo, "reset", "-q", "--hard", self.base)
+        commit(self.repo, "orig.md", "x\n", "docs: add")  # lower-case, not an Orig copy
+        commit(self.repo, "zzz", "x\n", "chore: add")  # starts with zz
+        self.assertEqual([r for r, _, _ in self.rules()[1]], ["experiment-file"])
+        git(self.repo, "reset", "-q", "--hard", self.base)
+        commit(self.repo, "zzOld.py", "x\n", "chore: older file")
+        old = git(self.repo, "rev-parse", "HEAD")
+        commit(self.repo, "zzOld.py", "y\n", "chore: edit it")
+        p = subprocess.run([sys.executable, "-B", GUARD, "--repo", self.repo, "--range", old + "..HEAD"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)  # an edit of a file that already exists
+
+    def test_tmp_paths_only_with_the_option(self):
+        commit(self.repo, "t.py", 'open("/tmp/scratch.txt", "w")\n', "test: write")  # publish-check: allow
+        commit(self.repo, "notes.md", "see /tmp/x for the log\n", "docs: note")  # publish-check: allow
+        self.assertEqual(self.rules(), (0, []))
+        code, found = self.rules("--tmp-paths")
+        self.assertEqual((code, [(r, n) for r, n, _ in found]), (1, [("tmp-path", 1)]))  # the .md file is not code
+        self.assertIn("t.py", found[0][2])
+
+    def test_no_leftovers_turns_the_check_off(self):
+        commit(self.repo, "t.py", "x = 1  # %s\n" % EXP, "wip")
+        self.assertEqual(self.guard().returncode, 1)
+        self.assertEqual(self.guard("--no-leftovers").returncode, 0)
+        self.assertEqual(self.guard("--no-leftovers", "--tmp-paths").returncode, 2)
+
+    def test_the_ai_attribution_opt_in_does_not_waive_a_leftover(self):
+        commit(self.repo, "t.py", "x = 1  # %s\n" % EXP, "wip\n\n" + TRAILER)
+        p = self.guard("--allow-ai-attribution")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("REJECTED", p.stderr)
+        self.assertIn("ALLOWED", p.stderr)  # the trailer is waived, the leftover is not
+        self.assertIn("experiment leftovers", p.stderr)
+
+    def test_a_clean_range_still_prints_the_ok_line_full_checks_reads(self):
+        commit(self.repo, "t.py", "x = 1\n", "test: fine")
+        p = self.guard()
+        self.assertEqual(p.returncode, 0)
+        self.assertRegex(p.stdout, r"^publication check: OK, no AI attribution in 1 item\(s\)")
+
+    def test_a_path_with_unusual_characters_is_named_as_written(self):
+        commit(self.repo, "caf\u00e9 \u4e2d.py", "x = 1  # %s\n" % EXP, "wip")
+        code, found = self.rules()
+        self.assertEqual(code, 1)
+        self.assertIn("caf\u00e9 \u4e2d.py", found[0][2])
+
+
+
 @helpers.needs_git
 class ReleaseNotes(helpers.Fixture):
     """--release-notes: commit numbers in a text file against the history of the range's end."""

@@ -19,6 +19,18 @@ Rejected by default, case-insensitively:
   * Claude session links (claude.ai/code/session_..., chat and share links) and
     `Claude-Session:` trailers;
   * the "Generated with Claude Code" footer line.
+Also rejected, in the lines a commit adds (the experiment-leftover check; `--no-leftovers` turns it off, and a
+line that carries the words `publish-check: allow` is left alone):
+  * a marker of unfinished work, in capitals only (not as part of a longer name): the word experiment, the phrases
+    "do not commit" and "do not merge", and nocommit;
+  * a new file whose name starts with `zz` or holds `Orig`, or ends in `.orig`, `.rej` or `.bak`: the copy
+    a mutation experiment makes of a test;
+  * only with `--tmp-paths`: a hard-coded absolute path under `/tmp/` in a Python, shell or JavaScript/TypeScript
+    file (a test that names the shared temporary folder collides with other runs). It is off by default: over the
+    116 commits of this repository it listed 9 lines, all of them paths used as data, none a collision.
+The commit's diff is read with `git diff-tree` (merge commits have no diff here and are not checked). A finding
+names the commit, the file, the line and the rule.
+
 Left alone: human co-authors (including people called Claude) and ordinary sentences
 about having used AI.
 
@@ -71,6 +83,14 @@ AI_NAME = re.compile(
 AI_EMAIL = re.compile(
     r"^(?:.*@(?:[\w-]+\.)*anthropic\.com|(?:\d+\+)?claude(?:-code)?(?:\[bot\])?@users\.noreply\.github\.com)$", re.I)
 REDACTED = "<Claude session link redacted>"
+# Experiment leftovers: what an `edit, run, put back` experiment forgets in a commit.
+# Capitals only: "Do not commit." is ordinary prose (an agent's instructions, a usage message).
+MARKER = re.compile(r"(?<![0-9A-Za-z_])(?:EXPERIMENT|NOCOMMIT|DONOTCOMMIT|DO[ _-]NOT[ _-](?:COMMIT|MERGE))(?![0-9A-Za-z_])")  # publish-check: allow
+TEMP_NAME = re.compile(r"^zz|Orig|\.(?:orig|rej|bak)$")
+TMP_PATH = re.compile(r"""(?<![\w.~$/-])/tmp/[\w.@%+=-]""")
+CODE_FILE = re.compile(r"\.(?:py|sh|bash|js|jsx|ts|tsx|mjs|cjs)$")
+ALLOW_LINE = "publish-check: allow"
+LEFTOVER_RULES = ("experiment-marker", "experiment-file", "tmp-path")  # --allow-ai-attribution does not waive these
 # A word that could be a commit number. ASCII letters, digits and "_" make up a word, so a
 # number written straight against Chinese text or punctuation is still found.
 HEXWORD = re.compile(r"(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])")
@@ -150,7 +170,53 @@ def check_commit(repo, sha):
     return found + check_text(field + " message", message)
 
 
-def check(repo=None, ranges=(), commits=(), pr_title=None, pr_bodies=(), squash_messages=()):
+def added_lines(diff):
+    """[(path, line number, text, is_new_file)] for every line a diff (-U0) adds."""
+    out, path, new, n = [], None, False, 0
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, new = None, False
+        elif line.startswith("new file mode"):
+            new = True
+        elif line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+            if path is not None:
+                out.append((path, 0, None, new))  # the file itself, for the name check
+        elif line.startswith("@@"):
+            m = re.match(r"@@ -\S+ \+(\d+)", line)
+            n = int(m.group(1)) if m else 0
+        elif line.startswith("+") and path is not None:
+            out.append((path, n, line[1:], new))
+            n += 1
+    return out
+
+
+def check_leftovers(repo, sha, tmp_paths=False):
+    """Findings in what commit SHA adds: unfinished-work markers, experiment copies, /tmp paths."""
+    diff = _git(repo, "-c", "core.quotepath=off", "diff-tree", "-p", "-r", "--root", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--no-color", "-U0", sha).decode("utf-8", "replace")
+    field, found = "commit %s" % sha[:12], []
+    for path, n, text, new in added_lines(diff):
+        where = "%s %s" % (field, path)
+        if text is None:
+            if new and TEMP_NAME.search(os.path.basename(path)):
+                found.append({"field": where, "line": 0, "rule": "experiment-file",
+                              "detail": "a new file that looks like an experiment copy (%s); remove it, or rename it"
+                                        % os.path.basename(path)})
+            continue
+        if ALLOW_LINE in text:
+            continue
+        m = MARKER.search(text)
+        if m:
+            found.append({"field": where, "line": n, "rule": "experiment-marker",
+                          "detail": "%s: finish or remove it before it is published: %s" % (m.group(0), text.strip()[:100])})
+        if tmp_paths and CODE_FILE.search(path) and TMP_PATH.search(text):
+            found.append({"field": where, "line": n, "rule": "tmp-path",
+                          "detail": "hard-coded /tmp/ path; use tempfile or $TMPDIR: %s" % text.strip()[:100]})
+    return found
+
+
+def check(repo=None, ranges=(), commits=(), pr_title=None, pr_bodies=(), squash_messages=(), leftovers=True, tmp_paths=False):
     """All findings plus the list of fields inspected. Raises CannotInspect."""
     found, inspected = [], []
     if (ranges or commits) and not repo:
@@ -158,6 +224,8 @@ def check(repo=None, ranges=(), commits=(), pr_title=None, pr_bodies=(), squash_
     for sha in commits_in(repo, ranges, commits) if (ranges or commits) else []:
         inspected.append("commit %s" % sha[:12])
         found += check_commit(repo, sha)
+        if leftovers:
+            found += check_leftovers(repo, sha, tmp_paths)
     for title in ([pr_title] if isinstance(pr_title, str) else pr_title or []):
         inspected.append("PR title")
         found += check_text("PR title", title)
@@ -176,10 +244,16 @@ def check(repo=None, ranges=(), commits=(), pr_title=None, pr_bodies=(), squash_
 
 
 def report(found, inspected, allowed, stream=sys.stdout):
+    left = [f for f in found if f["rule"] in LEFTOVER_RULES]
     for f in found:
         where = f["field"] + (", line %d" % f["line"] if f["line"] else "")
-        print("%s  %s: %s [%s]" % ("ALLOWED " if allowed else "REJECTED", where, f["detail"], f["rule"]), file=stream)
-    if not found:
+        waived = allowed and f["rule"] not in LEFTOVER_RULES
+        print("%s  %s: %s [%s]" % ("ALLOWED " if waived else "REJECTED", where, f["detail"], f["rule"]), file=stream)
+    if left:
+        print("publication check: REJECTED, %d finding(s), %d of them experiment leftovers (--allow-ai-attribution does "
+              "not waive those). Nothing may be pushed or opened. Remove the leftover or mark a deliberate line with "
+              "'publish-check: allow'; --no-leftovers skips this check." % (len(found), len(left)), file=stream)
+    elif not found:
         print("publication check: OK, no AI attribution in %d item(s): %s"
               % (len(inspected), ", ".join(inspected[:8]) + (" …" if len(inspected) > 8 else "")), file=stream)
     elif allowed:
@@ -372,6 +446,10 @@ def main(argv=None):
                          "history of the end of --range (repeatable)")
     ap.add_argument("--fix", action="store_true",
                     help="with --release-notes: replace each stale number that has exactly one successor")
+    ap.add_argument("--no-leftovers", action="store_true",
+                    help="do not look for experiment leftovers (markers, zz*/*Orig* files) in the commits")
+    ap.add_argument("--tmp-paths", action="store_true",
+                    help="also reject a hard-coded /tmp/ path in the lines a commit adds (off by default: noisy)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.release_notes:
@@ -382,14 +460,17 @@ def main(argv=None):
         return release_notes_main(a)
     if a.fix:
         ap.error("--fix belongs to --release-notes")
+    if a.tmp_paths and a.no_leftovers:
+        ap.error("--tmp-paths belongs to the leftover check that --no-leftovers turns off")
     try:
-        found, inspected = check(a.repo, a.range, a.commit, a.pr_title, a.pr_body_file, a.squash_message_file)
+        found, inspected = check(a.repo, a.range, a.commit, a.pr_title, a.pr_body_file, a.squash_message_file,
+                               leftovers=not a.no_leftovers, tmp_paths=a.tmp_paths)
     except CannotInspect as e:
         print("publication check: CANNOT INSPECT (treated as rejected): %s" % e, file=sys.stderr)
         return 3
-    ok = not found or a.allow_ai_attribution
+    ok = not any(f["rule"] in LEFTOVER_RULES for f in found) and (not found or a.allow_ai_attribution)
     if a.json:
-        json.dump({"ok": ok, "allowed_by_opt_in": bool(found and a.allow_ai_attribution),
+        json.dump({"ok": ok, "allowed_by_opt_in": bool(found and a.allow_ai_attribution and ok),
                    "findings": found, "inspected": inspected}, sys.stdout, indent=1)
         print()
     else:
