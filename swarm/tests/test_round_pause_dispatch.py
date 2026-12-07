@@ -205,8 +205,9 @@ class Files(unittest.TestCase):
         since = rnd.now()
         rl.record_event(self.load(), "alpha", {"kind": "launch", "state": "started"})
         p = hold_lock(self, self.path, since=since)  # still holding, its record already written
-        threading.Timer(1.0, p.kill).start()
-        self.assertEqual(_tp.cli("pause", self.path, "--write")[0], 0)
+        with watching_the_lock(lambda what: True) as reached:  # let go only once the pause has got as far as the lock
+            threading.Thread(target=lambda: reached.wait(60) and (time.sleep(1.0), p.kill()), daemon=True).start()
+            self.assertEqual(_tp.cli("pause", self.path, "--write")[0], 0)
         self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["pending"]], [("alpha", "just started")])
 
     def test_resume_waits_for_the_lock_too(self):
