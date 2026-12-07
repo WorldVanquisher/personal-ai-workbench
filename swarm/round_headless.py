@@ -31,7 +31,9 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            command cannot be caught and leaves claude running
   partial  after a timeout or an interrupt, whatever claude wrote: <work_dir>/headless/<run name>.partial.md: the reason,
            the time used, the signal that ended it, the worktree's `git status --porcelain` and `git diff --stat` against
-           the round's base, the newest checkpoint, the tail of the .err file and what the reaping ended. The run's
+           the round's base, the newest checkpoint, the tail of the .err file and what the reaping ended (the first 50 processes,
+           each command line cut at 200 characters, then `…and N more`; ROUND.json lists the same 50 and `reaped_ended_more`).
+           The git calls ignore the worktree's core.fsmonitor and hooks. The run's
            record ("partial" in ROUND.json events) points at it. A normal end writes none
 
 Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
@@ -55,6 +57,7 @@ import round_pause
 DEFAULT_TIMEOUT = 7200.0
 DEFAULT_GRACE = 30.0
 ERR_TAIL = 4000  # bytes of the .err file kept in a partial report
+MAX_LISTED = 50  # processes named one by one in ROUND.json and in a partial report; the rest are only counted
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
 AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")  # the caller's session, not the lane's
 TMUX_VARS = ("TMUX", "TMUX_PANE")  # the caller's tmux server: with TMUX set, a tmux client ignores TMUX_TMPDIR and talks to it
@@ -184,37 +187,55 @@ def group_alive(pgid):
         return False
 
 
+def _kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 def terminate(p, grace):
     """SIGTERM to claude's process group, up to `grace` seconds for the whole group to go, then SIGKILL. Returns the
-    last signal needed: "SIGTERM" or "SIGKILL". A further interrupt during the wait goes straight to SIGKILL."""
+    last signal needed: "SIGTERM" or "SIGKILL". A further interrupt, at any point of this (before the SIGTERM is sent,
+    during the wait, while the leader is reaped), goes straight to SIGKILL: it never leaves the function by an exception
+    with claude still running."""
     used = "SIGTERM"
     try:
         os.killpg(p.pid, signal.SIGTERM)
-    except OSError:
-        return used
-    deadline = time.time() + max(grace, 0)
-    try:
+        deadline = time.time() + max(grace, 0)
         while time.time() < deadline:
             p.poll()  # reaps the leader, so that an empty group is seen as gone
             if not group_alive(p.pid):
                 break
             time.sleep(0.05)
     except KeyboardInterrupt:
-        pass
-    p.poll()
-    if group_alive(p.pid):
         used = "SIGKILL"
+    except OSError:
+        return used
+    try:
+        p.poll()
+        if used == "SIGKILL" or group_alive(p.pid):
+            used = "SIGKILL"
+            _kill_group(p.pid)
+    except KeyboardInterrupt:
+        used = "SIGKILL"
+        _kill_group(p.pid)
+    while True:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            pass
-    p.wait()
+            p.wait()
+            break
+        except KeyboardInterrupt:  # the wait itself was interrupted: the leader may still be there
+            used = "SIGKILL"
+            _kill_group(p.pid)
     return used
 
 
 def git_text(cwd, *args):
     try:
-        r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, timeout=30,
+        # The worktree is the run's: its own config could name a program to run (core.fsmonitor) or a hooks folder, and
+        # this runs as the launcher, outside the guard. Neither is wanted for a status and a diff stat.
+        r = subprocess.run(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C", cwd] + list(args),
+                           capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
         return (r.stdout + r.stderr).rstrip() if r.returncode == 0 or r.stdout else "(git failed: %s)" % r.stderr.strip()[:200]
     except (OSError, subprocess.SubprocessError) as e:
@@ -244,7 +265,9 @@ def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grac
              "## reaped after the run (%d process(es), %d tmux server(s); private TMPDIR %s)" % (
                  reaped.get("processes", 0), reaped.get("tmux_servers", 0),
                  "removed" if reaped.get("tmpdir_removed") else "NOT removed"), ""]
-    lines += ["- pid %s: %s" % (x["pid"], x["cmd"]) for x in ended] or ["(nothing was left)"]
+    lines += ["- pid %s: %s" % (x["pid"], x["cmd"]) for x in ended[:MAX_LISTED]] or ["(nothing was left)"]
+    if len(ended) > MAX_LISTED:
+        lines.append("- …and %d more" % (len(ended) - MAX_LISTED))
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -506,26 +529,32 @@ def launch(r, ln, a, cfg, log):
             if threading.current_thread() is threading.main_thread():
                 old = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGHUP)}
             try:
-                p.communicate(text.encode("utf-8"), timeout=a.timeout)
-                code = p.returncode
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:
-                why = "interrupted" if isinstance(e, KeyboardInterrupt) else "timeout after %gs" % a.timeout
-                used = terminate(p, grace)
-                code = p.returncode
-            finally:  # the clean-up below takes a few seconds and must not be cut short by the caller's SIGTERM
-                for s in old:
-                    signal.signal(s, signal.SIG_IGN)
-            reaped = reap(run_id, tmpdir, tmux_dir=tmux_dir)
-            partial = None
-            if why:
-                partial = os.path.join(folder, run_name + ".partial.md")
                 try:
-                    write_partial(r, ln, partial, why, time.time() - started, used, err_path, reaped, grace)
-                except OSError as e:
-                    log("  NOT WRITTEN  %s: %s" % (partial, e.strerror or e))
-                    partial = None
-            for s, h_ in old.items():
-                signal.signal(s, h_)
+                    p.communicate(text.encode("utf-8"), timeout=a.timeout)
+                    code = p.returncode
+                except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:
+                    why = "interrupted" if isinstance(e, KeyboardInterrupt) else "timeout after %gs" % a.timeout
+                    while used is None:  # a further interrupt here goes round again; terminate() ends claude in any case
+                        try:
+                            used = terminate(p, grace)
+                        except KeyboardInterrupt:
+                            continue
+                    code = p.returncode
+                finally:  # the clean-up below takes a few seconds and must not be cut short by the caller's SIGTERM
+                    for s in old:
+                        signal.signal(s, signal.SIG_IGN)
+                reaped = reap(run_id, tmpdir, tmux_dir=tmux_dir)
+                partial = None
+                if why:
+                    partial = os.path.join(folder, run_name + ".partial.md")
+                    try:
+                        write_partial(r, ln, partial, why, time.time() - started, used, err_path, reaped, grace)
+                    except OSError as e:
+                        log("  NOT WRITTEN  %s: %s" % (partial, e.strerror or e))
+                        partial = None
+            finally:  # whatever went wrong above, the caller's own TERM and HUP handlers come back
+                for s, h_ in old.items():
+                    signal.signal(s, h_)
             # read from the open file, not by its name: the folder may have been taken away while claude worked (J17)
             out.flush()
             out.seek(0)
@@ -535,7 +564,9 @@ def launch(r, ln, a, cfg, log):
         failed = bool(why) or code != 0 or not res or bool(res.get("is_error"))
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
                  "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
-                 "reaped_ended": reaped["ended"]}
+                 "reaped_ended": reaped["ended"][:MAX_LISTED]}
+        if len(reaped["ended"]) > MAX_LISTED:
+            entry["reaped_ended_more"] = len(reaped["ended"]) - MAX_LISTED  # "…and N more": counted in reaped.processes
         if why:
             entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)

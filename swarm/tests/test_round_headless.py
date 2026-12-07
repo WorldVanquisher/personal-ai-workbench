@@ -2,6 +2,7 @@
 budget cap and records the cost. A stand-in claude written by the test; no model, no network, no tmux needed."""
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -367,6 +368,185 @@ class Headless(L2Fixture):
         ev, md = self.partial_of()
         self.assertEqual(ev["stopped"], "interrupted")
         self.assertIn("interrupted", md)
+
+    # ---- review of the headless run (pai-hx-run): gaps M9, M17, R6, R7, R8 -----------------------------------------------
+    def marked_sleeper(self, run_id):
+        """A `sleep 300` that carries PAI_RUN_ID=run_id; the test records its pid and kills it itself."""
+        p = subprocess.Popen(["sleep", "300"], env=dict(os.environ, PAI_RUN_ID=run_id), start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_a_process_of_another_run_is_not_touched(self):  # M9: the worst thing a reaper can do
+        import round_headless
+        rid = "alpha/20261207T000000Z-aaaa"
+        mine = self.marked_sleeper(rid)
+        others = [self.marked_sleeper(x) for x in (
+            rid + "x",                      # the same name, longer
+            "alpha/20261207T000000Z-aaa",   # the same name, shorter (a prefix of it)
+            "beta/20261207T000000Z-aaaa",   # another lane, same time
+            rid + "\0PAI_X=1",             # not a marker of ours: the whole element must be equal
+        ) if "\0" not in x]
+        time.sleep(0.3)
+        tmp = os.path.join(self.tmp, "m9.tmp")
+        os.makedirs(tmp)
+        self.assertEqual([pid for pid, _ in round_headless.marked_processes(rid)], [mine.pid])
+        rec = round_headless.reap(rid, tmp, grace=0.5)
+        self.assertEqual([x["pid"] for x in rec["ended"]], [mine.pid])
+        self.assertEqual(mine.wait(timeout=10), -15)  # ended by SIGTERM
+        for o in others:
+            self.assertIsNone(o.poll(), "pid %d carries another run's marker and must keep running" % o.pid)
+            self.assertTrue(self.alive(o.pid))
+
+    def test_a_tmpdir_that_cannot_be_removed_is_not_said_to_be_removed(self):  # M17
+        import round_headless
+        if os.geteuid() == 0:
+            self.skipTest("root can remove a read-only folder")
+        tmp = os.path.join(self.tmp, "m17.tmp")
+        stuck = os.path.join(tmp, "stuck")
+        os.makedirs(stuck)
+        with open(os.path.join(stuck, "f"), "w") as f:
+            f.write("x")
+        os.chmod(stuck, 0o500)  # a file in a folder one may not write to cannot be unlinked
+        self.addCleanup(lambda: os.path.exists(stuck) and os.chmod(stuck, 0o700))
+        rec = round_headless.reap("alpha/m17-%d" % os.getpid(), tmp, grace=0.5)
+        self.assertIs(rec["tmpdir_removed"], False)
+        self.assertTrue(os.path.exists(tmp))
+        os.chmod(stuck, 0o700)
+        rec = round_headless.reap("alpha/m17-%d" % os.getpid(), tmp, grace=0.5)
+        self.assertIs(rec["tmpdir_removed"], True)  # and the same call says True when it is gone
+        self.assertFalse(os.path.exists(tmp))
+
+    def test_a_partial_report_and_the_record_list_at_most_fifty_processes(self):  # R6
+        import round_headless
+        ended = [{"pid": 1000 + i, "cmd": "p%03d " % i + "x" * 300} for i in range(120)]
+        ended[0]["cmd"] = ended[0]["cmd"][:200]
+        reaped = {"processes": 120, "tmux_servers": 0, "tmpdir_removed": True, "ended": ended}
+        ln = {"name": "alpha", "worktree": self.tmp, "handoff_dir": ""}
+        path = os.path.join(self.tmp, "x.partial.md")
+        round_headless.write_partial({"base_sha": "0" * 40}, ln, path, "timeout after 1s", 1.0, "SIGTERM",
+                                     os.path.join(self.tmp, "no.err"), reaped, 5)
+        text = read_text(path)
+        listed = [l for l in text.splitlines() if l.startswith("- pid ")]
+        self.assertEqual(len(listed), 50)
+        self.assertEqual(round_headless.MAX_LISTED, 50)
+        self.assertIn("- …and 70 more", text.splitlines())
+        self.assertIn("120 process(es)", text)  # the count stays whole
+        self.assertNotIn("p050 ", text)  # the 51st is not named
+
+    def test_the_run_record_lists_few_and_counts_the_rest(self):  # R6, through a real run; the command line stays at 200
+        import round_headless
+        if not self.behave_spawns_children():
+            self.skipTest("needs sleep")
+        with mock.patch.object(round_headless, "MAX_LISTED", 1):
+            self.behave(setsid=True, nohup=True)
+            code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 0, out + err)
+        ev = self.lane()["events"][-1]
+        self.assertEqual(ev["reaped"]["processes"], 2)
+        self.assertEqual(len(ev["reaped_ended"]), 1)
+        self.assertEqual(ev["reaped_ended_more"], 1)
+        self.assertLessEqual(len(ev["reaped_ended"][0]["cmd"]), 200)
+
+    @staticmethod
+    def behave_spawns_children():
+        import shutil
+        return bool(shutil.which("sleep") and shutil.which("nohup"))
+
+    def test_the_commands_of_the_partial_report_are_cut_at_200_characters(self):  # R6: unchanged
+        import round_headless
+        p = subprocess.Popen(["bash", "-c", "exec -a x%s sleep 300" % ("y" * 300)], start_new_session=True,
+                             env=dict(os.environ, PAI_RUN_ID="alpha/cut-%d" % os.getpid()))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(0.5)
+        tmp = os.path.join(self.tmp, "cut.tmp")
+        os.makedirs(tmp)
+        rec = round_headless.reap("alpha/cut-%d" % os.getpid(), tmp, grace=0.5)
+        self.assertEqual([len(x["cmd"]) for x in rec["ended"]], [200])
+
+    def test_a_further_interrupt_at_any_point_of_terminate_still_ends_claude(self):  # R7
+        import round_headless
+        for where in ("sigterm", "wait-loop", "reap-leader"):
+            with self.subTest(interrupted_in=where):
+                p = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 300 & wait"], start_new_session=True)
+                self.addCleanup(p.wait)
+                self.addCleanup(lambda p=p: round_headless._kill_group(p.pid))
+                time.sleep(0.3)
+                real_killpg, real_poll, real_wait = os.killpg, p.poll, p.wait
+                state = {"n": 0}
+
+                def killpg(pgid, sig):
+                    if where == "sigterm" and sig == signal.SIGTERM:
+                        raise KeyboardInterrupt
+                    return real_killpg(pgid, sig)
+
+                def wait(*a, **k):
+                    state["n"] += 1
+                    if where == "reap-leader" and state["n"] == 1:
+                        raise KeyboardInterrupt
+                    return real_wait(*a, **k)
+
+                def poll():
+                    if where == "wait-loop":
+                        raise KeyboardInterrupt
+                    return real_poll()
+                with mock.patch.object(os, "killpg", killpg), mock.patch.object(p, "poll", poll), mock.patch.object(p, "wait", wait):
+                    try:
+                        used = round_headless.terminate(p, 0.5)  # must return, not raise
+                    except KeyboardInterrupt:
+                        round_headless._kill_group(p.pid)
+                        self.fail("terminate() let the interrupt out with claude still running")
+                self.assertEqual(used, "SIGKILL")
+                self.assertIsNotNone(real_poll())
+                end = time.time() + 5
+                while time.time() < end and round_headless.group_alive(p.pid):  # a killed child is a zombie for a moment
+                    time.sleep(0.05)
+                self.assertFalse(round_headless.group_alive(p.pid), "claude's group is gone")
+
+    def test_the_callers_term_and_hup_handlers_come_back_whatever_happens_in_the_cleanup(self):  # R7
+        import round_headless
+        before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+        self.behave(sleep=60)
+        with mock.patch.object(round_headless, "reap", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.go("--max-budget-usd", "1", "--timeout", "1", "--write")
+        after = {s: signal.getsignal(s) for s in before}
+        self.assertEqual(after, before)
+        self.assertNotEqual(after[signal.SIGTERM], signal.SIG_IGN)
+
+    def test_git_in_the_worktree_runs_no_program_its_own_config_names(self):  # R8
+        import shutil
+        import round_headless
+        if not shutil.which("git"):
+            self.skipTest("no git")
+        wt = os.path.join(self.tmp, "wt-r8")
+        mark = os.path.join(self.tmp, "fsmonitor-ran")
+        hook_mark = os.path.join(self.tmp, "hook-ran")
+        os.makedirs(os.path.join(wt, ".githooks"))
+        script = os.path.join(self.tmp, "fsm.sh")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexit 0\n" % mark)
+        os.chmod(script, 0o755)
+        env = dict(os.environ, **{k: v for k, v in __import__("helpers").hermetic_env().items()})
+        for args in (["init", "-q", wt], ["-C", wt, "config", "core.fsmonitor", script],
+                     ["-C", wt, "config", "core.hooksPath", os.path.join(wt, ".githooks")]):
+            subprocess.run(["git"] + args, check=True, env=env)
+        with open(os.path.join(wt, "new.txt"), "w") as f:
+            f.write("x\n")
+        calls = []
+        real = subprocess.run
+
+        def spy(argv, *a, **k):
+            calls.append(list(argv))
+            return real(argv, *a, **k)
+        with mock.patch.object(subprocess, "run", spy), mock.patch.dict(os.environ, {k: v for k, v in env.items()}):
+            out = round_headless.git_text(wt, "status", "--porcelain")
+        self.assertIn("new.txt", out)
+        self.assertFalse(os.path.exists(mark), "git ran the core.fsmonitor program of the worktree's config")
+        self.assertFalse(os.path.exists(hook_mark))
+        (argv,) = calls
+        self.assertEqual(argv[:6], ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C"])
 
     def test_grace_is_a_headless_option_and_must_not_be_negative(self):
         code, out, err = self.go("--max-budget-usd", "1", "--grace", "-1")
