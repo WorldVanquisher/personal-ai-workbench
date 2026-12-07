@@ -236,7 +236,13 @@ def run(argv, cwd, env, log, timeout):
             f.write(("cannot start: %s\n" % e).encode())
             return "cannot start (%s)" % e.strerror
         try:
-            rc = proc.wait(timeout=timeout)
+            try:
+                ARMED[0] = True  # a signal that came since the step started is taken now, inside this try
+                if PENDING:
+                    raise KeyboardInterrupt
+                rc = proc.wait(timeout=timeout)
+            finally:
+                ARMED[0] = False
         except subprocess.TimeoutExpired:
             stop_group(proc, signal.SIGTERM)
             return "timeout after %ds" % timeout
@@ -304,12 +310,26 @@ def prepare(a):
     return program, repo, base, sha, work, env
 
 
+ARMED = [False]  # True where an interrupt may end the code at once: starting up, and waiting for a step
+PENDING = []  # signals that came anywhere else; the run takes them at the next step and ends as interrupted
+
+
 def interrupt(signum, frame):
-    raise KeyboardInterrupt
+    """The handler of SIGINT, SIGTERM and SIGHUP. Raising KeyboardInterrupt anywhere would end the run in the
+    bookkeeping between two steps (or right after a step started) with a traceback and no report, or leave the
+    step running; so it is raised only where it is handled, and is otherwise remembered."""
+    if ARMED[0]:
+        ARMED[0] = False
+        raise KeyboardInterrupt
+    PENDING.append(signum)
 
 
 def main(argv=None):
     default_sigint()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, interrupt)
+    ARMED[0], PENDING[:] = True, []
     a = parse(argv)
     try:
         program, repo, base, sha, work, env = prepare(a)
@@ -317,15 +337,17 @@ def main(argv=None):
         logs, src = os.path.join(work, "logs"), os.path.join(work, "src")
         os.makedirs(logs)
         export(program, repo, env, sha, work, src)
+        ARMED[0] = False
+    except KeyboardInterrupt:
+        print("full_checks: interrupted before the first step", file=sys.stderr)
+        return 130
     except CannotStart as e:
         print("full_checks: cannot start: %s" % e, file=sys.stderr)
         return 2
     except (OSError, tarfile.TarError) as e:
         print("full_checks: cannot start: %s" % (getattr(e, "strerror", None) or type(e).__name__), file=sys.stderr)
         return 2
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(sig) != signal.SIG_IGN:
-            signal.signal(sig, interrupt)
+    ARMED[0] = False
 
     out = sys.stderr if a.json else sys.stdout
 
@@ -337,6 +359,7 @@ def main(argv=None):
     for name, tool, needs, patterns in STEPS:
         result, detail, seconds, log = "SKIPPED", "", None, None
         lacking = [n for n in needs if not shutil.which(n, path=env["PATH"])]
+        interrupted = interrupted or bool(PENDING)
         if interrupted:
             detail = "interrupted"
         elif a.only and name not in a.only:
@@ -379,6 +402,7 @@ def main(argv=None):
         took = "" if seconds is None else "%.0fs  " % seconds
         say("%-7s %-16s %s%s" % (result, name, took, detail))
 
+    interrupted = interrupted or bool(PENDING)
     count = {r: sum(x["result"] == r for x in rows) for r in ("PASS", "FAIL", "SKIPPED")}
     ok = not interrupted and not count["FAIL"] and count["PASS"] > 0
     report = {"ok": ok, "interrupted": interrupted, "ref": sha, "base": base, "work": show(work),

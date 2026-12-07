@@ -359,6 +359,85 @@ class FullChecks(unittest.TestCase):
                          ("FAIL", "SKIPPED", "interrupted"))
         self.assert_gone(pid)
 
+    def start(self, name, *extra, path=None, stdout=subprocess.PIPE):
+        self.work = os.path.join(self.tmp, name)
+        p = subprocess.Popen([sys.executable, "-B", TOOL, "--repo", self.repo, "--base", self.base, "--ref", self.ref,
+                              "--work", self.work, "--path", path or self.bin] + list(extra),
+                             env=dict(os.environ, HOME=self.home), stdin=subprocess.DEVNULL, stdout=stdout,
+                             stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        return p
+
+    def test_a_signal_between_two_steps_still_ends_as_interrupted_with_a_report(self):
+        # stdout is a full pipe nobody reads: the tool sits in its first line of output, which is the gap between
+        # steps (no step is running). The signal must not end it there with a traceback and no report.
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signal=sig.name):
+                r, w = os.pipe()
+                os.set_blocking(w, False)
+                try:
+                    while True:
+                        os.write(w, b"x" * 4096)
+                except BlockingIOError:
+                    pass
+                os.set_blocking(w, True)
+                p = self.start("gap-" + sig.name, stdout=w)
+                os.close(w)
+                try:
+                    for _ in range(600):  # the tool has made its work folder and is blocked after the export
+                        if os.path.isdir(os.path.join(self.work, "src", ".git")):
+                            break
+                        time.sleep(0.1)
+                    time.sleep(1.0)
+                    p.send_signal(sig)
+                    time.sleep(0.5)
+                    while True:  # let the tool go on
+                        if not os.read(r, 1 << 16):
+                            break
+                        if p.poll() is not None:
+                            break
+                except OSError:
+                    pass
+                finally:
+                    os.close(r)
+                err = p.communicate(timeout=60)[1]
+                self.assertEqual(p.returncode, 130, err)
+                self.assertNotIn("Traceback", err)
+                rep = self.report()
+                self.assertTrue(all(s["result"] == "SKIPPED" and s["detail"] == "interrupted" for s in rep.values()), rep)
+                with open(os.path.join(self.work, "report.json")) as f:
+                    self.assertTrue(json.load(f)["interrupted"])
+
+    def test_a_signal_while_the_commit_is_exported_ends_the_run_cleanly(self):
+        slow = self.tool_dir("bin-slow", ("bash",))
+        real = shutil.which("git")
+        marker = os.path.join(self.tmp, "archive.started")
+        with open(os.path.join(slow, "git"), "w") as f:
+            f.write('#!/bin/sh\ncase " $* " in *" archive "*) echo $$ > %s; exec %s 60;; esac\nexec %s "$@"\n'
+                    % (marker, shutil.which("sleep"), real))
+        os.chmod(os.path.join(slow, "git"), 0o755)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig.name):
+                if os.path.exists(marker):
+                    os.remove(marker)
+                p = self.start("export-" + sig.name, path=slow)
+                child = None
+                for _ in range(600):
+                    if os.path.exists(marker):
+                        with open(marker) as f:
+                            text = f.read().strip()
+                        if text:
+                            child = int(text)
+                            break
+                    time.sleep(0.1)
+                self.assertIsNotNone(child, "git archive never started")
+                p.send_signal(sig)
+                out, err = p.communicate(timeout=60)
+                self.assertEqual(p.returncode, 130, out + err)
+                self.assertNotIn("Traceback", err)
+                self.assertIn("interrupted", err)
+                self.assert_gone(child)
+
     def assert_gone(self, pid):
         for _ in range(50):
             try:
