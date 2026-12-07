@@ -379,14 +379,15 @@ class Headless(L2Fixture):
 
     def test_a_process_of_another_run_is_not_touched(self):  # M9: the worst thing a reaper can do
         import round_headless
-        rid = "alpha/20261207T000000Z-aaaa"
+        # the pid in the id: two test runs at the same time on one machine (verify groups, two lanes) must not reap
+        # each other's sleepers, which a fixed id let them do
+        rid = "alpha/20261207T000000Z-%d" % os.getpid()
         mine = self.marked_sleeper(rid)
         others = [self.marked_sleeper(x) for x in (
             rid + "x",                      # the same name, longer
-            "alpha/20261207T000000Z-aaa",   # the same name, shorter (a prefix of it)
-            "beta/20261207T000000Z-aaaa",   # another lane, same time
-            rid + "\0PAI_X=1",             # not a marker of ours: the whole element must be equal
-        ) if "\0" not in x]
+            rid[:-1],                       # the same name, shorter (a prefix of it)
+            "beta/" + rid.split("/", 1)[1], # another lane, same time
+        )]
         time.sleep(0.3)
         tmp = os.path.join(self.tmp, "m9.tmp")
         os.makedirs(tmp)
