@@ -46,7 +46,10 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   finds a commit on main's first parents whose tree is identical to a commit of the branch, prints the
   `git rebase --onto` command, the number of commits it replays, the commits main has since, and the first commit where
   the replay will conflict, with the files; it warns when the branch merged main after the squash. It changes nothing
-  and does not run the rebase. It is not a `pai` subcommand. <!-- 5166f47 9244a4d 318ec83 -->
+  and does not run the rebase. It is not a `pai` subcommand. The trial merge reads merge attributes from the checkout
+  in `--repo`, not from the commits being replayed, so the prediction can be wrong in either direction; and Git may
+  refresh the modification time of an object that already exists, so it is not true that no object is touched.
+  <!-- 5166f47 9244a4d 318ec83 525eb25 -->
 - `python3 -B tools/full_checks.py --repo REPO --base BASE --ref REF` runs the full local checks of one commit in one
   command, on a `git archive` copy of it and in a clean environment: the publication check, `tools/verify.py`, both
   test folders through `tools/strict_unittest.py`, `tests/` without git on PATH, the command inventory, the fake-agent
@@ -80,9 +83,31 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   handed-off note either. The refusal of `pai run` for a handed-off note now names the note, not the continuation
   marker, in the `pai run --continue` command it suggests. <!-- 0b1427e d11e2a3 -->
 - `pai cleanup --stop-running` could report `NOT STOPPED: still the pane runs pid 0, not the recorded worker pid N`
-  and keep the window and the lock, when it looked at the pane after the worker had exited and before tmux had marked
-  the pane dead. It now waits that moment out. A pane that reads as pid 0 while the recorded worker still runs is
-  refused as before. <!-- b273caa -->
+  and keep the window and the lock, when tmux briefly reported no pid for a pane after SIGTERM. Now, when the worker
+  has exited, is a zombie, or is already inside exit (Linux: `PF_EXITING` set in `/proc/<pid>/stat`), cleanup waits for
+  tmux to mark the pane dead. A worker that is still running is refused as before. Without `/proc` only the "process
+  is gone" case is recognised. The race is not fully closed: on a real tmux the pane was seen in that state four times
+  in 200 seconds during review. <!-- b273caa a674125 -->
+- `pai next` (and `rc up`): a handed-off note whose continuation was already used by `pai run --continue` and that was
+  then put back to `status: todo` by hand is no longer sent back to `pai run --continue`, which refuses it. The message
+  says the note was already continued in that run and that `handed_off_from` has to be removed to queue it again.
+  <!-- 745a3a4 -->
+- A task record of `pai-swarm` that does not parse is read again only while the file is younger than 2 seconds; an old
+  broken record is skipped at once instead of making every listing wait about 0.8 s at that file. <!-- 4bb29c5 -->
+- `pai round status` said nothing when the round's review notes folder could not be read (for example no read
+  permission), so a round with notes looked like one without. It now prints a line, and `--json` has
+  `review_notes_error`. <!-- 17c4c99 -->
+- `pai round launch --headless`: if the lane's work folder was moved while claude ran, the run ended with a
+  `FileNotFoundError`, its cost was not recorded in ROUND.json and its result was lost. The result is now read from the
+  open output file, the folder is made again for `usage.jsonl`, and a log that cannot be written no longer stops the
+  summary from being recorded. <!-- ed0ddbc -->
+- `pai round pause --now` told you to ask an idle lane that never sealed to seal, although a message to it is refused
+  while the round is paused. The line now says so and names the ways out: resume, ask it to seal, pause `--now` again,
+  or stop the session yourself. <!-- a032beb -->
+- `docs/frontmatter.schema.json` and the schema in `pai/vault.py` list the `paused` and `paused_at` keys of lane and
+  round notes. <!-- d824ff7 -->
+- `tools/full_checks.py` removes the short folder it makes under `/tmp` for a long working path when the run ends.
+  <!-- 5af434c -->
 
 ### Tests and CI
 
@@ -94,12 +119,36 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   too long for a Unix socket, its socket goes in a private folder under `/tmp`, removed at the end. <!-- 501c1d5 -->
 - Tests that check clipped output keep their paths short under a long `TMPDIR`, and the dispatch tests pass ordinary
   tmux commands through a shell instead of starting Python for each. <!-- 009ea56 f3172ed -->
+- `tools/strict_unittest.py` in serial mode names the module and class that own a leak made by a module or class
+  fixture (`setUpModule`, `setUpClass`, `tearDownClass`, `tearDownModule`) or at import time, instead of reporting it
+  as "between" two tests; an exception for the module before no longer excuses it, and a row that cannot be attributed
+  is excused by neither side. <!-- 787bfd9 -->
+- Two timing-dependent tests were made less sensitive to a busy machine, with the assertions unchanged: the fake
+  claude's start record is awaited before it is read in `test_round_l2` (the same race was in two sibling tests), and
+  the held lock in `test_round_pause_dispatch` is released one second after the pause has asked for it. Under load,
+  reverting these two made the tests fail in 8 of 10 runs and the fixed ones passed 10 of 10 (review of the lane).
+  <!-- b020999 d4848c6 -->
+- The lane hold in `test_dispatch`'s concurrent resume test is widened from 4 to 10 seconds. This is a wider window
+  only: the original failure could not be reproduced, and reverting the change also passed 10 of 10 runs under load,
+  so it is not shown to fix anything. <!-- 723bd6f -->
+- New tests pin behaviour that no test held before: the ancestor filter, no lazy fetch, the shallow / `updateRefs` /
+  operation-in-progress warnings, the replay and candidate caps and the "NOT PREDICTED" ending of
+  `swarm/squash_base.py` (each guard was removed and a test turned red) <!-- 525eb25 -->; which commit numbers
+  `publish_check.py --release-notes` skips (a number against a letter, digit or `_`) <!-- 8c04cb6 -->; that
+  `tools/onboarding_acceptance.py` takes its tmux socket from `socket_path()` <!-- 9483609 -->; that overlaps made only
+  by wildcards are not reported by the lane warning <!-- 19e2168 -->; and that a `tools/full_checks.py` step that
+  exits leaves no process of its group running <!-- 899069b -->.
+- The `SocketPath` docstring of the onboarding tests now says which checks fail under a long `TMPDIR` (on a rebuilt
+  base 27 of 32 passed; the five that failed need the tmux session). <!-- b00fcb0 -->
 
 ### Documentation
 
 - `docs/ROUND.md` and the mastermind manual (both languages) describe pause and resume, the stop request and the
-  dispatch lock; the review notes manual says when a lane can read notes by itself; `docs/LANES.md` describes the
-  overlap warning. <!-- c6850e3 d5bfe02 79db26a 872f3f5 201d3c2 8a1f6e5 -->
+  dispatch lock; the review notes manual says when a lane can read notes by itself; `docs/LANES.md` and
+  `docs/LANES.zh-CN.md` describe the overlap warning and that overlaps made only by wildcards are not reported;
+  `REFERENCE.md` describes `tools/full_checks.py`; ROUND (both languages) says that a folder of
+  `review.integrate_copy_dirs` that resolves outside the repository is copied all the same, with a warning.
+  <!-- c6850e3 d5bfe02 79db26a 872f3f5 201d3c2 8a1f6e5 19e2168 dfbfd3f 4f33815 -->
 
 ### Known limitations
 
