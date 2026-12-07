@@ -183,12 +183,16 @@ def nogit_path(path, folder):
     return folder
 
 
+SHORT_FOLDERS = []  # short folders made in /tmp for verify; removed when the run ends
+
+
 def verify_folder(work):
     """Where verify keeps its files: WORK/pv, or a short folder in /tmp when tmux's socket there would not fit."""
     folder = os.path.join(work, "pv")
     if len(os.fsencode(os.path.join(folder, "tmp", "tmux-%d" % os.getuid(), "default"))) <= SOCKET_MAX:
         return folder
-    return os.path.join(tempfile.mkdtemp(prefix="pai-pv-", dir="/tmp"), "pv")
+    SHORT_FOLDERS.append(tempfile.mkdtemp(prefix="pai-pv-", dir="/tmp"))
+    return os.path.join(SHORT_FOLDERS[-1], "pv")
 
 
 def command(name, a, work, repo, base, sha):
@@ -391,6 +395,8 @@ def main(argv=None):
         say("  nothing was checked")
     if a.json:
         sys.stdout.write(text)
+    for folder in SHORT_FOLDERS:
+        shutil.rmtree(folder, ignore_errors=True)
     return 130 if interrupted else 0 if ok else 1
 
 
