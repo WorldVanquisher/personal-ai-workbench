@@ -8,7 +8,9 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -17,6 +19,7 @@ import helpers  # noqa: E402
 
 sys.path.insert(0, helpers.SWARM)
 import rc  # noqa: E402
+import wtlock  # noqa: E402
 
 DEAD, STATUS, PID = (rc.Tmux.FIELDS.index(f) for f in ("pane_dead", "pane_dead_status", "pane_pid"))
 
@@ -116,6 +119,43 @@ class PaneReadsPidZero(helpers.Fixture):
                             "REFUSED: nothing is closed, stopped or released")
         self.assertTrue(self.alive(), "the worker was not signalled")
         self.assertIn("one", self.windows("t-run1"))
+
+
+@unittest.skipUnless(os.path.isdir("/proc"), "needs /proc")
+class ExitingOrGone(unittest.TestCase):
+    """On a real tmux the pid-less pane is mostly seen while the worker is still exiting or a zombie."""
+
+    def test_running_zombie_and_reaped(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        start = wtlock.proc_start(p.pid)
+        self.assertFalse(rc.exiting_or_gone(p.pid, start))
+        p.kill()
+        os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)  # exited, not reaped: a zombie
+        self.assertTrue(rc.exiting_or_gone(p.pid, start))
+        p.wait()
+        self.assertTrue(rc.exiting_or_gone(p.pid, start))
+
+    def test_cleanup_target_calls_a_zombie_worker_exiting_when_tmux_reads_pid_zero(self):
+        import types
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        start = wtlock.proc_start(p.pid)
+        p.kill()
+        os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)  # a zombie: the kernel still lists it
+        rec = {"window_id": "@1", "pane_id": "%1", "session_id": "$1", "server_pid": "1", "pane_pid": p.pid,
+               "pane_start": start}
+        pane = {"window_id": "@1", "pane_id": "%1", "session_id": "$1", "session_name": "s", "window_name": "one",
+                "pane_dead": "0", "pane_dead_status": "", "pane_pid": "0", "pid": "1"}
+        m = types.SimpleNamespace(session="s")
+        w = types.SimpleNamespace(lane="one", worktree=tempfile.gettempdir())
+        saved = rc.same_server
+        rc.same_server = lambda *a: True
+        self.addCleanup(setattr, rc, "same_server", saved)
+        t = rc.cleanup_target(m, None, w, {"lanes": {"one": rec}}, [pane], {})
+        self.assertEqual(t["kind"], "exiting", t.get("detail"))
 
 
 if __name__ == "__main__":

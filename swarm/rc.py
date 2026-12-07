@@ -1363,6 +1363,20 @@ def leftover_processes(m, w):
     return found
 
 
+def exiting_or_gone(pid, start=None):
+    """True when the recorded process is gone, a zombie, or (Linux) already inside exit: PF_EXITING is set
+    before the kernel closes its files, so tmux can see the pane's terminal close while it is still there."""
+    if not wtlock.pid_alive(pid, start):
+        return True
+    try:
+        with open("/proc/%d/stat" % int(pid)) as f:
+            s = f.read()
+        fields = s[s.rindex(")") + 2:].split()
+        return fields[0] in ("Z", "X") or bool(int(fields[6]) & 0x4)  # 0x4: PF_EXITING
+    except (OSError, ValueError, IndexError):
+        return not wtlock.pid_alive(pid, start)
+
+
 def cleanup_target(m, tmux, w, own, panes, table):
     """What cleanup may do for one lane, from the run's ownership record and the live tmux
     state. kind: exited | live | gone | closed | mismatched | no-record."""
@@ -1399,8 +1413,8 @@ def cleanup_target(m, tmux, w, own, panes, table):
         if pid == rec.get("pane_pid") and now is None:  # gone, and tmux has not marked the pane dead yet
             return dict(t, kind="exiting", detail="pid %s is exiting" % pid)
         # Between the exit and the dead mark tmux can also give no pid at all. That is the worker exiting only
-        # when the recorded process is really gone; while it still runs, pid 0 is a mismatch like any other.
-        if pid == 0 and rec.get("pane_pid") and not wtlock.pid_alive(rec["pane_pid"], rec.get("pane_start")):
+        # when the recorded process is exiting or gone; while it still runs, pid 0 is a mismatch like any other.
+        if pid == 0 and rec.get("pane_pid") and exiting_or_gone(rec["pane_pid"], rec.get("pane_start")):
             return dict(t, kind="exiting", detail="pid %s is exiting" % rec["pane_pid"])
         if pid != rec.get("pane_pid") or (rec.get("pane_start") and str(now) != str(rec["pane_start"])):
             bad.append("the pane runs pid %s, not the recorded worker pid %s" % (pid, rec.get("pane_pid")))
