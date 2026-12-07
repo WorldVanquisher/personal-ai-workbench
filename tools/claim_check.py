@@ -25,6 +25,9 @@ paths (default `python3 -m unittest {modules}`). Output is by verdict: verified 
 The test command gets the caller's environment without the PAI_* variables (an ambient configuration would decide
 what a test sees, as tools/verify.py's isolation does) and a TMPDIR inside the run's folder.
 
+It does not isolate HOME: the test command runs with the caller's HOME. Used on PAI's own tests, which can write a usage
+ledger under ~/.cache, give it a folder of its own: `HOME=<empty folder> python3 -B tools/claim_check.py ...`.
+
 --mutate is for product files. Mutating a test file only makes sense for a helper inside it (limit it with --lines):
 deleting an assertion from the test that runs always "survives".
 

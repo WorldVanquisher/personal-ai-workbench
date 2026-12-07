@@ -19,6 +19,20 @@ Three entry points, all fail-closed (a bug blocks the action instead of letting 
 
 Hook protocol: Claude Code sends the tool call as JSON on stdin. Exit code 2 blocks the call
 and the stderr text is shown to Claude as the reason.
+
+What this is, and is not: a guard against slips, not a sandbox. It reads the text of one Bash command and refuses the
+usual ways of doing damage by accident (a glob after `rm -rf`, `pkill`, a bare `tmux kill-server`, a write outside the
+lane). A worker that wants to get around it can: the hook sees tool calls, not what a program does once it runs. Known
+blind spots of the lane policy (--strict-destructive), seen by a reviewer and left open on purpose, because closing all
+of them would also stop ordinary work:
+  - other programs that run a command or a script: `busybox rm`, `perl -e`, `node -e`, `python -c`, `flock`, `watch`,
+    `su -c`, `script -c`, `unshare`, `strace`, `chroot`, `parallel`, and any script file or build tool that deletes;
+  - `tmux send-keys`, `tmux run-shell`, `tmux new-session CMD`: the command typed into tmux runs there, unseen;
+  - a program name that is not a literal word: an `alias`, `a=rm; $a x`, `"$RM" x`, `${RM:-rm}`;
+  - `kill <literal number>`: it cannot be told whether that pid was started by this lane (the policy only asks the
+    number to be written out, not command substitution, a variable, 0 or 1; `kill $PID` is refused for that reason).
+The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
+targets inside the lane. Anything beyond that is for the brief, the permission mode and a person to watch.
 """
 import json
 import os
