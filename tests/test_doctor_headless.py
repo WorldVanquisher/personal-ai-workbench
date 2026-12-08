@@ -43,11 +43,23 @@ class HeadlessDoctor(base.StrictDoctor):
         self.headless('mcp_config = "%s"\n' % mcp)
         code, out = self.doctor("practice")
         self.assertEqual(code, 1, out)
-        self.assertIn("mcp_config", out)
+        self.assertIn("[headless] mcp_config %s cannot be read" % mcp, out)  # R4: the file is named, not just the key
         Path(mcp).write_text("{not json")
         code, out = self.doctor("practice")
         self.assertEqual(code, 1, out)
         self.assertIn("not JSON", out)
+
+    def test_an_mcp_file_that_is_json_but_not_an_object_is_a_problem(self):  # R4
+        mcp = os.path.join(self.t, "mcp.json")
+        self.headless('mcp_config = "%s"\n' % mcp)
+        for text in ("[1]", "5", '"x"', "null"):
+            Path(mcp).write_text(text)
+            code, out = self.doctor("practice")
+            self.assertEqual(code, 1, (text, out))
+            self.assertIn("is not a JSON object", out)
+            self.assertNotIn("is not JSON", out)
+        Path(mcp).write_text("{}")
+        self.assertEqual(self.doctor("practice")[0], 0)
 
     def test_there_is_no_switch_for_strict(self):
         self.headless("strict_mcp_config = false\n")
