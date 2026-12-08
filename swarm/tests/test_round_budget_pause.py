@@ -181,6 +181,16 @@ class BudgetPause(L2Fixture):
         self.assertEqual(code, 0, out + err)
         self.assertNotIn("already over", out)
 
+    def test_resume_warns_when_the_total_is_exactly_the_line(self):
+        # pause_if_over fires at total >= line, so the note must too (a `>` here would stay silent and the next look would pause)
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_to(cfg, 0.25, resume=False)
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.05", "--note", "rc")  # 0.30 = the line
+        code, out, err = self.run_round("--config", cfg, "resume", self.file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("already over the 0.3 USD line", out)
+
     def test_a_round_that_is_already_paused_is_left_alone(self):
         cfg = self.config("pause_at_usd = 0.1")
         self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
