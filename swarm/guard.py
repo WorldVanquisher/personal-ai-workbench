@@ -63,6 +63,10 @@ DANGEROUS_GIT_FLAGS = ("-c", "--config-env", "--exec-path", "--git-dir", "--work
 SHELL_OPS = {";", "&", "&&", "|", "||", "|&", "(", ")", "<", ">", ">>", "<<", ";;", "\n"}
 GIT_NAMES = {"git", "git.exe"}
 GH_NAMES = {"gh", "gh.exe", "hub"}
+# The dashed forms of git's own commands (`/usr/lib/git-core/git-commit`, `git-archive`) are the same programs: `git-X ARGS` is `git X ARGS`.
+GIT_DASHED = {"archive", "upload-archive", "commit", "push", "add", "rm", "mv", "reset", "checkout", "merge", "rebase", "am", "clean",
+              "stash", "tag", "branch", "pull", "fetch", "cherry-pick", "revert", "apply", "switch", "restore", "init", "clone",
+              "config", "remote", "gc", "update-ref", "symbolic-ref", "commit-tree", "hash-object", "receive-pack", "worktree"}
 TEXT_LIMIT_DEPTH = 4
 
 
@@ -125,11 +129,12 @@ GIT_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GI
 GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*\+?=|GIT_CONFIG)")
 GIT_HOLE_RE = re.compile(
     r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:(?:builtin|command|time)\s+)*(?:(?:source|eval)\b|\.\s+\S)"
-    r"|\benv\s+(?:-\w*S|--split-string)"
+    r"|\benv(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*?\s+(?:-\w*S|--split-string)"
     r"|\bxargs\b[^;&|\n]*\benv\b"
-    r"|\b(?:env|export|declare|typeset|readonly|local)\s(?:[^;&|\n]*\s)?[\"']?\$[({\w]"
+    r"|\b(?:env|export|declare|typeset|readonly|local)\s(?:[^;&|\n]*\s)?[\"']?(?:\$[({\w]|`)"
+    r"|\b(?:declare|typeset|local)\s+(?:\S+\s+)*?-\w*n"
     r"|BASH_ENV|--rcfile|--init-file|(?<![\w])ENV="
-    r"|\$[\w{][\w${}]*[\"']?=|\$'")
+    r"|\$[\w{][\w${}]*[\"']?=|(?<![^\s=;&|(<\"{])\$'")
 # GIT_ASSIGN_RE is searched in the command without its quotes and backslashes (`G''IT_X=`, `env GIT_"CONFIG_COUNT"=1`): a GIT_
 # assignment, or the bare name of a config variable (`read GIT_CONFIG_COUNT`, `printf -v`, `export NAME`, a name in a variable).
 # GIT_HOLE_RE: ways to get such a variable in front of `git archive` without writing its name: a name built from a variable
@@ -336,7 +341,8 @@ def check_command(command, depth=0, git_env=False):
         return "command nesting too deep to check"
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
         command = _strip_data_heredocs(command)
-        git_env = bool(GIT_ASSIGN_RE.search(re.sub(r"[\\'\"]", "", command)) or GIT_HOLE_RE.search(command))
+        bare = re.sub(r"[\\'\"]", "", command)  # `sou''rce f`, `B"ASH_ENV=f"`: the keywords hide behind quotes too
+        git_env = bool(GIT_ASSIGN_RE.search(bare) or GIT_HOLE_RE.search(command) or GIT_HOLE_RE.search(bare))
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -355,8 +361,9 @@ def check_command(command, depth=0, git_env=False):
         # `grep -n "git(" f`: a word that only has git in it with a parenthesis or brace glued on is text, not the command
         # (a real command is a separate word: `(git x)`, `$(git x)` and `{ git x; }` are split by the lexer)
         text_word = raw.strip("`'\"")[:1] in ("(", "{") or raw.strip("`'\"")[-1:] in ("(", "{")
-        if base in GIT_NAMES and not text_word:
-            args = []
+        dashed = base.startswith("git-") and base[4:] in GIT_DASHED and not text_word
+        if (base in GIT_NAMES or dashed) and not text_word:
+            args = [base[4:]] if dashed else []
             for nxt in toks[idx + 1:]:
                 if _is_op(nxt):
                     break
@@ -436,6 +443,8 @@ def check_edit_path(file_path, root, allowed, cwd):
 
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
 DEVICE_OK = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/")
+UNREAD_WRAPPERS = {"taskset", "numactl", "flock", "unshare", "strace", "ltrace", "doas", "watch", "chroot", "systemd-run",
+                   "setpriv", "runuser", "su", "script", "parallel"}
 WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "nice", "stdbuf", "timeout", "builtin"}
 ALL_OPERANDS = {"rm", "unlink", "rmdir", "shred", "touch", "mkdir", "mv"}
 LAST_OPERAND = {"cp", "install", "ln"}
@@ -751,6 +760,7 @@ TAR_WRITE_MODES = {"c", "r", "u", "A"}  # create, append, update, catenate: they
 TAR_PROGRAM_LETTERS = set("IF")  # -I (use-compress-program) and -F (info-script) name a program that tar runs
 TAR_PROGRAM_LONG = ("--to-command", "--use-compress-program", "--checkpoint-action", "--info-script", "--new-volume-script",
                     "--rsh-command", "--rmt-command")
+TAR_DELETES = "$(tar deletes the files it archives: --remove-files)"
 TAR_RUNS_PROGRAM = "$(tar runs a program: --to-command, -I/--use-compress-program, --checkpoint-action, -F/--info-script, --new-volume-script)"
 
 
@@ -761,6 +771,7 @@ def _tar_targets(words):
     A --transform or a member name that climbs out is not looked at (the hook sees the command, not the tar)."""
     args = words[1:]
     modes, files, dirs, top, stdout, runs = set(), [], [], [], False, False
+    extra, deletes = [], False  # files tar writes besides -f (-g, --index-file); --remove-files
     k = 0
     if args and not args[0].startswith("-") and re.fullmatch(r"[A-Za-z]+", args[0]):  # old style: `tar xzf a.tgz`
         letters, k = args[0], 1
@@ -769,7 +780,7 @@ def _tar_targets(words):
                 val = args[k] if k < len(args) else ""
                 k += 1
                 runs = runs or ch in TAR_PROGRAM_LETTERS
-                (files if ch == "f" else dirs if ch == "C" else []).append(val)
+                (files if ch == "f" else dirs if ch == "C" else extra if ch == "g" else []).append(val)
             elif ch == "O":
                 stdout = True
             else:
@@ -784,6 +795,13 @@ def _tar_targets(words):
             if any(_long_prefix(name, (x,), 4) for x in TAR_PROGRAM_LONG):
                 runs = True
                 k += 0 if eq else 1  # `--to-command 'tee x'`: the value is the next word
+            elif _long_prefix(name, ("--remove-files",), 4):
+                deletes = True
+            elif _long_prefix(name, ("--listed-incremental",), 8) or _long_prefix(name, ("--index-file",), 4):  # `--list` is -t, not this
+                if not eq:
+                    val = args[k] if k < len(args) else ""
+                    k += 1
+                extra.append(val)
             elif _long_prefix(name, ("--extract", "--get"), 4):
                 modes.add("x")
             elif _long_prefix(name, ("--create",), 4):
@@ -817,13 +835,13 @@ def _tar_targets(words):
                     if not val:
                         val = args[k] if k < len(args) else ""
                         k += 1
-                    (files if ch == "f" else dirs if ch == "C" else []).append(val)
+                    (files if ch == "f" else dirs if ch == "C" else extra if ch == "g" else []).append(val)
                     break
                 if ch == "O":
                     stdout = True
                 else:
                     modes.add(ch)
-    out = [TAR_RUNS_PROGRAM] if runs else []  # first: the reason that nobody can tell is the one to report
+    out = ([TAR_RUNS_PROGRAM] if runs else []) + ([TAR_DELETES] if deletes else [])  # first: the reason that nobody can tell is the one to report
     if "x" in modes and not stdout:
         here, chain = None, []
         for d in dirs:
@@ -835,6 +853,7 @@ def _tar_targets(words):
         out.extend(chain[:-1])
     if modes & TAR_WRITE_MODES:
         out.extend(f for f in files if f != "-")
+    out.extend(f for f in extra if f != "-")
     return out
 
 
@@ -844,13 +863,15 @@ def _expand_env_s(words):
     for i, w in enumerate(words[:8]):
         if os.path.basename(w) != "env":
             continue
-        for j in range(i + 1, len(words)):
+        j = i + 1
+        while j < len(words):
             o = words[j]
             if not o.startswith("-"):
                 break
             if o.startswith("--"):
                 name, eq, val = o.partition("=")
                 if not _long_prefix(name, ("--split-string",), 3):
+                    j += 1 if eq or not (_long_prefix(name, ("--unset",), 3) or _long_prefix(name, ("--chdir",), 3)) else 2
                     continue
                 used = 1 if eq else 2
                 val = val if eq else (words[j + 1] if j + 1 < len(words) else "")
@@ -858,6 +879,7 @@ def _expand_env_s(words):
                 rest = o[o.index("S") + 1:]
                 used, val = (1, rest) if rest else (2, words[j + 1] if j + 1 < len(words) else "")
             else:
+                j += 2 if o in ("-u", "-C") else 1  # `env -u NAME -S 'cmd'`: the NAME is the value of -u
                 continue
             try:
                 inner = shlex.split(val)
@@ -897,6 +919,12 @@ def write_targets(command, _depth=0, _stripped=False):
         if not words:
             continue
         prog = os.path.basename(words[0])
+        if prog in UNREAD_WRAPPERS:  # a wrapper whose options are not read: a writer behind it is refused, not guessed at
+            rest = [os.path.basename(w) for w in words[1:]]
+            if any(r in ALL_OPERANDS | LAST_OPERAND | TAR_NAMES | {"tee", "dd", "truncate"} for r in rest) or (
+                    "git" in rest and "archive" in rest):
+                out.append("$(%s)" % prog)
+            continue
         if prog == "xargs":  # R6-COR-067: the operands arrive on stdin, so the targets cannot be known
             rest = [w for w in words[1:] if not w.startswith("-")]
             if rest and (os.path.basename(rest[0]) in ALL_OPERANDS | LAST_OPERAND | {"tee", "dd", "truncate", "sed"}):
@@ -905,6 +933,9 @@ def write_targets(command, _depth=0, _stripped=False):
         if prog == "find" and any(w in ("-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls") for w in words):
             out.append("$(find %s)" % " ".join(words[1:3]))  # matched files are only known at run time
             continue
+        if prog.startswith("git-") and prog[4:] in GIT_DASHED:
+            words = ["git", prog[4:]] + words[1:]
+            prog = "git"
         if prog == "git":
             out.extend(_git_archive_output(words))
         elif prog in TAR_NAMES:
@@ -965,6 +996,8 @@ def check_write_targets(command, root, allowed, cwd):
                 os.path.expanduser(t))):
             if allowed and t == TAR_RUNS_PROGRAM:
                 return "tar runs a program here, so the guard cannot tell where it writes: %s" % t[2:-1]
+            if allowed and t == TAR_DELETES:
+                return "tar deletes files here, and the guard does not check which: %s" % t[2:-1]
             if allowed:
                 return ("cannot tell where this command writes (%r); with task paths set, write to a "
                         "literal path inside them" % (t or "?"))
@@ -999,7 +1032,7 @@ SHARED_TMP = ("/", "/tmp", "/var/tmp", "/usr/tmp", "/dev/shm")
 SHELL_KEYWORDS = {"{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "time"}
 WRAP_VALUE_OPTS = {"nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-p", "-P", "-u"},
                    "timeout": {"-s", "-k", "--signal", "--kill-after"}, "stdbuf": {"-i", "-o", "-e"},
-                   "env": {"-u", "-C", "--unset", "--chdir"}, "exec": {"-a"},
+                   "env": {"-u", "-C", "--unset", "--chdir"}, "exec": {"-a"}, "time": {"-f", "-o", "--format", "--output"},
                    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-R", "-T"}}
 XARGS_VALUE_OPTS = {"-I", "-n", "-P", "-d", "-E", "-s", "-L", "-a", "-J", "--max-args", "--max-procs", "--delimiter"}
 GLOB_CHARS = set("*?[]{}$`")
@@ -1125,7 +1158,7 @@ def _strip_prefix(words):
     w = list(words)
     while w:
         head = os.path.basename(w[0])
-        if w[0] in SHELL_KEYWORDS:
+        if w[0] in SHELL_KEYWORDS and w[0] != "time":  # `time -p cmd`: time is a wrapper with options, like nice
             w = w[1:]
         elif w[0] == "function":
             w = w[2:]

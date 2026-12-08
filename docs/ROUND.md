@@ -424,8 +424,11 @@ pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
   **The guard is a filter for the usual ways of writing a command, not a sandbox.** What it does not read: a `--transform` (its `e`
   flag runs a command), a member name that climbs out of the folder, any unpacker other than tar (`cpio`, `unzip -d`, `pax`, `7z`,
   `python3 -m tarfile`, a script), a program name kept in a variable (`$t -x -C /out`), what `xargs` runs (its targets are unknown, so
-  a writer behind `xargs` is refused, but its own options are not read), a file that a program writes by itself, a function body, and
-  the text of a file that is sourced. It refuses what it cannot read when a write target is involved, but an unknown program is not
+  a writer behind `xargs` is refused, but its own options are not read), a file that a program writes by itself, a function body, an alias or a
+  program name from a substitution (`alias g='git -c ...'`), a config file that git finds through `HOME` or `XDG_CONFIG_HOME`, a string
+  that a wrapper runs (`flock f -c '...'`), and the text of a file that is sourced. `taskset`, `flock`, `strace`, `numactl`, `unshare` and
+  similar wrappers whose options are not read are refused when a writer (`cp`, `tar`, `tee`, ...) stands behind them; the dashed git
+  commands (`git-commit`, `git-archive`) are read as `git commit`, `git archive`. It refuses what it cannot read when a write target is involved, but an unknown program is not
   checked for where it writes. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
   is not a shell is data and is not read as shell; an unquoted delimiter (its `$(...)` runs) and a body for `bash`, `sh`, `eval`, `ssh` still are.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
