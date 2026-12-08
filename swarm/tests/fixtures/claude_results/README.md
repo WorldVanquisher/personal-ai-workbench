@@ -17,8 +17,10 @@ Left out on purpose: the `result` text, every other event, prompts, commands, pa
 in the file is text a model wrote.
 
 This is the runner's stream-json output, which can hold several result lines per run. `pai round launch --headless`
-itself runs `claude -p --output-format json` and gets one result object, so the "several results, take the last" tests
-check how `result_in` reads such output, not a shape PAI receives from its own runs.
+now runs `claude -p --output-format stream-json --verbose` too (the runner's arguments), so the "several results, take
+the last" tests check how `result_in` reads the output PAI itself receives. PAI's own path was never run with a real
+claude; the shape is the runner's. Runs made before that left a single JSON result object in `<run>.json`, which
+`result_in` still reads.
 
 Made by a one-off export script from the runner's own records (not kept in this repository), then compressed (`gzip
 -9`, no timestamp). Read it with `tools/replay_results.py swarm/tests/fixtures/claude_results/night-runs.jsonl.gz`.

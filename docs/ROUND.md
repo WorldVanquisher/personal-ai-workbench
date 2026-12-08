@@ -330,8 +330,10 @@ running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); Q
 
 - *last activity*: the newest modification time of the run's output file and `.err`, of the lane's handoff folder and of
   what lies directly in it. The worktree and deeper folders are not looked at. Nothing newer than the start: counted from the
-  start. `claude -p --output-format json` prints one JSON result, at the end, so while it works the `.err` and the handoff
-  folder carry the signal (inferred from the output format; not checked with a real claude).
+  start. `claude -p --output-format stream-json --verbose` writes one line per event, so the output file grows while claude works
+  and counts as a signal, as do the `.err` and the handoff folder. The format was checked against the NAS runner's 551
+  recorded runs; whether claude flushes each line to disk while it works was not checked, and PAI's own path was never run
+  with a real claude.
 - *QUIET N min* (*QUIET N s* when the threshold is under a minute): the last activity is `[headless] quiet_after_s`
   (round.toml, default 900) or more ago. The configuration is the one `pai round --config` names, else the default place
   (`PAI_ROUND_CONFIG` or `~/.config/pai/round.toml`); `status` and `status --watch` use it.
@@ -430,7 +432,7 @@ Each step is recorded in `<work_dir>/round-dispatch.json`, using dispatch.py's w
 
 ### Headless: no terminal, no trust dialog
 
-`--headless` runs the lane once as `claude -p --output-format json` in its worktree and waits for it (put it in the background
+`--headless` runs the lane once as `claude -p --output-format stream-json --verbose` in its worktree and waits for it (put it in the background
 yourself). It is for a machine where nobody can answer an interactive window.
 
 | | |
@@ -441,10 +443,10 @@ yourself). It is for a machine where nobody can answer an interactive window.
 | permission mode | the lane's `permission_mode`, else `acceptEdits`; never a bypass flag |
 | allow rules | none unless the owner lists them under `[headless] allowed_tools` in round.toml (passed as `--allowedTools`; a rule for every command is refused). In one real `acceptEdits` run (Claude Code 2.1.332) the lane was refused `go test`, `pai queue` and `pai handoff seal`; the preview warns |
 | refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
-| record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
+| record | `<work_dir>/headless/<time>.jsonl` (claude's events, one per line; runs made before that left `<time>.json`, one result object, and are read the same way) and `.err`; the cost is the last `result` line; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
 | `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |
 | `--timeout` | default 7200 s; the process group gets SIGTERM, then SIGKILL after `--grace`, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
-| `--grace` | default 30 s (0 = none): between SIGTERM and SIGKILL after a timeout or an interrupt; a second interrupt skips the wait. The run then writes `<time>.partial.md` (git status and diff against the base, newest checkpoint, `.err` tail, what was reaped) |
+| `--grace` | default 30 s (0 = none): between SIGTERM and SIGKILL after a timeout or an interrupt; a second interrupt skips the wait. The run then writes `<time>.partial.md` (git status and diff against the base, newest checkpoint, `.err` tail, what was reaped) and a section "What claude had done": turns (assistant messages), tool calls, the names of the last 10 tool calls (never their arguments) and the first 500 characters of the last assistant text, read from the output file |
 | private TMPDIR | each run gets `<work_dir>/headless/<time>.tmp/` and `PAI_RUN_ID`; when it ends, processes of this user that carry that `PAI_RUN_ID` are ended, tmux servers whose socket is in it are stopped with `-S`, and the folder is removed. A process that clears its environment is not found |
 
 `pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
@@ -698,7 +700,7 @@ Per lane, it adds up:
   a streamed message is counted once). A Remote Control session has no `cost_usd`, so its USD is printed **UNKNOWN**, never guessed from tokens.
   The tokens go into the lane's `usage` in ROUND.json (`--no-write` skips that);
 - `claude -p` costs: `cost_usd` or `total_cost_usd` lines in `<work_dir>/usage.jsonl` (append
-  the JSON result of `claude -p --output-format json`);
+  the `result` line of `claude -p --output-format stream-json`, or the JSON result of `--output-format json`);
 - Remote Control usage recorded by hand with `--add` (source `rc-manual`);
 - JEV requests and tokens from `<work_dir>/jev-usage.jsonl`. JEV is priced at `[budget]
   jev_usd_per_mtok`, default 0.042;

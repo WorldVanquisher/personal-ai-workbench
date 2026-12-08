@@ -274,7 +274,7 @@ waiting_for、version、name、rc）和 `queue.since_checkpoint`。
 running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); QUIET 17 min
 ```
 
-- *last activity*：这次运行的输出文件和 `.err`、lane 的 handoff 目录以及它顶层的内容里最新的修改时间；不看 worktree，也不往下一层以外走。比开始时间还旧就从开始算。`claude -p --output-format json` 只在结束时输出一个 JSON 结果，所以运行中靠 `.err` 和 handoff 目录出信号（按输出格式推断，没用真 claude 验过）。
+- *last activity*：这次运行的输出文件和 `.err`、lane 的 handoff 目录以及它顶层的内容里最新的修改时间；不看 worktree，也不往下一层以外走。比开始时间还旧就从开始算。`claude -p --output-format stream-json --verbose` 每个事件写一行，所以输出文件在运行中会长，也算一个信号，`.err` 和 handoff 目录同理。格式按 NAS runner 的 551 次记录核实过；运行中 claude 是不是逐行刷到磁盘没核实，PAI 自己的这条路径也没用真 claude 跑过。
 - *QUIET N min*（阈值不到一分钟时显示 *QUIET N s*）：最后一次动静距今达到 `[headless] quiet_after_s`（round.toml，默认 900）。配置用 `pai round --config` 指的那份，没指就从默认位置读（`PAI_ROUND_CONFIG` 或 `~/.config/pai/round.toml`）；`status` 和 `status --watch` 都用。
 - *PAST --timeout*：超时已过，正在结束（宽限期）。
 - 记录缺失或读不了，会写 `heartbeat unknown: ...`，运行仍照常显示为在跑。
@@ -378,7 +378,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 
 ### 无头运行：没有终端，也没有信任框
 
-`--headless` 在 lane 的 worktree 里用 `claude -p --output-format json` 跑一次并等它结束（要放后台就自己放）。用在没人能回答交互窗口的机器上。
+`--headless` 在 lane 的 worktree 里用 `claude -p --output-format stream-json --verbose` 跑一次并等它结束（要放后台就自己放）。用在没人能回答交互窗口的机器上。
 
 | | |
 |---|---|
@@ -390,7 +390,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
 | `--timeout` | 默认 7200 秒，超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
-| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单） |
+| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：轮数（assistant 消息数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
@@ -552,7 +552,7 @@ pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT]
   流式消息只算一次）。Remote Control session 没有 `cost_usd`，所以它的 USD 打印为 **UNKNOWN**，绝不根据 token 去猜。
   token 会写进 ROUND.json 里这条 lane 的 `usage`（`--no-write` 跳过这一步）；
 - `claude -p` 的费用：`<work_dir>/usage.jsonl` 里带 `cost_usd` 或 `total_cost_usd` 的行（追加
-  `claude -p --output-format json` 的 JSON 结果）；
+  `claude -p --output-format stream-json` 的 `result` 行，或 `--output-format json` 的 JSON 结果）；
 - 用 `--add` 手工记录的 Remote Control 用量（来源 `rc-manual`）；
 - 来自 `<work_dir>/jev-usage.jsonl` 的 JEV 请求和 token。JEV 按 `[budget]
   jev_usd_per_mtok` 计价，默认 0.042；
