@@ -20,7 +20,7 @@ For each lane of ROUND.json:
   queue     the Totals of the lane's work queue (<work_dir>/queue), when there is one
   headless  for a lane with a headless run: runs, cost, last exit; while a run goes, its heartbeat (beat_view): how long
             it has run, how long is left of its --timeout, how long ago anything moved (the run's output and .err files,
-            the handoff folder and what lies directly in it: not the worktree), and "QUIET N min" when that is
+            the handoff folder and what lies directly in it: not the worktree), and "QUIET N min" ("QUIET N s" under a minute) when that is
             `[headless] quiet_after_s` (default 900) or more. Read from <work_dir>/headless.beat.json, which the run
             writes; a record that is missing or unreadable is said so. Display only: nothing is killed or stopped
 
@@ -475,7 +475,7 @@ def beat_text(b):
         t += ", PAST --timeout by %s (ending: grace %s)" % (_span(b["remaining_s"]), "%gs" % b["grace_s"] if b["grace_s"] is not None else "?")
     t += "; last activity %s ago" % _span(b["last_activity_s"]) + (" (%s)" % b["last_activity_in"] if b["last_activity_in"] else " (none since the start)")
     if b["quiet"]:
-        t += "; QUIET %d min" % (b["last_activity_s"] // 60)
+        t += "; QUIET %d min" % (b["last_activity_s"] // 60) if b["last_activity_s"] >= 60 else "; QUIET %d s" % b["last_activity_s"]
     return t
 
 
@@ -620,8 +620,6 @@ def render(r, rows):
             out.append("             " + "; ".join(flags))
         if (h or {}).get("beat"):
             out.append("             " + beat_text(h["beat"]))
-        elif (h or {}).get("running"):
-            out.append("             heartbeat unknown")
         if h and h.get("running") and x.get("quiet_problem"):
             out.append("             " + x["quiet_problem"])
         if x["agent_name"] and x["name_ok"] is False:

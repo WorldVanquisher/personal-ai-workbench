@@ -275,7 +275,7 @@ running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); Q
 ```
 
 - *last activity*：这次运行的输出文件和 `.err`、lane 的 handoff 目录以及它顶层的内容里最新的修改时间；不看 worktree，也不往下一层以外走。比开始时间还旧就从开始算。`claude -p --output-format json` 只在结束时输出一个 JSON 结果，所以运行中靠 `.err` 和 handoff 目录出信号（按输出格式推断，没用真 claude 验过）。
-- *QUIET N min*：最后一次动静距今达到 `[headless] quiet_after_s`（round.toml，默认 900）。配置从默认位置读（`PAI_ROUND_CONFIG` 或 `~/.config/pai/round.toml`），不跟 `pai round --config`。
+- *QUIET N min*（阈值不到一分钟时显示 *QUIET N s*）：最后一次动静距今达到 `[headless] quiet_after_s`（round.toml，默认 900）。配置用 `pai round --config` 指的那份，没指就从默认位置读（`PAI_ROUND_CONFIG` 或 `~/.config/pai/round.toml`）；`status` 和 `status --watch` 都用。
 - *PAST --timeout*：超时已过，正在结束（宽限期）。
 - 记录缺失或读不了，会写 `heartbeat unknown: ...`，运行仍照常显示为在跑。
 - `--json`：`lanes[].headless.beat`（`elapsed_s`、`timeout_s`、`remaining_s`、`last_activity_s`、`last_activity_in`、`quiet`，或 `ok: false` 加 `problem`），没有运行时为 `null`。

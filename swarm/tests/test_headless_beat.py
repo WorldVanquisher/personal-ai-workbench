@@ -83,6 +83,43 @@ class Folder(unittest.TestCase):
         v = round_status.beat_view(self.ln, now=self.t0 + 600)
         self.assertEqual(v["last_activity_s"], 595.0)
 
+    def test_the_folder_itself_counts_when_a_file_was_removed_from_it(self):
+        self.beat()
+        self.touch(os.path.join(self.handoff, "a.md"), self.t0 + 5)
+        os.utime(self.handoff, (self.t0 + 5, self.t0 + 5))
+        os.utime(os.path.join(self.handoff, "a.md"), (self.t0 + 5, self.t0 + 5))
+        os.utime(self.handoff, (self.t0 + 90, self.t0 + 90))  # what removing (or renaming) a file does: only the folder moves
+        v = round_status.beat_view(self.ln, now=self.t0 + 100)
+        self.assertEqual((v["last_activity_s"], v["last_activity_in"]), (10.0, "handoff"))
+
+    def test_only_the_first_entries_of_a_big_folder_are_looked_at(self):
+        self.beat()
+        for i in range(12):
+            self.touch(os.path.join(self.handoff, "f%02d.md" % i), self.t0 + 5)
+        os.utime(self.handoff, (self.t0 - 1000, self.t0 - 1000))
+        real, seen = os.stat, []
+
+        def counting(path, *a, **k):
+            seen.append(str(path))
+            return real(path, *a, **k)
+
+        with mock.patch.object(round_status, "BEAT_SCAN_MAX", 3), mock.patch.object(round_status.os, "stat", counting):
+            round_status.newest_activity([], self.handoff)
+        files = [p for p in seen if p.startswith(self.handoff + os.sep)]
+        self.assertEqual(len(files), 3, files)  # three entries and then the folder itself, which is stat'ed on its own
+        self.assertEqual(len([p for p in seen if p == self.handoff]), 1)
+
+    def test_a_threshold_under_a_minute_is_shown_in_seconds(self):
+        self.beat()
+        self.touch(self.err, self.t0 + 10)
+        v = round_status.beat_view(self.ln, now=self.t0 + 10 + 45, quiet_s=30)
+        self.assertTrue(v["quiet"])
+        text = round_status.beat_text(v)
+        self.assertIn("QUIET 45 s", text)
+        self.assertNotIn("0 min", text)
+        v = round_status.beat_view(self.ln, now=self.t0 + 10 + 130, quiet_s=30)
+        self.assertIn("QUIET 2 min", round_status.beat_text(v))
+
     def test_past_the_timeout_and_no_timeout(self):
         self.beat(timeout_s=60)
         v = round_status.beat_view(self.ln, now=self.t0 + 90)
@@ -245,6 +282,23 @@ class Run(L2Fixture):
         self.assertIsNone(p.poll(), "status ended the run")
         p.wait(timeout=30)
         self.assertEqual(p.returncode, 0)
+
+    def test_status_watch_reads_the_threshold_from_the_config_it_was_given(self):
+        other = os.path.join(self.tmp, "other.toml")
+        with open(other, "w") as f:
+            f.write("[headless]\nquiet_after_s = 7\n")
+        seen = []
+        real = round_status.status
+
+        def spy(r, *a, **k):
+            seen.append(k.get("cfg"))
+            return real(r, *a, **k)
+
+        with mock.patch.object(round_status, "status", spy), mock.patch("time.sleep", side_effect=KeyboardInterrupt):
+            code, out, err = self.run_round("--config", other, "status", self.file, "--watch", "1")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(seen, "the watch never looked at the status")
+        self.assertEqual([(c or {}).get("headless", {}).get("quiet_after_s") for c in seen], [7] * len(seen))
 
     def test_a_record_that_is_gone_or_broken_while_the_run_goes(self):
         self.behave(sleep=5, err="x")
