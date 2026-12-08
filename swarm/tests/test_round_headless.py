@@ -862,6 +862,159 @@ class Headless(L2Fixture):
         text = round_status.render(r, rows)
         self.assertIn("headless: 1 run(s), 0.2500 USD, last exit 0", text)
 
+    # ---- --detach (PAIR3-20261208 hlwait, O7a): the same run in a session of its own ---------------------------------------
+    def detached(self, *extra):
+        """`launch --headless --detach --write`; returns (code, out, err, pid or None). A pid is ended by the test's cleanup."""
+        import re
+        code, out, err = self.go("--max-budget-usd", "1", "--detach", "--write", *extra)
+        m = re.search(r"detached pid (\d+)", out)
+        if m:
+            self.addCleanup(self.end_pid, int(m.group(1)))
+        return code, out, err, int(m.group(1)) if m else None
+
+    def end_pid(self, pid):
+        """By pid only: TERM, then wait until it is gone and reaped (it is our child while this process lives)."""
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 60
+        while time.time() < deadline and os.path.exists("/proc/%d" % pid):
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            time.sleep(0.05)
+
+    def until_over(self, timeout=60):
+        import round_headless
+        deadline = time.time() + timeout
+        while time.time() < deadline and round_headless.running(self.lane()):
+            time.sleep(0.05)
+        self.assertFalse(round_headless.running(self.lane()), "the background run did not end")
+
+    def stray_logs(self):
+        folder = os.path.join(self.lane()["work_dir"], "headless")
+        return [f for f in os.listdir(folder) if f.endswith(".detach.log")] if os.path.isdir(folder) else []
+
+    def test_detach_returns_at_once_and_the_run_goes_on_to_record_its_result(self):
+        self.behave(sleep=3)
+        started = time.time()
+        code, out, err, pid = self.detached()
+        self.assertEqual(code, 0, out + err)
+        self.assertLess(time.time() - started, 2.9)  # the run takes 3 s: the caller did not wait for it
+        import round_headless
+        self.assertTrue(round_headless.running(self.lane()))
+        deadline = time.time() + 20  # claude is spawned when the command returns; the stand-in logs its call a moment later
+        while time.time() < deadline and not self.calls():
+            time.sleep(0.02)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("pai round wait alpha", out)
+        beat = json.loads(read_text(round_headless.beat_path(self.lane())))
+        self.assertEqual(beat["launcher_pid"], pid)
+        self.assertIn(beat["output"], out)
+        self.assertIn(".detach.log", out)
+        self.until_over()
+        ln = self.lane()
+        self.assertEqual((ln["headless"]["runs"], ln["headless"]["usd"], ln["headless"]["last_exit"]), (1, 0.25, 0))
+        self.assertEqual([e["kind"] for e in ln["events"]], ["headless-start", "headless"])
+        self.assertEqual(ln["events"][-1]["reaped"]["tmpdir_removed"], True)
+        self.assertEqual(len(self.stray_logs()), 1)
+        self.assertIn("exit 0", read_text(os.path.join(ln["work_dir"], "headless", self.stray_logs()[0])))
+
+    def test_the_background_run_has_a_session_of_its_own_and_no_input(self):
+        self.behave(sleep=3)
+        code, out, err, pid = self.detached()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(os.getsid(pid), pid)  # its own session: no controlling terminal to hang up
+        self.assertNotEqual(os.getsid(pid), os.getsid(0))
+        self.assertEqual(os.readlink("/proc/%d/fd/0" % pid), os.devnull)
+
+    def test_the_run_goes_on_when_its_caller_gets_hup_and_ends(self):
+        self.behave(sleep=3, cost=0.5)
+        caller = subprocess.Popen([sys.executable, "-B", rnd.__file__, "launch", "alpha", "--round-file", self.file, "--headless",
+                                   "--max-budget-usd", "1", "--detach", "--write"], env=dict(os.environ), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        self.addCleanup(caller.kill)
+        out, _ = caller.communicate(timeout=60)
+        self.assertEqual(caller.returncode, 0, out)
+        import re
+        pid = int(re.search(r"detached pid (\d+)", out).group(1))
+        self.addCleanup(self.end_pid, pid)
+        try:
+            os.killpg(caller.pid, signal.SIGHUP)  # what a closing terminal does to the caller's session
+        except OSError:
+            pass
+        os.kill(pid, 0)  # the run is still there
+        self.until_over()
+        ln = self.lane()
+        self.assertEqual((ln["headless"]["usd"], ln["headless"]["last_exit"]), (0.5, 0))
+        self.assertFalse(ln["events"][-1]["failed"])
+
+    def test_a_detached_run_that_hits_its_timeout_is_ended_reaped_and_leaves_a_partial_report(self):
+        self.behave(sleep=30)
+        code, out, err, pid = self.detached("--timeout", "1")
+        self.assertEqual(code, 0, out + err)
+        self.until_over()  # the run's own timeout ended it, reaped, with a partial report: the detached run is the same run
+        ev = self.lane()["events"][-1]
+        self.assertEqual(ev["stopped"], "timeout after 1s")
+        self.assertTrue(os.path.isfile(ev["partial"]))
+        self.assertTrue(ev["failed"])
+
+    def test_a_refused_detach_says_why_exits_like_the_foreground_and_leaves_nothing_running(self):
+        import round_headless
+        import round_pause
+        cases = []
+        code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, "--headless", "--detach", "--write")  # no budget
+        cases.append(("budget", code, out + err))
+        held = round_headless.lock(self.lane())  # a run of the lane is going
+        try:
+            code, out, err, pid = self.detached()
+            cases.append(("lock", code, out + err))
+        finally:
+            held.close()
+        with open(self.lane()["prompt_file"], "a") as f:
+            f.write("changed\n")
+        code, out, err, pid = self.detached()
+        cases.append(("prompt", code, out + err))
+        self.assertEqual([c[:2] for c in cases], [("budget", 2), ("lock", 1), ("prompt", 1)], cases)
+        self.assertIn("budget", cases[0][2])
+        self.assertIn("already going", cases[1][2])
+        self.assertIn("changed since", cases[2][2])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stray_logs(), [])  # the background process ended and its log is not kept
+        self.assertFalse(os.path.exists(round_headless.beat_path(self.lane())))
+        self.assertFalse(round_headless.running(self.lane()))
+
+    def test_a_paused_round_refuses_a_detach_and_starts_nothing(self):
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        code, out, err, pid = self.detached()
+        self.assertEqual(code, 1, out + err)
+        self.assertIsNone(pid)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stray_logs(), [])
+        self.assertEqual(self.lane().get("events") or [], [])
+
+    def test_a_stale_l2_refuses_a_detach(self):
+        l2 = os.path.join(self.lane()["worktree"], "CLAUDE.local.md")
+        self.assertTrue(os.path.exists(l2))
+        os.remove(l2)  # a missing L2 refuses a start, as a stale one does
+        code, out, err, pid = self.detached()
+        self.assertIn("L2", out)
+        self.assertIsNone(pid)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stray_logs(), [])
+        self.assertEqual(code, 1, out + err)
+
+    def test_detach_is_only_for_headless_write(self):
+        for argv in (("--detach",), ("--headless", "--detach", "--max-budget-usd", "1"),
+                     ("--detach", "--write"), ("--detach", "--paste-prompt", "--write")):
+            code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, *argv)
+            self.assertEqual(code, 2, (argv, out, err))
+            self.assertIn("--detach", err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stray_logs(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

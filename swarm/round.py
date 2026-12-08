@@ -6,7 +6,8 @@
     pai round prompt render LANE [--print] [--write]  a lane's worker prompt in one step, checked
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
-    pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
+    pai round launch LANE --headless --detach --write  the same run in the background; returns once it has started
+    pai round next LANE [--send]               a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
     pai round pause [--now] [--write]            open nothing new, ask working lanes to stop after their Block; --now also
@@ -969,6 +970,8 @@ def parser():
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
     la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "
                     "SIGKILL of the run (default 30)")
+    la.add_argument("--detach", action="store_true", help="with --headless --write: run it in a session of its own and return once it "
+                    "has started (pai round wait LANE waits for it)")
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
     nx.add_argument("--round-file")
@@ -1152,6 +1155,13 @@ def main(argv=None):
         if a.cmd in ("pause", "resume"):
             import round_pause
             return round_pause.main(a, _round(a, cfg=cfg), out, cfg)
+        if a.cmd == "launch" and a.detach:
+            if not (a.headless and a.write):
+                raise RoundError("--detach goes with --headless --write (a preview starts nothing; a window launch has no "
+                                 "background run); nothing was started")
+            import round_headless
+            r = load_round(find_round(a.round_file, cfg=cfg))
+            return round_headless.detach(r, lane(r, a.lane), a, cfg, lambda s: print(s, flush=True))
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
             r = load_round(find_round(a.round_file, cfg=cfg))

@@ -66,6 +66,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 
@@ -610,6 +611,23 @@ def record(r, name, entry, session, reported):
     return cost, h
 
 
+def end_lines(entry, cost, h):
+    """The lines that end a run's report: ended, cost, reaped, partial. `pai round launch --headless` prints them when the
+    run ends, `pai round wait` prints the same from the run's record in ROUND.json."""
+    reaped = entry.get("reaped") or {}
+    why, code, subtype = entry.get("stopped"), entry.get("exit"), entry.get("subtype")
+    lines = ["  ended    exit %s%s%s" % (code, ", %s" % why if why else "", ", %s" % subtype if subtype else ""),
+             "  cost     this run %s; lane total %.4f USD%s" % (
+                 "%.4f USD" % cost if cost is not None else "UNKNOWN (no result from claude)", h.get("usd") or 0,
+                 " + %d run(s) of unknown cost" % h["unknown_cost_runs"] if h.get("unknown_cost_runs") else ""),
+             "  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
+                 reaped.get("processes", 0), reaped.get("tmux_servers", 0),
+                 "removed" if reaped.get("tmpdir_removed") else "NOT removed: " + str(reaped.get("tmpdir")))]
+    if entry.get("partial"):
+        lines.append("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
+    return lines
+
+
 def launch(r, ln, a, cfg, log):
     if a.write:
         round_pause.refuse(r, "pai round launch --headless --write")
@@ -745,14 +763,8 @@ def launch(r, ln, a, cfg, log):
         if why:
             entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
-    log("  ended    exit %s%s%s" % (code, ", %s" % why if why else "", ", %s" % res["subtype"] if res.get("subtype") else ""))
-    log("  cost     this run %s; lane total %.4f USD%s" % (
-        "%.4f USD" % cost if cost is not None else "UNKNOWN (no result from claude)", h["usd"],
-        " + %d run(s) of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else ""))
-    log("  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
-        reaped["processes"], reaped["tmux_servers"], "removed" if reaped["tmpdir_removed"] else "NOT removed: " + tmpdir))
-    if entry.get("partial"):
-        log("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
+    for line in end_lines(entry, cost, h):
+        log(line)
     over = None
     if r.get("_path"):
         import round_collect  # Z1: the budget line, with the run just recorded
@@ -762,3 +774,93 @@ def launch(r, ln, a, cfg, log):
         return 1
     log("  next     pai round status; then pai round collect (--resume continues this session)")
     return 0
+
+
+DETACH_WAIT = 120.0  # seconds the caller waits for the background run to start (or be refused) before it gives up on it
+DETACH_POLL = 0.05
+DETACH_LOG_SUFFIX = ".detach.log"
+
+
+def detach_argv(r, a):
+    """The command line of the background process: the same `pai round launch LANE --headless --write`, without --detach."""
+    argv = [sys.executable, "-B", os.path.abspath(rnd.__file__)]
+    if getattr(a, "config", None):
+        argv += ["--config", a.config]
+    argv += ["launch", a.lane, "--round-file", r["_path"], "--headless", "--write"]
+    if a.max_budget_usd is not None:
+        argv += ["--max-budget-usd", repr(a.max_budget_usd)]
+    for flag, val in (("--timeout", a.timeout), ("--grace", getattr(a, "grace", None))):
+        if val is not None:
+            argv += [flag, repr(val)]
+    for flag, on in (("--resume", a.resume), ("--allow-stale-l2", a.allow_stale_l2), ("--no-guard", a.no_guard),
+                     ("--paste-prompt", a.paste_prompt)):
+        if on:
+            argv.append(flag)
+    return argv
+
+
+def _beat_of(ln):
+    try:
+        with open(beat_path(ln), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def detach(r, ln, a, cfg, log):
+    """`--headless --detach --write`: the same run in a session of its own (no terminal, no SIGHUP of the caller's, standard
+    input /dev/null, output in <work_dir>/headless/<time>.detach.log), and return once it holds the lane's lock and has
+    written its heartbeat. Refused before it starts (pause, lock, budget, L2, prompt sha...): the refusal is printed, the
+    exit code is the run's own, no process is left. `pai round wait LANE` waits for it."""
+    if not r.get("_path"):
+        raise rnd.RoundError("--detach needs a ROUND.json on disk")
+    folder = os.path.join(ln["work_dir"], "headless")
+    os.makedirs(folder, exist_ok=True)
+    import tempfile
+    fd, log_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=DETACH_LOG_SUFFIX, dir=folder)
+    argv = detach_argv(r, a)
+    try:
+        with os.fdopen(fd, "wb") as logf, open(os.devnull, "rb") as nul:
+            p = subprocess.Popen(argv, cwd=ln["worktree"] if os.path.isdir(ln["worktree"]) else None, stdin=nul, stdout=logf,
+                                 stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+    except OSError as e:
+        os.unlink(log_path)
+        raise rnd.RoundError("cannot start the background run: %s" % (e.strerror or e))
+    deadline = time.time() + DETACH_WAIT
+    while True:
+        code = p.poll()
+        beat = _beat_of(ln)
+        if beat.get("launcher_pid") == p.pid:  # the run holds the lock and has written its heartbeat: it started
+            if code is None:
+                p.returncode = 0  # not ours to wait for any more: a Popen that is dropped while running would warn (the caller
+                # normally exits now and init adopts the run; a caller that stays reaps it with waitpid)
+            log("pai round launch %s --headless --detach" % ln["name"])
+            log("  detached pid %d (its own session; it goes on if this terminal closes)" % p.pid)
+            log("  output   %s" % beat.get("output"))
+            log("  err      %s" % beat.get("err"))
+            log("  log      %s" % log_path)
+            log("  wait     pai round wait %s --round-file %s" % (ln["name"], r["_path"]))
+            return 0
+        if code is not None:  # ended without a heartbeat: refused (or failed) before it started
+            try:
+                with open(log_path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+            for line in text.splitlines():
+                log(line)
+            os.unlink(log_path)
+            if code == 0:  # not a refusal: nothing to report as started
+                log("  the background run ended at once without starting (exit 0)")
+            return code or 1
+        if time.time() >= deadline:
+            p.terminate()  # not started after DETACH_WAIT: a refused start leaves nothing behind
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            log("  REFUSED: the background run did not start within %g s; it was ended (log %s)" % (DETACH_WAIT, log_path))
+            return 1
+        time.sleep(DETACH_POLL)
