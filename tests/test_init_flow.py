@@ -552,7 +552,8 @@ class RepoStep(Sandbox):
     @needs_git
     def test_the_first_push_into_the_practice_remote_starts_no_git_maintenance(self):
         """The practice remote is made by pai init itself, so no test helper can write into it: what keeps a push into it
-        quiet is the isolation of the sandbox (GIT_CONFIG_GLOBAL, which a local push's receive-pack does read)."""
+        quiet is the isolation of the sandbox (the global git configuration file it names, which a local push's receive-pack
+        does read)."""
         trace = os.path.join(self.t, "trace2")
         os.makedirs(trace)
         d = initcfg.create_repo(self.folder())
