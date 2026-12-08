@@ -35,6 +35,11 @@ import onboarding_acceptance as oa  # noqa: E402  (its fakes, pty, served-link a
 GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
                  "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 STEPS = []
 
 
@@ -93,6 +98,8 @@ def main(argv=None):
     g = dict(env, GIT_AUTHOR_NAME="Friend", GIT_AUTHOR_EMAIL="friend@example.invalid", GIT_COMMITTER_NAME="Friend",
              GIT_COMMITTER_EMAIL="friend@example.invalid")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], env=g, check=True, capture_output=True)
+    for key, value in QUIET_BARE:
+        subprocess.run(["git", "-C", origin, "config", key, value], env=g, check=True, capture_output=True)
     subprocess.run(["git", "clone", "-q", origin, app], env=g, check=True, capture_output=True)
     with open(os.path.join(app, "README.md"), "w") as f:
         f.write("# myapp\n")

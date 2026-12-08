@@ -64,6 +64,8 @@ echo "work folder: $T (kept)"
 # 1. repository, origin, vault
 mkdir -p "$repo" "$vault/Memory" "$vault/Agent Inbox" "$vault/Tasks"
 git init -q --bare -b main "$T/origin.git"
+# a push to a local bare repository runs receive-pack in it, and the GIT_CONFIG_COUNT above does not reach that process
+for kv in receive.autogc=false maintenance.auto=false gc.auto=0; do git -C "$T/origin.git" config "${kv%%=*}" "${kv#*=}"; done
 git -C "$repo" init -q -b main
 printf 'FIRST LINE: keep this line exactly as it is.\n' > "$repo/SMOKE.md"
 printf '# Agents\n\nKeep changes small. Do not commit or push.\n' > "$repo/AGENTS.md"

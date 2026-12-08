@@ -34,6 +34,11 @@ import tempfile
 GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
                  "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAI = os.path.join(ROOT, "bin", "pai.py")
 FAKE_GH = os.path.join(ROOT, "swarm", "tests", "fake_gh.py")
@@ -142,6 +147,8 @@ class Rehearsal:
         with open(self.env["FAKE_GH_STATE"], "w") as f:
             json.dump({"prs": []}, f)
         self.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], show=False)
+        for key, value in QUIET_BARE:
+            self.run(["git", "-C", self.origin, "config", key, value], show=False)
         self.run(["git", "init", "-q", "-b", "main", self.repo], show=False)
         for rel, text in (("README.md", "# Report\n"), ("src/report/__init__.py", "def rows():\n    return [1, 2]\n"),
                           ("tests/test_report.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_rows(self):\n"

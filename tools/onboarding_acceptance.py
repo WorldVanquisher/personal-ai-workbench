@@ -53,6 +53,11 @@ import time
 GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
                  "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "swarm", "tests")
 RESULTS, TIMES, PROMPTS, META = [], {}, [], {}
@@ -407,6 +412,8 @@ def main(argv=None):
                                          GIT_AUTHOR_EMAIL="new@example.org", GIT_COMMITTER_NAME="New User",
                                          GIT_COMMITTER_EMAIL="new@example.org"), cwd=cwd)
         git("init", "-q", "--bare", "-b", "main", origin)
+        for key, value in QUIET_BARE:
+            git("-C", origin, "config", key, value)
         git("clone", "-q", origin, repo)
         write(os.path.join(repo, "README.md"), "demo\n")
         git("add", "README.md", cwd=repo)
