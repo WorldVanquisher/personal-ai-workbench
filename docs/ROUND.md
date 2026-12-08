@@ -411,10 +411,22 @@ pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
   `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused, and the
   file of `git archive -o` is a write target. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
   (a program it would run): none of `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` in the
-  hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own), no
-  `git -c`; otherwise it is refused and the reason says which. An unpacking `tar` (`-x`, `--extract`, `--get`, also `xf`, `-xzf`) writes into
+  hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own;
+  quotes and backslashes in the name do not hide it), none of the ways to get one without writing its name (a name from a variable
+  `env $V=1`, `env -S`/`--split-string`, `.`/`source`/`eval`, `BASH_ENV`, `ENV=`, `--rcfile`, `--init-file`, `xargs env`), no `git -c`;
+  otherwise it is refused and the reason says which. An unpacking `tar` (`-x`, `--extract`, `--get`, also `xf`, `-xzf`) writes into
   `-C DIR` / `--directory DIR` (the current folder when there is none; nothing with `-O`), alone or at the end of a pipe, and `tar -cf OUT`
-  writes OUT; those are checked like any write target. A `--transform`, a `--to-command` or a member name that climbs out is not read. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
+  writes OUT; those are checked like any write target (`bsdtar --cd DIR` and `busybox tar` count too). A tar that is told to run a
+  program (`--to-command`, `-I`/`--use-compress-program`, `--checkpoint-action`, `-F`/`--info-script`, `--new-volume-script`,
+  `--rsh-command`) is refused: "tar runs a program here, so the guard cannot tell where it writes". Wrappers with a value
+  (`nice -n 10`, `ionice -c 3`, `timeout -s KILL 5`, `chrt -r 10`, `stdbuf -oL`, `env -S`), `setsid`, `busybox`, and the words `then`, `do`,
+  `else`, `{`, `!` before a program are looked through, so the program behind them is checked.
+  **The guard is a filter for the usual ways of writing a command, not a sandbox.** What it does not read: a `--transform` (its `e`
+  flag runs a command), a member name that climbs out of the folder, any unpacker other than tar (`cpio`, `unzip -d`, `pax`, `7z`,
+  `python3 -m tarfile`, a script), a program name kept in a variable (`$t -x -C /out`), what `xargs` runs (its targets are unknown, so
+  a writer behind `xargs` is refused, but its own options are not read), a file that a program writes by itself, a function body, and
+  the text of a file that is sourced. It refuses what it cannot read when a write target is involved, but an unknown program is not
+  checked for where it writes. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
   is not a shell is data and is not read as shell; an unquoted delimiter (its `$(...)` runs) and a body for `bash`, `sh`, `eval`, `ssh` still are.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
