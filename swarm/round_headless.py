@@ -24,7 +24,9 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            WebSearch, git push and git remote, curl, wget, ssh, scp, rsync, sudo, su, rm -rf of / and ~, crontab,
            systemctl, docker, pip install, npm install, printenv, env). `[headless] disallowed_tools` in round.toml can
            only ADD rules; nothing removes a built-in one (to drop one, change DENY in the code: deliberate). The
-           guard hooks do not look at the network; this list does. Only headless runs: the window launch of an owner who
+           guard hooks do not look at the network; this list blocks only these tools and command prefixes and is not a
+           sandbox (an allowed interpreter such as Bash(python3:*), git fetch or gh can still reach the network). Only
+           headless runs: the window launch of an owner who
            watches is unchanged
   cost     `total_cost_usd` of the last `result` line of claude's output (several can occur; the last is the running total) is added to <work_dir>/usage.jsonl (pai round budget reads it) and
            to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
