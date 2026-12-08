@@ -333,6 +333,25 @@ class Headless(L2Fixture):
         start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][-1]
         self.assertEqual((start["mcp_config"], start["deny_extra"]), (None, 0))
 
+    def test_headless_that_is_not_a_table_is_a_round_error_and_nothing_is_started(self):  # R7
+        import round_headless
+        for bad in (5, "x", [1], True, 0, False, "", []):
+            cfg = {"headless": bad}
+            for fn in (round_headless.allowed_of, round_headless.deny_of, round_headless.mcp_of):
+                with self.assertRaises(rnd.RoundError, msg=(fn.__name__, bad)) as cm:
+                    fn(cfg)
+                self.assertIn("[headless]", str(cm.exception))
+        self.assertEqual(round_headless.allowed_of({"headless": {}}), [])  # a table (even empty) and no table are fine
+        self.assertEqual(round_headless.allowed_of({}), [])
+        self.assertIsNone(round_headless.mcp_of(None))
+        for extra in ((), ("--write",)):
+            code, out, err = self.go_cfg("headless = 5\n", *extra)
+            self.assertEqual(code, 2, (extra, out, err))
+            self.assertIn("[headless]", err)
+            self.assertNotIn("Traceback", err)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.lane()["work_dir"], "headless")))
+
     def test_the_window_launch_is_not_changed(self):
         import round_launch
         cmd = round_launch.window_command(self.lane(), ["/x"], "sonnet", "high", "/s.json")

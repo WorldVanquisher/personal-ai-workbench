@@ -355,7 +355,7 @@ def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grac
 def budget_of(a, cfg):
     value, source = a.max_budget_usd, "--max-budget-usd"
     if value is None:
-        value, source = ((cfg or {}).get("headless") or {}).get("max_budget_usd"), "round.toml [headless]"
+        value, source = headless_of(cfg).get("max_budget_usd"), "round.toml [headless]"
     if value is None:
         raise rnd.RoundError("a headless run needs a budget: --max-budget-usd N (or max_budget_usd under [headless] in "
                              "round.toml). The owner decides the number; nothing was started")
@@ -373,8 +373,18 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
     "Bash(printenv:*)", "Bash(env)")
 
 
+def headless_of(cfg):
+    """The [headless] table of round.toml ({} when there is none); a value that is not a table is refused, nothing started."""
+    table = (cfg or {}).get("headless")
+    if table is None:
+        return {}
+    if not isinstance(table, dict):
+        raise rnd.RoundError("[headless] in round.toml must be a table ([headless] with keys under it), got %r" % (table,))
+    return table
+
+
 def allowed_of(cfg):
-    rules = ((cfg or {}).get("headless") or {}).get("allowed_tools") or []
+    rules = headless_of(cfg).get("allowed_tools") or []
     if not isinstance(rules, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in rules):
         raise rnd.RoundError("[headless] allowed_tools in round.toml: a list of Claude Code permission rules")
     for x in rules:
@@ -385,7 +395,7 @@ def allowed_of(cfg):
 
 def deny_of(cfg):
     """DENY plus the owner's `[headless] disallowed_tools`: appended, never removing a built-in rule."""
-    extra = ((cfg or {}).get("headless") or {}).get("disallowed_tools") or []
+    extra = headless_of(cfg).get("disallowed_tools") or []
     if not isinstance(extra, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in extra):
         raise rnd.RoundError("[headless] disallowed_tools in round.toml: a list of Claude Code permission rules")
     return list(DENY) + [x for x in extra if x not in DENY]
@@ -393,7 +403,7 @@ def deny_of(cfg):
 
 def mcp_of(cfg):
     """The one MCP config file of headless runs (an absolute path, JSON object), or None: no server at all."""
-    path = ((cfg or {}).get("headless") or {}).get("mcp_config")
+    path = headless_of(cfg).get("mcp_config")
     if path is None:
         return None
     if not isinstance(path, str) or not (os.path.isabs(path) or path.startswith("~/")) or not path.strip():
