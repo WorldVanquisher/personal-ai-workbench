@@ -272,7 +272,10 @@ class Batch(L2Fixture):
         code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, "--headless", "--max-budget-usd", "1", "--write")
         self.assertEqual(code, 0, out + err)
         self.assertIn("  refused  guard 0, permission 0, classifier 0\n", out)
-        self.assertEqual(self.lane()["events"][-1]["refused"], {"guard": 0, "permission": 0, "classifier": 0, "first": []})
+        ref = self.lane()["events"][-1]["refused"]  # builtin and file came with the PAIR8 waitref lane
+        self.assertEqual({k: v for k, v in ref.items() if k != "file"},
+                         {"guard": 0, "permission": 0, "classifier": 0, "builtin": 0, "first": []})
+        self.assertRegex(ref["file"], r"^headless/.+\.refusals\.jsonl$")
         self.assertIn("  refused  guard 0, permission 0, classifier 0", self.wait("alpha")[1])
         self.assertEqual(round_headless.refused_lines(None), [])  # a record made before the count: nothing is invented
 
