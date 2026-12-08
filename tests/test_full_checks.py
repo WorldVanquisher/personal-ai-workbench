@@ -388,6 +388,84 @@ class FullChecks(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(self.work, "report.json")))
                 self.assertNotIn("environment differs", p.stdout)
 
+    # -- the fingerprint, field by field (env review R5): the shape tests above would pass with a wrong value
+    def test_the_fingerprint_holds_the_values_of_the_process_not_just_their_shape(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        low = 300 if hard == resource.RLIM_INFINITY or hard > 300 else None
+        if low is None:
+            self.skipTest("the hard limit of open files is too low to set a lower soft limit")
+
+        def child():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (low, hard))  # soft below hard: the two cannot be mixed up
+            os.umask(0o027)
+        self.run_checks(preexec=child, env={"PYTHON_CPU_COUNT": "3"} if sys.version_info >= (3, 13) else None)
+        e = self.environment()
+        self.assertEqual(e["ulimit_n"], low)
+        self.assertEqual(e["umask"], "0027")
+        if sys.version_info >= (3, 13):
+            self.assertEqual(e["cpus"], 3)
+        else:
+            self.assertEqual(e["cpus"], os.cpu_count())
+        want = subprocess.run([shutil.which("git", path=self.bin), "--version"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(e["git"], want)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "needs /proc")
+    def test_a_terminal_is_not_a_nohup_run_even_with_sighup_ignored(self):
+        import pty
+        import threading
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+
+        def drain():  # the output of the run goes to the terminal; read it so that nothing blocks
+            try:
+                while os.read(master, 4096):
+                    pass
+            except OSError:
+                pass
+        t = threading.Thread(target=drain, daemon=True)
+        t.start()
+        self.work = os.path.join(self.tmp, "wtty")
+        argv = [sys.executable, "-B", TOOL, "--repo", self.repo, "--base", self.base, "--ref", self.ref, "--work", self.work,
+                "--path", self.bin]
+        try:
+            subprocess.run(argv, env=dict(os.environ, HOME=self.home), stdin=subprocess.DEVNULL, stdout=slave,
+                           stderr=subprocess.DEVNULL, timeout=120,
+                           preexec_fn=self.default_signals_then(lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)))
+        finally:
+            os.close(slave)
+        e = self.environment()
+        self.assertEqual(e["ignored_signals"], ["SIGHUP"])
+        self.assertIs(e["nohup"], False, "SIGHUP ignored but the output is a terminal: not a nohup run")
+
+    def test_a_step_that_passes_in_a_different_environment_gets_no_hint(self):
+        self.run_checks()
+        first = os.path.join(self.work, "report.json")
+        self.control("verify.py", "sys.exit(1)\n")  # one step fails, the others pass
+        p = self.run_checks("--previous", first, preexec=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        self.assertEqual(self.results()["verify"], "FAIL")
+        notes = [l for l in p.stdout.splitlines() if "environment differs" in l]
+        self.assertEqual(len(notes), 1, p.stdout)
+        passed = [k for k, v in self.report().items() if v["result"] == "PASS"]
+        self.assertTrue(passed)
+        for k in passed:
+            self.assertNotIn("environment_differs", self.report()[k], k)
+
+    def test_the_load_average_and_the_cpu_count_are_not_compared(self):
+        self.run_checks()
+        with open(os.path.join(self.work, "report.json")) as f:
+            data = json.load(f)
+        data["environment"]["load_average"] = [99.0, 99.0, 99.0]
+        data["environment"]["cpus"] = 9999
+        previous = os.path.join(self.tmp, "moved.json")
+        with open(previous, "w") as f:
+            json.dump(data, f)
+        self.control("verify.py", "sys.exit(1)\n")
+        p = self.run_checks("--previous", previous)
+        self.assertEqual(self.results()["verify"], "FAIL")
+        self.assertNotIn("environment differs", p.stdout)
+        self.assertNotIn("environment_differs", self.report()["verify"])
+
     def test_an_unreadable_previous_report_is_said_and_the_run_goes_on(self):
         self.control("verify.py", "sys.exit(1)\n")
         p = self.run_checks("--previous", os.path.join(self.tmp, "nothing.json"))
