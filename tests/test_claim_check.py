@@ -417,6 +417,18 @@ class ReviewGaps(Repo):
         _, res = self.check(self.git("rev-parse", "HEAD~1"))
         self.assertNotIn("import error", json.dumps(res))
 
+    def test_a_missing_name_in_an_existing_product_file_is_said_to_fail_by_import_error(self):
+        # the other branch of the import-error note: the file exists in the parent, the name the new test imports does not
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": GUARD})
+        newtest = ("import unittest\nfrom calc import mul\n\n\nclass T(unittest.TestCase):\n    def test_mul(self):\n"
+                   "        self.assertEqual(mul(2, 3), 6)\n")
+        self.commit("feat: mul", **{"calc.py": CALC + "\n\ndef mul(a, b):\n    return a * b\n", "test_mul.py": newtest})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "verified", res)
+        notes = [d for d in res[0]["details"] if "put back to the parent's version the tests fail" in d]
+        self.assertTrue(notes and "an import error" in notes[0], res)  # ImportError: cannot import name 'mul'
+        self.assertNotIn("ModuleNotFoundError", json.dumps(res))
+
     def test_a_root_commit_has_nothing_to_compare_with(self):  # E23
         self.commit("root", **{"calc.py": CALC, "test_calc.py": GUARD})
         p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
@@ -434,6 +446,56 @@ class Environment(unittest.TestCase):
             rc, out = cc.run([sys.executable, "-c", "import os; print(sorted(k for k in os.environ if "
                               "k in ('PAI_ROUND_CONFIG', 'KEEP_ME')), os.environ['TMPDIR'])"], ROOT, 30, "/x")
         self.assertEqual((rc, out.strip()), (0, "['KEEP_ME'] /x"))
+
+
+class Signals(unittest.TestCase):
+    """_catch_signals and the way main() puts the handlers back (no repository needed). The process's own handlers are
+    set to the defaults for the test and restored after it, whatever the caller (nohup, a terminal) left there."""
+    NAMES = ("SIGTERM", "SIGHUP")
+
+    def setUp(self):
+        import signal
+        self.signal = signal
+        self.sigs = [getattr(signal, n) for n in self.NAMES]
+        saved = {s: signal.getsignal(s) for s in self.sigs}
+        for s in self.sigs:
+            signal.signal(s, signal.SIG_DFL)
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in saved.items()])
+
+    def test_the_first_signal_raises_and_the_second_is_ignored_during_the_clean_up(self):
+        old = cc._catch_signals()
+        self.assertEqual(set(old), set(self.sigs))
+        handler = self.signal.getsignal(self.signal.SIGTERM)
+        self.assertTrue(callable(handler) and handler not in (self.signal.SIG_DFL, self.signal.SIG_IGN))
+        with self.assertRaises(cc.Interrupted) as ctx:
+            handler(self.signal.SIGTERM, None)
+        self.assertEqual(ctx.exception.signum, self.signal.SIGTERM)
+        for s in self.sigs:  # the clean-up that follows must not be cut short by the next signal
+            self.assertEqual(self.signal.getsignal(s), self.signal.SIG_IGN, s)
+
+    def test_a_caller_that_ignored_a_signal_keeps_it_ignored(self):
+        self.signal.signal(self.signal.SIGHUP, self.signal.SIG_IGN)
+        old = cc._catch_signals()
+        self.assertEqual(set(old), {self.signal.SIGTERM})
+        self.assertEqual(self.signal.getsignal(self.signal.SIGHUP), self.signal.SIG_IGN)
+
+    def test_main_puts_the_handlers_back_on_the_way_out(self):
+        marker = lambda n, f: None  # noqa: E731
+        for s in self.sigs:
+            self.signal.signal(s, marker)
+        with unittest.mock.patch.object(cc, "run_range", side_effect=cc.Interrupted(self.signal.SIGTERM)), \
+                unittest.mock.patch.object(cc, "git", return_value=""), \
+                unittest.mock.patch("sys.stderr", new_callable=__import__("io").StringIO):
+            code = cc.main(["--repo", ".", "--range", "a..b"])
+        self.assertEqual(code, 128 + self.signal.SIGTERM)
+        for s in self.sigs:
+            self.assertIs(self.signal.getsignal(s), marker, s)
+        for argv in (["--repo", "/nonexistent-claim-check-repo", "--range", "a..b"],):  # the ordinary failure path too
+            with unittest.mock.patch.object(cc, "git", side_effect=cc.Failure("no repository")), \
+                    unittest.mock.patch("sys.stderr", new_callable=__import__("io").StringIO):
+                self.assertEqual(cc.main(argv), 2)
+            for s in self.sigs:
+                self.assertIs(self.signal.getsignal(s), marker, s)
 
 
 class MutateFile(Repo):
