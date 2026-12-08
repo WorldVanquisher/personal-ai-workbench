@@ -489,6 +489,7 @@ ROUND_FIELDS = {
     },
     "budget": {
         "jev_usd_per_mtok": Field("float:0:1000", 0.042, False, "JEV price per million tokens, USD"),
+        "pause_at_usd": Field("float:0.01:1000000", None, False, "pause the round once pai round budget's total reaches this, USD (unset: off)"),
     },
     "run": {
         "add_round_docs": Field("bool", False, False, "give every lane --add-dir for the round's state folder and the prompt "

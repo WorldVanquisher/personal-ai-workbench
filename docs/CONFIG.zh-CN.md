@@ -157,6 +157,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `routing.lanes.LANE.model` | 模型名 | `routing.default_model` | 这条 lane 的模型（以 LANES.toml 为准） |
 | `routing.lanes.LANE.effort` | 强度 | `routing.default_effort` | 这条 lane 的强度（以 LANES.toml 为准） |
 | `budget.jev_usd_per_mtok` | 数字，0–1000 | 0.042 | JEV 每百万 token 的价格，美元 |
+| `budget.pause_at_usd` | 数字，0.01–1000000 | 不设（关） | 本轮记下的花费到这个数（美元）就自动暂停（同 `pai round pause --write`）；同一个门槛只触发一次 |
 | `headless.max_budget_usd` | 数字，0.01–1000 | 没有：要给 `--max-budget-usd` | 一次 `pai round launch LANE --headless` 的花费上限（美元）；由 owner 定 |
 | `headless.allowed_tools` | 字符串列表 | 没有 | 无头运行的 Claude Code 放行规则，例如 `"Bash(go test:*)"`；由 owner 定；放行任意命令的规则会被拒 |
 | `run.add_round_docs` | true/false | false | 给 `pai round launch` 起的每条 lane 加上本轮状态目录（INTAKE.md、DECISIONS.md，连带所有 lane 的交接和批注）和 prompt 库的 `--add-dir`；守卫允许写的目录不变 |
