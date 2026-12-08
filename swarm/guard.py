@@ -122,7 +122,19 @@ def _long_prefix(arg, names, least=3):
 # and `git -c` (refused above) is not the only way to set it: these variables, and any GIT_* assignment in the command that
 # could set them (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS), do the same.
 GIT_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
-GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])GIT_[A-Za-z0-9_]*\+?=")
+GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*\+?=|GIT_CONFIG)")
+GIT_HOLE_RE = re.compile(
+    r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:(?:builtin|command|time)\s+)*(?:(?:source|eval)\b|\.\s+\S)"
+    r"|\benv\s+(?:-\w*S|--split-string)"
+    r"|\bxargs\b[^;&|\n]*\benv\b"
+    r"|\b(?:env|export|declare|typeset|readonly|local)\s(?:[^;&|\n]*\s)?[\"']?\$[({\w]"
+    r"|BASH_ENV|--rcfile|--init-file|(?<![\w])ENV="
+    r"|\$[\w{][\w${}]*[\"']?=|\$'")
+# GIT_ASSIGN_RE is searched in the command without its quotes and backslashes (`G''IT_X=`, `env GIT_"CONFIG_COUNT"=1`): a GIT_
+# assignment, or the bare name of a config variable (`read GIT_CONFIG_COUNT`, `printf -v`, `export NAME`, a name in a variable).
+# GIT_HOLE_RE: ways to get such a variable in front of `git archive` without writing its name: a name built from a variable
+# (`env $V=1`, `export ${a}_$b=1`), a word that is only a substitution after env/export (`env $(cat f)`), `env -S`/--split-string,
+# `xargs env`, a file that is read in (`. f`, `source f`, `eval`, BASH_ENV, ENV=, --rcfile, --init-file), ANSI-C quoting.
 
 
 def _check_archive(rest, env_assigned=False):
@@ -132,6 +144,7 @@ def _check_archive(rest, env_assigned=False):
     file of -o/--output is a write target, which check_write_targets looks at."""
     if env_assigned:
         return ("`git archive` runs the program of a `tar.<format>.command` config, and a GIT_* assignment in this command "
+                "(or a way to build or read one: a name from a variable, `env -S`, `.`/`source`/`eval`, BASH_ENV) "
                 "may set it; with a GIT_* assignment `git archive` is not read-only")
     for var in GIT_CONFIG_ENV:
         if os.environ.get(var) is not None:
@@ -323,7 +336,7 @@ def check_command(command, depth=0, git_env=False):
         return "command nesting too deep to check"
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
         command = _strip_data_heredocs(command)
-        git_env = bool(GIT_ASSIGN_RE.search(command))
+        git_env = bool(GIT_ASSIGN_RE.search(re.sub(r"[\\'\"]", "", command)) or GIT_HOLE_RE.search(command))
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -360,6 +373,8 @@ def check_command(command, depth=0, git_env=False):
         runs_code = (
             (prev.startswith("-") and prev.endswith("c") and len(prev) <= 4)
             or os.path.basename(_clean(prev)) in SHELLS
+            or (prev.startswith("-") and not prev.startswith("--") and prev.endswith("S") and len(prev) <= 4)  # env -S 'cmd'
+            or prev.startswith("--split-str") or raw.startswith(("--split-str", "-S"))
             or "`" in raw or "$(" in raw or prev == "("
         )
         if runs_code and " " in raw and not _is_op(raw):
@@ -733,14 +748,19 @@ def _git_archive_output(words):
 TAR_NAMES = {"tar", "gtar", "gnutar", "bsdtar"}
 TAR_ARG_LETTERS = set("bCfFgHIKLNTVX")  # short options that take a value (`tar xf a.tar -C d`: f and C each take the next word)
 TAR_WRITE_MODES = {"c", "r", "u", "A"}  # create, append, update, catenate: they write the archive of -f
+TAR_PROGRAM_LETTERS = set("IF")  # -I (use-compress-program) and -F (info-script) name a program that tar runs
+TAR_PROGRAM_LONG = ("--to-command", "--use-compress-program", "--checkpoint-action", "--info-script", "--new-volume-script",
+                    "--rsh-command", "--rmt-command")
+TAR_RUNS_PROGRAM = "$(tar runs a program: --to-command, -I/--use-compress-program, --checkpoint-action, -F/--info-script, --new-volume-script)"
 
 
 def _tar_targets(words):
     """What `tar ...` writes: with -x/--extract/--get, the folder it unpacks into (each -C/--directory, joined the way tar
     does it; the current folder when there is none; nothing with -O), with -c/-r/-u/-A (or --delete) the file of -f.
-    A program, a --transform or a member name that climbs out is not looked at (the hook sees the command, not the tar)."""
+    A tar option that makes tar run a program (TAR_PROGRAM_LONG, -I, -F) is a target nobody can know (TAR_RUNS_PROGRAM).
+    A --transform or a member name that climbs out is not looked at (the hook sees the command, not the tar)."""
     args = words[1:]
-    modes, files, dirs, top, stdout = set(), [], [], [], False
+    modes, files, dirs, top, stdout, runs = set(), [], [], [], False, False
     k = 0
     if args and not args[0].startswith("-") and re.fullmatch(r"[A-Za-z]+", args[0]):  # old style: `tar xzf a.tgz`
         letters, k = args[0], 1
@@ -748,6 +768,7 @@ def _tar_targets(words):
             if ch in TAR_ARG_LETTERS:
                 val = args[k] if k < len(args) else ""
                 k += 1
+                runs = runs or ch in TAR_PROGRAM_LETTERS
                 (files if ch == "f" else dirs if ch == "C" else []).append(val)
             elif ch == "O":
                 stdout = True
@@ -760,7 +781,10 @@ def _tar_targets(words):
             break
         if a.startswith("--"):
             name, eq, val = a.partition("=")
-            if _long_prefix(name, ("--extract", "--get"), 4):
+            if any(_long_prefix(name, (x,), 4) for x in TAR_PROGRAM_LONG):
+                runs = True
+                k += 0 if eq else 1  # `--to-command 'tee x'`: the value is the next word
+            elif _long_prefix(name, ("--extract", "--get"), 4):
                 modes.add("x")
             elif _long_prefix(name, ("--create",), 4):
                 modes.add("c")
@@ -777,7 +801,7 @@ def _tar_targets(words):
             elif _long_prefix(name, ("--one-top-level",), 4):
                 if eq:
                     top.append(val)
-            elif _long_prefix(name, ("--file",), 4) or _long_prefix(name, ("--directory",), 4):
+            elif _long_prefix(name, ("--file",), 4) or _long_prefix(name, ("--directory",), 4) or name == "--cd":  # bsdtar: --cd
                 if not eq:
                     val = args[k] if k < len(args) else ""
                     k += 1
@@ -788,6 +812,7 @@ def _tar_targets(words):
                 ch = a[j]
                 j += 1
                 if ch in TAR_ARG_LETTERS:
+                    runs = runs or ch in TAR_PROGRAM_LETTERS
                     val = a[j:]
                     if not val:
                         val = args[k] if k < len(args) else ""
@@ -798,7 +823,7 @@ def _tar_targets(words):
                     stdout = True
                 else:
                     modes.add(ch)
-    out = []
+    out = [TAR_RUNS_PROGRAM] if runs else []  # first: the reason that nobody can tell is the one to report
     if "x" in modes and not stdout:
         here, chain = None, []
         for d in dirs:
@@ -811,6 +836,36 @@ def _tar_targets(words):
     if modes & TAR_WRITE_MODES:
         out.extend(f for f in files if f != "-")
     return out
+
+
+def _expand_env_s(words):
+    """`env [opts] -S 'cmd args' rest`: env splits the string into words, so the string is the command. WORDS with the
+    `env ... -S STRING` (and the wrappers and assignments before it) replaced by the words of STRING, else WORDS unchanged."""
+    for i, w in enumerate(words[:8]):
+        if os.path.basename(w) != "env":
+            continue
+        for j in range(i + 1, len(words)):
+            o = words[j]
+            if not o.startswith("-"):
+                break
+            if o.startswith("--"):
+                name, eq, val = o.partition("=")
+                if not _long_prefix(name, ("--split-string",), 3):
+                    continue
+                used = 1 if eq else 2
+                val = val if eq else (words[j + 1] if j + 1 < len(words) else "")
+            elif "S" in o[1:]:
+                rest = o[o.index("S") + 1:]
+                used, val = (1, rest) if rest else (2, words[j + 1] if j + 1 < len(words) else "")
+            else:
+                continue
+            try:
+                inner = shlex.split(val)
+            except ValueError:
+                inner = val.split()
+            return _expand_env_s(words[:i] + inner + words[j + used:])
+        break
+    return words
 
 
 def write_targets(command, _depth=0, _stripped=False):
@@ -835,13 +890,9 @@ def write_targets(command, _depth=0, _stripped=False):
                 continue
             words.append(t)
             i += 1
-        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            words = words[1:]
-        while words and os.path.basename(words[0]) in WRAPPERS:
-            prog = os.path.basename(words[0])
-            words = words[1:]
-            while words and (words[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])
-                             or (prog == "timeout" and re.match(r"^[0-9.]+[smhd]?$", words[0]))):
+        for _ in range(4):  # `env -S 'cmd args'` is a command string; `busybox tar ...` is tar
+            words = _strip_prefix(_expand_env_s(words))
+            if words and os.path.basename(words[0]) == "busybox":
                 words = words[1:]
         if not words:
             continue
@@ -912,6 +963,8 @@ def check_write_targets(command, root, allowed, cwd):
             continue
         if not t or "$" in t or "`" in t or t.startswith(("<(", ">(")) or (here is None and not os.path.isabs(
                 os.path.expanduser(t))):
+            if allowed and t == TAR_RUNS_PROGRAM:
+                return "tar runs a program here, so the guard cannot tell where it writes: %s" % t[2:-1]
             if allowed:
                 return ("cannot tell where this command writes (%r); with task paths set, write to a "
                         "literal path inside them" % (t or "?"))
@@ -1089,6 +1142,8 @@ def _strip_prefix(words):
                 if w[0] in takes:
                     w = w[1:]
                 w = w[1:]
+            if head == "chrt" and w and re.fullmatch(r"[0-9]+", w[0]):
+                w = w[1:]  # `chrt -r 10 cmd`: the priority is a word of its own
         else:
             break
     return w
