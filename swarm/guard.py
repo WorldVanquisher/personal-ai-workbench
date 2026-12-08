@@ -46,7 +46,9 @@ import shutil
 import sys
 import tempfile
 
-# git subcommands that only read. Everything else is treated as a write and blocked.
+# git subcommands that only read. Everything else is treated as a write and blocked. `archive` (prints a tar or zip stream;
+# not --remote, not --exec) and `apply` that only checks or describes a patch (--check, --stat, --numstat, --summary; not
+# --apply, --index, --cached, --reject, -3) are read-only too: see _check_archive and _check_apply.
 READ_ONLY_GIT = {
     "status", "diff", "log", "show", "blame", "ls-files", "ls-tree", "grep",
     "rev-parse", "describe", "shortlog", "cat-file", "diff-tree", "diff-files",
@@ -92,6 +94,10 @@ def check_git_args(args):
     if i >= len(args):
         return None  # bare `git`, prints help
     sub = args[i]
+    if sub == "archive":
+        return _check_archive(args[i + 1:])
+    if sub == "apply":
+        return _check_apply(args[i + 1:])
     if sub in READ_ONLY_GIT:
         rest = args[i + 1:]
         # `git diff --output=f` etc. write plain files, not the repo; fine.
@@ -103,6 +109,53 @@ def check_git_args(args):
         return None
     return ("`git %s` changes the repository. Workers must not run git write commands; "
             "the human reviews and commits. Read-only git (status/diff/log/show) is fine." % sub)
+
+
+def _long_prefix(arg, names, least=3):
+    """True when ARG (`--name` or `--name=value`) is one of NAMES or an abbreviation of one (git takes `--rem` for `--remote`)."""
+    n = arg.split("=", 1)[0]
+    return len(n) >= least and any(x.startswith(n) for x in names)
+
+
+def _check_archive(rest):
+    """`git archive` prints a tar or zip stream of a tree: it reads. It may not reach another repository (--remote) or run a
+    program (--exec); the file of -o/--output is a write target, which check_write_targets looks at."""
+    for a in rest:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            if _long_prefix(a, ("--remote",)):
+                return "`git archive --remote` connects to another repository; workers may not"
+            if _long_prefix(a, ("--exec",)):
+                return "`git archive --exec` runs a program on the other side; not allowed"
+    return None
+
+
+APPLY_READS = ("--check", "--stat", "--numstat", "--summary")
+APPLY_WRITES = ("--apply", "--index", "--cached", "--reject", "--3way", "--intent-to-add")
+
+
+def _check_apply(rest):
+    """`git apply` only reads when it is asked to check or to describe the patch and nothing else: one of
+    --check/--stat/--numstat/--summary, and none of --apply, --index, --cached, --reject, -3/--3way (abbreviations too)."""
+    reads = False
+    for a in rest:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            if a in APPLY_READS:
+                reads = True
+            elif _long_prefix(a, APPLY_WRITES):
+                break
+        elif a.startswith("-") and a != "-" and not a.startswith(("-p", "-C")):
+            if "3" in a[1:]:
+                break
+    else:
+        if reads:
+            return None
+    return ("`git apply` changes the working tree or the index unless it only checks (--check, --stat, --numstat or --summary, "
+            "without --apply, --index, --cached, --reject or -3). Workers must not run git write commands; the human reviews "
+            "and commits.")
 
 
 # ---------------------------------------------------------------- Bash command text check
@@ -318,6 +371,31 @@ def _sed_targets(words):
     return rest if script_given else rest[1:]
 
 
+def _git_archive_output(words):
+    """The file `git [-C d] archive -o FILE` writes, as a list (empty when it prints to stdout)."""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-C", "-c") else 1
+    if i >= len(words) or words[i] != "archive":
+        return []
+    out, rest, k = [], words[i + 1:], 0
+    while k < len(rest):
+        a = rest[k]
+        if a == "--":
+            break
+        if a.startswith("--"):
+            if _long_prefix(a, ("--output",)):
+                out.append(a.split("=", 1)[1] if "=" in a else (rest[k + 1] if k + 1 < len(rest) else ""))
+                k += 0 if "=" in a else 1
+        elif a.startswith("-") and a != "-":
+            j = a.find("o", 1)
+            if j > 0:
+                out.append(a[j + 1:] or (rest[k + 1] if k + 1 < len(rest) else ""))
+                k += 0 if a[j + 1:] else 1
+        k += 1
+    return out
+
+
 def write_targets(command, _depth=0):
     """Every path a shell command writes to, as written (relative paths unresolved), plus the
     `cd` steps in between as ("cd", DIR) tuples. None when the command cannot be parsed."""
@@ -359,7 +437,9 @@ def write_targets(command, _depth=0):
         if prog == "find" and any(w in ("-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls") for w in words):
             out.append("$(find %s)" % " ".join(words[1:3]))  # matched files are only known at run time
             continue
-        if prog == "cd":
+        if prog == "git":
+            out.extend(_git_archive_output(words))
+        elif prog == "cd":
             out.append(("cd", words[1] if len(words) > 1 else "~"))
         elif prog in SHELLS and _depth < TEXT_LIMIT_DEPTH:
             code = words[1:] if prog == "eval" else (
