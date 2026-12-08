@@ -193,6 +193,101 @@ def _check_apply(rest):
             "and commits.")
 
 
+# `git apply` (without --check) writes the files of the patch under the current folder. In a git repository that changes the
+# worktree or, with --index/--cached, the index, and workers do not do that. In a copy that is NOT in any repository
+# (`git archive | tar -x` into the lane's own folder: the replay of a patch that the task asks for) it writes plain files under
+# the cwd, like `patch -p1`: it is then the same as writing to the cwd, which the write check looks at. That holds only when
+#   - the command is a plain sequence (`;` `&&` `||` and newlines; no ( ), { }, pipe, &, backtick, loop, function, if, eval),
+#     so that the `cd` steps we follow are the ones the shell takes, and no `cd` is followed by `||` (it may fail);
+#   - the folder the guard tracks is known (literal path, or a certain variable), neither it nor any parent holds a .git
+#     (file or folder) or looks like a bare repository, and it is a place the worker may write (check_edit_path);
+#   - `git apply` is the plain program (no `git -C`, no GIT_* in the command, none of GIT_REPO_ENV in the environment) and has
+#     only the options of APPLY_SCRATCH_FLAGS: no --index, --cached, -3, --reject, --directory, --unsafe-paths, nothing unknown.
+# Each `git apply ARGS` is judged by its exact words: the same words at two places are safe only when both are.
+# the environment variables that move git to another repository, index or object store (what a harness sets for its own use,
+# like an editor, does not matter here)
+GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_CEILING_DIRECTORIES")
+APPLY_SCRATCH_FLAGS = {"--check", "--stat", "--numstat", "--summary", "--apply", "-v", "--verbose", "-q", "--quiet", "-R",
+                       "--reverse", "-z", "--ignore-space-change", "--ignore-whitespace", "--inaccurate-eof", "--recount",
+                       "--no-add", "-"}
+APPLY_SCRATCH_PREFIX = ("--whitespace=", "--exclude=", "--include=")
+SEQUENCE_BREAKERS = {"(", ")", "|", "&", "|&", ";;", "$", "{", "}", "if", "then", "else", "elif", "fi", "for", "while", "until",
+                     "do", "done", "case", "esac", "select", "function", "eval", "source", ".", "exec", "pushd", "popd", "coproc"}
+
+
+def _apply_args_ok(args):
+    for a in args[1:]:
+        if a == "--":
+            return True
+        if a in APPLY_SCRATCH_FLAGS or a.startswith(APPLY_SCRATCH_PREFIX) or re.fullmatch(r"-[pC]\d+", a):
+            continue
+        if a.startswith("-"):
+            return False
+    return True
+
+
+def _in_git_repository(path):
+    """True when PATH or a parent holds a .git (file or folder) or is a bare repository (HEAD and objects/)."""
+    d = _real(path)
+    while True:
+        g = os.path.join(d, ".git")
+        if os.path.lexists(g) or (os.path.isdir(os.path.join(d, "objects")) and os.path.exists(os.path.join(d, "HEAD"))):
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+
+
+def scratch_applies(command, root, allowed, cwd):
+    """The set of `git apply` argument tuples (the words after `git`) that the command runs only in a scratch copy: see above."""
+    if "`" in command or GIT_ASSIGN_RE.search(command) or any(k in os.environ for k in GIT_REPO_ENV):
+        return set()
+    resolved = resolve_variables(command)
+    text = _strip_heredocs(resolved) if resolved is command else resolved
+    lex = shlex.shlex(FD_REDIRECT_RE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        toks = list(lex)
+    except ValueError:
+        return set()
+    seq, cur = [], []  # [(words, separator after)]
+    for t in toks:
+        if t in (";", "&&", "||"):
+            seq.append((cur, t))
+            cur = []
+        elif t in SEQUENCE_BREAKERS and (not cur or t in "()|&$|&;;"):
+            return set()
+        else:
+            cur.append(t)
+    seq.append((cur, ";"))
+    here, table = cwd or root, {}
+    for words, sep in seq:
+        if not words:
+            continue
+        if words[0] in SEQUENCE_BREAKERS:
+            return set()
+        ops = [k for k, w in enumerate(words) if w and set(w) <= set("<>&|") ]
+        plain = words[:ops[0]] if ops else words
+        if plain[0] == "cd":
+            operands = [w for w in plain[1:] if w != "--"]
+            d = operands[0] if len(operands) == 1 else "~" if not operands else None
+            if d is None or d == "-" or "$" in d or sep == "||":
+                here = None
+            elif here is not None or os.path.isabs(os.path.expanduser(d)):
+                here = os.path.join(here or "/", os.path.expanduser(d))
+        elif plain[0] == "git" and plain[1:2] == ["apply"]:
+            redirects_ok = all(words[k] == "<" or (words[k] == ">&" and k + 1 < len(words) and (words[k + 1].isdigit() or words[k + 1] == "-"))
+                               for k in ops)
+            safe = (redirects_ok and _apply_args_ok(plain[1:]) and here is not None and not _in_git_repository(here)
+                    and not check_edit_path(here, root, allowed, here))
+            key = tuple(plain[1:])
+            table[key] = table.get(key, True) and safe
+    return {k for k, ok in table.items() if ok}
+
+
 # ---------------------------------------------------------------- Bash command text check
 
 def _tokens(command):
@@ -334,7 +429,7 @@ def _strip_data_heredocs(command):
     return "\n".join(out)
 
 
-def check_command(command, depth=0, git_env=False):
+def check_command(command, depth=0, git_env=False, apply_ok=None):
     """Return None if the shell command is allowed, else a reason. GIT_ENV: the whole command has a GIT_* assignment (set at
     depth 0, passed on to the strings that are shell code)."""
     if depth > TEXT_LIMIT_DEPTH:
@@ -369,6 +464,8 @@ def check_command(command, depth=0, git_env=False):
                     break
                 args.append(_clean(nxt) if nxt.startswith("`") else nxt.rstrip("`"))
             reason = check_git_args(args, git_env)
+            if reason and apply_ok and depth == 0 and not git_env and not dashed and args[:1] == ["apply"] and tuple(args) in apply_ok():
+                reason = None  # a `git apply` in a scratch copy that is no git repository (scratch_applies)
             if reason:
                 return reason
         elif base in GH_NAMES and not text_word:
@@ -441,6 +538,7 @@ def check_edit_path(file_path, root, allowed, cwd):
 # is refused when the task has paths. It finds the targets of redirections and of the common file writers below; a program
 # that writes files on its own (a build tool, a script) is not inspected.
 
+PID_RE = re.compile(r"\$\$|\$PPID(?![A-Za-z0-9_])")
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
 DEVICE_OK = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/")
 UNREAD_WRAPPERS = {"taskset", "numactl", "flock", "unshare", "strace", "ltrace", "doas", "watch", "chroot", "systemd-run",
@@ -468,9 +566,14 @@ def _strip_heredocs(command):
     return "\n".join(out)
 
 
+FD_REDIRECT_RE = re.compile(r"(?<![\w$./-])\d+(?=[<>])")
+
+
 def _simple_commands(command, stripped=False):
     """[[token, ...], ...]: the command split at ; & && | || ( ) and newlines. STRIPPED: the here-document bodies are gone already."""
-    lex = shlex.shlex((command if stripped else _strip_heredocs(command)).replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+    text = (command if stripped else _strip_heredocs(command)).replace("\n", " ; ")
+    text = FD_REDIRECT_RE.sub(" ", text)  # `2>/dev/null`: the 2 is the file descriptor of the redirection, not a word
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
@@ -546,6 +649,8 @@ VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 VAR_VALUE_BAD = set("$`*?[]{}()<>|&;!#'\"\\~\n\r\t")
 VAR_NEVER = {"IFS", "PWD", "OLDPWD", "CDPATH", "PATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"}
+# `S=$W/split`: an earlier certain variable plus a literal tail (nothing but `/` and literal characters after the name)
+VAR_CHAIN_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(/.*|)$", re.S)
 VAR_OPENERS = {"if", "while", "until", "for", "case", "select", "{"}
 VAR_CLOSERS = {"fi", "done", "esac", "}"}
 
@@ -691,8 +796,13 @@ def _assigned_values(scan, text):
                     val = val[1:-1]
                 elif val.startswith("~/"):
                     val = os.path.expanduser("~") + val[1:]
+                chain = VAR_CHAIN_RE.match(val)
                 if val.startswith("/") and not set(val) & VAR_VALUE_BAD:
-                    out[m.group(1)] = (en, val)
+                    out[m.group(1)] = (en, val, None)
+                elif chain and not set(chain.group(3)) & VAR_VALUE_BAD:
+                    base = chain.group(1) or chain.group(2)
+                    if base != m.group(1) and base in out:
+                        out[m.group(1)] = (en, None, (base, chain.group(3), st))
         cmd_pos = cmd_pos and t in ("then", "do", "else", "elif", "!", "time", "if", "while", "until", "{")
     return out
 
@@ -710,8 +820,14 @@ def resolve_variables(command):
     bare = {}
     for name in names:
         rest = re.sub(r"\$\{%s\}|\$%s(?![A-Za-z0-9_])" % (name, name), " ", text)
-        bare[name] = len(re.findall(r"(?<![\w$-])%s(?![A-Za-z0-9_])" % name, rest)) + (
+        bare[name] = len(re.findall(r"(?<![\w$%%-])%s(?![A-Za-z0-9_])" % name, rest)) + (
             1 if re.search(r"-\w*v[ \t]*%s(?![A-Za-z0-9_])" % name, rest) else 0)
+    for name, (after, val, link) in sorted(values.items(), key=lambda kv: kv[1][0]):
+        if link:  # S=$W/tail: W has to be certain too (assigned once, before this statement) and S itself is checked as a value
+            base, tail, at = link
+            ok = base in values and values[base][1] is not None and bare.get(base) == 1 and values[base][0] <= at
+            values[name] = (after, values[base][1] + tail, None) if ok else (after, None, None)
+    values = {k: v for k, v in values.items() if v[1] is not None}
     edits = []
     for start, end, name, in_dq, word_start in reads:
         nxt = text[end:end + 1]
@@ -719,7 +835,7 @@ def resolve_variables(command):
             if bare[name] == 0 and word_start and (nxt == "" or nxt in "/\"; \t\n|&)"):
                 edits.append((start, end, "."))
         elif name in values and bare[name] == 1:
-            after, val = values[name]
+            after, val, _ = values[name]
             if start >= after and (in_dq or " " not in val):
                 edits.append((start, end, val))
     if not edits:
@@ -982,16 +1098,19 @@ def check_write_targets(command, root, allowed, cwd):
     if targets is None:
         return "cannot parse this command to check where it writes" if allowed else None
     here = cwd or root
+    # `cd "$H" || exit`: the cd may fail and the shell stays where it was, so what follows is not in $H
+    cd_may_fail = resolved is not command and bool(re.search(r"\bcd\s+(?:--\s+)?[\"']?\$[^;&\n|]*\|\|", command))
     for t in targets:
         if isinstance(t, tuple):  # cd DIR
             d = t[1]
-            if d == "-" or "$" in d or "`" in d:
+            if d == "-" or "$" in d or "`" in d or cd_may_fail:
                 here = None
             elif here is not None or os.path.isabs(os.path.expanduser(d)):
                 here = os.path.join(here or "/", os.path.expanduser(d))
             continue
         if t.startswith(DEVICE_OK):
             continue
+        t = PID_RE.sub("0", t)  # `$$` and `$PPID` are only digits: the rest of the path is checked as written
         if not t or "$" in t or "`" in t or t.startswith(("<(", ">(")) or (here is None and not os.path.isabs(
                 os.path.expanduser(t))):
             if allowed and t == TAR_RUNS_PROGRAM:
@@ -1470,7 +1589,8 @@ def hook_main(mode, argv):
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
         command = tin.get("command", "")
-        reason = check_command(command) or check_write_targets(command, root, allowed, cwd)
+        reason = check_command(command, apply_ok=lambda: scratch_applies(command, root, allowed, cwd)) or check_write_targets(
+            command, root, allowed, cwd)
         if not reason and "--strict-destructive" in argv:
             lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
             reason = check_destructive(command, root, lane_dirs, cwd)

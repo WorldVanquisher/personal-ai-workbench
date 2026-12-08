@@ -407,9 +407,16 @@ pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
   not after `&&`, `||`, `|`, `&`, not inside `( )`, `{ }`, `if`, `for`, a function), to a literal absolute path (no `$`, glob or brace), and the
   name nowhere else in the command (no second assignment, `unset`, `read`, `for W`, `${W:-x}`); a value with a space needs the reference in
   double quotes. `$PWD` and `${PWD}` at the start of a word mean `.`. The path found is checked like any other, so a variable that points
-  outside the lane is still refused; every other variable is refused ("cannot tell where this command writes"). `rm`, `kill` and `tmux kill-*`
+  outside the lane is still refused; every other variable is refused ("cannot tell where this command writes"). A variable can also hold
+  another certain variable plus a literal tail (`W=/abs; S=$W/split`; `W` assigned once too, before `S`); the result is checked as the real path
+  (`..` included). A `%H` in a date format is not a mention of `H`. `cd "$H"` follows the variable, but a `cd $VAR || …` is not followed (it may
+  fail). `$$` and `$PPID` are only digits, so `> /tmp/log.$$` is checked by its directory like any literal path. A file descriptor in front of a
+  redirection (`2>/dev/null`) is not an operand. `rm`, `kill` and `tmux kill-*`
   still want literal paths. `git archive` and `git apply --check` (or `--stat`, `--numstat`, `--summary`, without `--apply`, `--index`,
-  `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused, and the
+  `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused (one exception: a plain
+  `git apply` with only the usual options in a scratch copy that is in no git repository, where the cwd the guard follows and every parent are free of
+  `.git`, in the task's or an extra path, in a plain `;`/`&&` sequence without `git -C`, GIT_* or `--directory`, counts as writing the cwd: the replay of a patch
+  in a `git archive | tar -x` copy), and the
   file of `git archive -o` is a write target. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
   (a program it would run): none of `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` in the
   hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own;
