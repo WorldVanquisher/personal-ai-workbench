@@ -47,6 +47,12 @@ import sys
 import tempfile
 import time
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "swarm", "tests")
 RESULTS, TIMES, PROMPTS, META = [], {}, [], {}
@@ -325,7 +331,7 @@ def main(argv=None):
                 "FAKE_RC_DIR": ctl, "CLAUDE_CONFIG_DIR": os.path.join(work, "claude-config"),
                 "CODEX_HOME": os.path.join(work, "codex-home"), "FAKE_GH_STATE": os.path.join(work, "gh.json"),
                 "FAKE_GH_REMOTE": os.path.join(work, "origin.git"), "PAI_SWARM_GH": os.path.join(work, "fakebin", "gh"),
-                "PAI_JEV_CREDENTIAL_STORE": "none", "GIT_CONFIG_NOSYSTEM": "1"}
+                "PAI_JEV_CREDENTIAL_STORE": "none", **GIT_ISOLATION}
         os.makedirs(env0["CLAUDE_CONFIG_DIR"])
 
         def fresh(cmd, cwd=None, timeout=180):

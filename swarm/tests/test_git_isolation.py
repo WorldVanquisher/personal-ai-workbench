@@ -191,6 +191,51 @@ class EveryTestEnvironment(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(ROOT, rel)), rel)
 
 
+class ToolsThatBuildRepositories(unittest.TestCase):
+    """env review R3 (end): the walkthrough, rehearsal and acceptance scripts under tools/ build repositories too, and
+    commit in them; they carry the same isolation as the fixtures."""
+    TOOLS = ("console_walkthrough.py", "quickstart_walkthrough.py", "worktree_rehearsal.py", "onboarding_acceptance.py",
+             "package_check.py")
+    # a tool that makes a repository and never commits in it: nothing for git's maintenance to start from, and the
+    # repository is the user's own environment's to configure
+    NO_COMMIT = {"cold_start_kit.py", "full_checks.py"}
+    BUILDS = re.compile(r"""\bgit\b[^\n]*['"](?:init|clone)['"]|\[['"]init['"], ['"]-q""")
+
+    def source(self, name):
+        with open(os.path.join(ROOT, "tools", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_tool_that_makes_a_repository_is_on_the_list_or_says_why_not(self):
+        found = set()
+        for n in os.listdir(os.path.join(ROOT, "tools")):
+            if n.endswith(".py") and self.BUILDS.search(self.source(n)):
+                found.add(n)
+        self.assertEqual(found - self.NO_COMMIT, set(self.TOOLS), "a tool that builds a repository needs GIT_ISOLATION "
+                                                                  "(and a place in TOOLS), or a reason in NO_COMMIT")
+        for n in self.NO_COMMIT:
+            self.assertNotRegex(self.source(n), r"""['"]commit['"]""", n)
+
+    def test_each_names_the_same_isolation_as_the_fixtures_and_uses_it_in_every_place(self):
+        for n in self.TOOLS:
+            with self.subTest(tool=n):
+                text = self.source(n)
+                tree = ast.parse(text)
+                consts = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == "GIT_ISOLATION" for t in node.targets)]
+                self.assertEqual(len(consts), 1, "one GIT_ISOLATION at module level")
+                self.assertEqual(ast.literal_eval(consts[0]), helpers.GIT_ISOLATION)
+                self.assertEqual(unpaired(text, os.path.join("tools", n)), [])
+                self.assertGreaterEqual(len(re.findall(r"\bGIT_ISOLATION\b", text)), 2, "defined and used")
+
+    def test_the_shell_smoke_exports_the_same_settings(self):
+        with open(os.path.join(ROOT, "tools", "real_agent_smoke.sh"), encoding="utf-8") as f:
+            text = f.read()
+        head = text.split("git init", 1)[0]  # before the first repository is made
+        want = {"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+                "GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0"}
+        self.assertEqual({w for w in want if w in head}, want)
+
+
 class TheScanner(unittest.TestCase):
     """`unpaired` itself, on small sources: the ways a place can be missed, one by one."""
     ONE = "def f():\n    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, **GIT_ISOLATION)\n"

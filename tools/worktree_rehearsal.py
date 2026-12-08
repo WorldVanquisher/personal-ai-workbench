@@ -28,6 +28,12 @@ import subprocess
 import sys
 import tempfile
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAI = os.path.join(ROOT, "bin", "pai.py")
 FAKE_GH = os.path.join(ROOT, "swarm", "tests", "fake_gh.py")
@@ -43,7 +49,7 @@ DURABLE = {"setup": "origin.git, repo/, lane a/ (branch lane/a), upstream/ (the 
            "dryrun": "nothing new: publish without --yes changes nothing",
            "publish": "the commit on lane/a, origin's lane/a, the fake gh's PR, pr.json.journal"}
 IDENT = {"GIT_AUTHOR_NAME": "Owner", "GIT_AUTHOR_EMAIL": "owner@example.invalid", "GIT_COMMITTER_NAME": "Owner",
-         "GIT_COMMITTER_EMAIL": "owner@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+         "GIT_COMMITTER_EMAIL": "owner@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, **GIT_ISOLATION}
 GOALS = """# R4 demo: export the report as JSON
 - export: Add a JSON export to the report | paths: src/report/ | verify: python3 -m unittest discover -s tests | prereqs: none | needs:
 - docs: Document the JSON export | paths: docs/export.md | verify: test -s docs/export.md | prereqs: none | needs: export

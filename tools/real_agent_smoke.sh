@@ -49,6 +49,9 @@ fi
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/pai-real-smoke.XXXXXX")
 export PAI_SWARM_HOME="$T/swarm-home" PYTHONDONTWRITEBYTECODE=1
+# git: no system or user configuration, and no automatic maintenance (a background process after a commit)
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false \
+       GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME="pai smoke" GIT_AUTHOR_EMAIL=smoke@example.invalid \
        GIT_COMMITTER_NAME="pai smoke" GIT_COMMITTER_EMAIL=smoke@example.invalid
 [ "$fake" = 1 ] && export PAI_JEV_CREDENTIAL_STORE=none

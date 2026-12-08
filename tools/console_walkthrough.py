@@ -29,6 +29,12 @@ import sys
 import tempfile
 import time
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAI = [sys.executable, "-B", os.path.join(ROOT, "bin", "pai.py")]
 FAKE = os.path.join(ROOT, "swarm", "tests", "fake_claude_rc.py")
@@ -109,7 +115,7 @@ def walk(demo, sock, restart=False):
            "TERM": "xterm", "PAI_WORKBENCH_HOME": os.path.join(demo, "wb"), "PAI_WORKBENCH_DATA": os.path.join(demo, "wbdata"),
            "PAI_SWARM_HOME": os.path.join(demo, "swarm"), "CLAUDE_CONFIG_DIR": cfg, "CODEX_HOME": os.path.join(demo, "codex"),
            "FAKE_RC_DIR": ctl, "PAI_DISPATCH_SETTLE": "0.5", "PAI_JEV_CREDENTIAL_STORE": "none", "GIT_CONFIG_GLOBAL": os.devnull,
-           "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Demo", "GIT_AUTHOR_EMAIL": "demo@example.invalid",
+           **GIT_ISOLATION, "GIT_AUTHOR_NAME": "Demo", "GIT_AUTHOR_EMAIL": "demo@example.invalid",
            "GIT_COMMITTER_NAME": "Demo", "GIT_COMMITTER_EMAIL": "demo@example.invalid", "SHELL": "/bin/sh"}
 
     def run(*args, cwd=repo, ok=(0,)):
