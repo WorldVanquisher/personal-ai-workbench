@@ -56,10 +56,26 @@ if b.get("note_term"):  # a claude that gets SIGTERM and says so before it goes
     signal.signal(signal.SIGTERM, on_term)
 if b.get("ignore_term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def emit(ev):  # stream-json: one event per line, flushed at once
+    print(json.dumps(ev), flush=True)
+def assistant(*blocks):
+    return {"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}, "session_id": "s-1"}
+if not b.get("no_stream"):
+    emit({"type": "system", "subtype": "init", "session_id": "s-1", "tools": ["Bash", "Read"]})
+for turn in b.get("turns", []):  # [{"text": ..., "tools": [names]}]: what claude did before it stopped
+    emit(assistant(*([{"type": "text", "text": turn["text"]}] if turn.get("text") else []),
+                   *[{"type": "tool_use", "id": "t", "name": n, "input": {"command": "SECRET-ARGUMENT"}} for n in turn.get("tools", [])]))
+    emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "SECRET-RESULT"}]}})
+if b.get("tick"):  # an event every `tick` seconds for `ticks` times: a run that is working
+    for i in range(b.get("ticks", 1)):
+        time.sleep(b["tick"])
+        emit(assistant({"type": "text", "text": "step " + str(i)}))
+if b.get("cut"):  # a line cut off in the middle, as a kill may leave it
+    sys.stdout.write('{"type": "assistant", "message": {"content": [{"type": "te'); sys.stdout.flush()
 time.sleep(b.get("sleep", 0))
 if not b.get("silent"):
     print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
-                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": "done"}))
+                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": "done"}), flush=True)
 sys.exit(b.get("exit", 0))
 '''
 
@@ -129,7 +145,7 @@ class Headless(L2Fixture):
         ln = self.lane()
         (call,) = self.calls()
         argv = call["argv"]
-        self.assertEqual(argv[:3], ["-p", "--output-format", "json"])
+        self.assertEqual(argv[:4], ["-p", "--output-format", "stream-json", "--verbose"])
         self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
         guard = argv[argv.index("--settings") + 1]
         self.assertIn("round_guard.py", read_text(guard))
@@ -244,7 +260,7 @@ class Headless(L2Fixture):
         self.assertTrue(call["run_id"])
         self.assertFalse(os.path.exists(call["tmpdir"]), "the run's own TMPDIR is removed when it ends")
         self.assertEqual(ln["events"][-1]["reaped"]["tmpdir_removed"], True)
-        self.assertEqual(os.path.basename(call["tmpdir"])[:-4], os.path.basename(ln["events"][-1]["output"])[:-5])
+        self.assertEqual(os.path.basename(call["tmpdir"])[:-4], os.path.basename(ln["events"][-1]["output"])[:-6])
 
     def test_reap_ends_a_survivor_that_keeps_starting_children(self):
         import round_headless
@@ -328,7 +344,7 @@ class Headless(L2Fixture):
         self.assertTrue(os.path.isfile(ev["partial"]), ev["partial"])
         self.assertTrue(ev["partial"].endswith(".partial.md"))
         self.assertEqual(os.path.dirname(ev["partial"]), os.path.dirname(ev["output"]))
-        self.assertEqual(os.path.basename(ev["partial"])[:-len(".partial.md")], os.path.basename(ev["output"])[:-len(".json")])
+        self.assertEqual(os.path.basename(ev["partial"])[:-len(".partial.md")], os.path.basename(ev["output"])[:-len(".jsonl")])
         return ev, read_text(ev["partial"])
 
     def test_a_claude_that_obeys_term_ends_at_once_and_leaves_a_partial_report(self):

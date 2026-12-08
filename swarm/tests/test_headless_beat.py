@@ -231,7 +231,7 @@ class Run(L2Fixture):
             rec = json.load(f)
         self.assertEqual((rec["timeout_s"], rec["grace_s"], rec["ended_at"], rec["format"]),
                          (100.0, 30.0, None, "pai-headless-beat/1"))
-        self.assertTrue(rec["err"].endswith(".err") and rec["output"].endswith(".json"))
+        self.assertTrue(rec["err"].endswith(".err") and rec["output"].endswith(".jsonl"))
         time.sleep(1.0)
         before = time.time()
         h, _ = self.status()

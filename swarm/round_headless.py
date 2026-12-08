@@ -16,9 +16,10 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   allow    nothing by default. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a lane may
            be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
            [headless] allowed_tools in round.toml; a rule that allows every command is refused
-  cost     `total_cost_usd` of claude's JSON result is added to <work_dir>/usage.jsonl (pai round budget reads it) and
+  cost     `total_cost_usd` of the last `result` line of claude's output (several can occur; the last is the running total) is added to <work_dir>/usage.jsonl (pai round budget reads it) and
            to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
-  files    <work_dir>/headless/<UTC time>.json (claude's result) and .err
+  files    <work_dir>/headless/<UTC time>.jsonl (claude's stream-json output, one event per line) and .err. Runs
+           made before that left .json (one result object); both are read by result_in
   isolate  every run gets a private TMPDIR <work_dir>/headless/<run name>.tmp/ (and a TMUX_TMPDIR: the same, or a short
            folder this run makes in /tmp when a tmux socket would not fit in the path) and PAI_RUN_ID=<lane>/<run
            name> in its environment, which every child inherits. When the run ends (normally, by --timeout, by an
@@ -30,10 +31,14 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            0 = none) for it to go, then SIGKILL what is left (a second interrupt skips the wait). A SIGKILL of this
            command cannot be caught and leaves claude running
   beat     while a run goes, <work_dir>/headless.beat.json says when it started, its --timeout and --grace and where its
-           output and .err are; the run's end marks it ended. `pai round status` reads it (a display only: nothing is
+           output and .err are; the run's end marks it ended. The output file grows while claude works (stream-json
+           writes a line per event), so status's "last activity" has a signal: whether claude flushes each line to disk
+           while it runs was not checked with a real claude. The format was checked against the NAS runner's 551 records
+           (swarm/tests/fixtures/claude_results); PAI's own path was never run with a real claude. `pai round status` reads it (a display only: nothing is
            killed or stopped by it). A run that cannot write it goes on
   partial  after a timeout or an interrupt, whatever claude wrote: <work_dir>/headless/<run name>.partial.md: the reason,
-           the time used, the signal that ended it, the worktree's `git status --porcelain` and `git diff --stat` against
+           the time used, the signal that ended it, what claude had done (turns, tool calls, the names of the last 10 calls and the
+           first 500 characters of its last text, from the output file; tool arguments are not copied), the worktree's `git status --porcelain` and `git diff --stat` against
            the round's base, the newest checkpoint, the tail of the .err file and what the reaping ended (the first 50 processes,
            each command line cut at 200 characters, then `…and N more`; ROUND.json lists the same 50 and `reaped_ended_more`).
            The git calls ignore the worktree's core.fsmonitor and hooks. The run's
@@ -59,6 +64,9 @@ import round_pause
 
 DEFAULT_TIMEOUT = 7200.0
 DEFAULT_GRACE = 30.0
+OUT_SUFFIX = ".jsonl"  # claude's stream-json output; runs before NIGHT-20261207 left <run name>.json (one result object)
+LAST_TOOLS = 10  # tool calls named in a partial report
+LAST_TEXT = 500  # characters of the last assistant text kept in a partial report
 ERR_TAIL = 4000  # bytes of the .err file kept in a partial report
 MAX_LISTED = 50  # processes named one by one in ROUND.json and in a partial report; the rest are only counted
 PERMISSION_MODES = ("acceptEdits", "auto", "default", "dontAsk", "manual", "plan")  # never bypassPermissions
@@ -247,7 +255,60 @@ def git_text(cwd, *args):
         return "(git not run: %s)" % e
 
 
-def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grace):
+def progress_in(text):
+    """What a (cut-off) stream-json output says claude had done: {"turns", "tool_calls", "last_tools" (the names of the
+    last LAST_TOOLS calls, oldest first; never their input), "last_text" (the first LAST_TEXT characters of the last
+    assistant text), "events", "skipped" (lines that were not JSON: a cut-off last line, noise)}. A turn is one assistant
+    message. Arguments of tool calls and results are never read into the report."""
+    turns, tools, last_text, events, skipped = 0, [], "", 0, 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if not isinstance(ev, dict):
+            skipped += 1
+            continue
+        events += 1
+        msg = ev.get("message")
+        if ev.get("type") != "assistant" or not isinstance(msg, dict):
+            continue
+        turns += 1
+        content = msg.get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                tools.append(str(block.get("name") or "?")[:80])
+            elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                last_text = block["text"].strip()
+    return {"turns": turns, "tool_calls": len(tools), "last_tools": tools[-LAST_TOOLS:], "last_text": last_text[:LAST_TEXT],
+            "events": events, "skipped": skipped}
+
+
+def progress_lines(out_path):
+    """The partial report's section "what claude had done", read from the run's output file."""
+    lines = ["## What claude had done (from %s)" % (os.path.basename(out_path) if out_path else "no output file"), ""]
+    try:
+        with open(out_path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, TypeError) as e:
+        return lines + ["(output not readable: %s)" % (getattr(e, "strerror", None) or e), ""]
+    pr = progress_in(text)
+    if not pr["events"]:
+        return lines + ["(no stream events in the output)", ""]
+    lines += ["- turns (assistant messages): %d" % pr["turns"], "- tool calls: %d" % pr["tool_calls"],
+              "- last %d tool call(s), oldest first: %s" % (len(pr["last_tools"]), ", ".join(pr["last_tools"]) or "none"),
+              "- last assistant text (first %d characters):" % LAST_TEXT, ""]
+    lines += ["  > " + x for x in (pr["last_text"].splitlines() or ["(none)"])]
+    return lines + [""]
+
+
+def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grace, out_path=None):
     """<run name>.partial.md: what a timed-out or interrupted run leaves. Written whether or not claude left a result."""
     cp = rl.rs.latest_checkpoint(ln.get("handoff_dir") or "")
     try:
@@ -263,7 +324,7 @@ def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grac
              "- lane: %s" % ln["name"], "- reason: %s" % why, "- time used: %.1f s" % seconds,
              "- ended with: %s (SIGTERM first, %g s of grace)" % (signal_used, grace),
              "- newest checkpoint: %s" % (cp["name"] if cp else "none"),
-             "- base: %s" % base[:12], "",
+             "- base: %s" % base[:12], ""] + progress_lines(out_path) + [
              "## git status --porcelain (%s)" % ln["worktree"], "", "```", git_text(ln["worktree"], "status", "--porcelain") or "(clean)", "```", "",
              "## git diff --stat %s" % base[:12], "", "```", git_text(ln["worktree"], "diff", "--stat", base) or "(no tracked change)", "```", "",
              "## .err (last %d bytes)" % ERR_TAIL, "", "```", tail or "(empty)", "```", "",
@@ -394,7 +455,7 @@ def prompt_text(r, ln, resume):
 
 
 def command(ln, add_dirs, st, budget, settings, session=None, allowed=()):
-    argv = [rl.claude_program(), "-p", "--output-format", "json", "--max-budget-usd", "%g" % budget, "--settings", settings]
+    argv = [rl.claude_program(), "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", "%g" % budget, "--settings", settings]
     for d in add_dirs:
         argv += ["--add-dir", d]
     if st["model"]:
@@ -536,10 +597,10 @@ def launch(r, ln, a, cfg, log):
         folder = os.path.join(ln["work_dir"], "headless")
         os.makedirs(folder, exist_ok=True)
         import tempfile
-        fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=".json", dir=folder)
-        err_path = out_path[:-5] + ".err"
+        fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=OUT_SUFFIX, dir=folder)
+        err_path = out_path[:-len(OUT_SUFFIX)] + ".err"
         env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS + TMUX_VARS}
-        run_name = os.path.basename(out_path)[:-5]
+        run_name = os.path.basename(out_path)[:-len(OUT_SUFFIX)]
         run_id = "%s/%s" % (ln["name"], run_name)
         tmpdir = os.path.join(folder, run_name + ".tmp")
         os.makedirs(tmpdir, mode=0o700, exist_ok=True)
@@ -589,7 +650,7 @@ def launch(r, ln, a, cfg, log):
                 if why:
                     partial = os.path.join(folder, run_name + ".partial.md")
                     try:
-                        write_partial(r, ln, partial, why, time.time() - started, used, err_path, reaped, grace)
+                        write_partial(r, ln, partial, why, time.time() - started, used, err_path, reaped, grace, out_path)
                     except OSError as e:
                         log("  NOT WRITTEN  %s: %s" % (partial, e.strerror or e))
                         partial = None
