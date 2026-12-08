@@ -132,7 +132,7 @@ def _check_archive(rest):
 
 
 APPLY_READS = ("--check", "--stat", "--numstat", "--summary")
-APPLY_WRITES = ("--apply", "--index", "--cached", "--reject", "--3way", "--intent-to-add")
+APPLY_WRITES = ("--apply", "--index", "--cached", "--reject", "--3way", "--intent-to-add", "--build-fake-ancestor")
 
 
 def _check_apply(rest):
@@ -213,7 +213,29 @@ def _line_heredocs(line):
     return out
 
 
-SHELL_FED = SHELLS | {"ssh", "source", ".", "su", "busybox", "rsh", "telnet"}
+SHELL_FED = SHELLS | {"ssh", "source", ".", "su", "busybox", "rsh", "telnet", "at", "batch", "make", "gmake", "xargs", "parallel",
+                      "expect", "tclsh", "watch", "script"}
+DATA_PROGS = {"git", "python", "python3", "pypy", "pypy3", "perl", "ruby", "node", "cat", "tee", "patch", "jq", "wc", "sort", "tr",
+              "head", "tail", "grep", "diff", "cmp", "base64", "sha256sum", "md5sum"}
+SINKS = {"tail", "head", "wc", "tee", "cat", "grep", "sort", "uniq", "cut", "tr", "nl", "less", "column", "cmp", "diff"}
+
+
+def _stage_words(toks, k):
+    """The words of the pipeline stage that has toks[k] (the `<<`) in it, before it; and the first words of the later stages."""
+    ops = ("|", "|&", "&&", "||", ";", "&", "(", ")", "{")
+    j = k
+    while j > 0 and toks[j - 1] not in ops:
+        j -= 1
+    before = toks[j:k]
+    later, m, first = [], k, False
+    while m < len(toks) and toks[m] not in ("&&", "||", ";", "&", ")"):
+        if toks[m] in ("|", "|&"):
+            first = True
+        elif first and not VAR_ASSIGN_RE.match(toks[m]):
+            later.append(toks[m])
+            first = False
+        m += 1
+    return before, later
 GROUP_ENDS = {"done", "fi", "esac", "}", ")"}
 
 
@@ -231,10 +253,21 @@ def _body_is_data(line):
     if not toks or toks[-1] in ("|", "|&", "&&", "||", "&", ";", "(", "{"):
         return False
     for k, t in enumerate(toks):
+        if t.startswith("#"):
+            return False  # a comment: the here-document marker in it is not one
         if os.path.basename(_clean(t)) in SHELL_FED:
             return False
         if t.startswith("<<") and k and (toks[k - 1] in GROUP_ENDS or toks[k - 1].endswith(")")):
             return False
+    k0 = next((k for k, t in enumerate(toks) if t.startswith("<<")), None)
+    if k0 is None:
+        return False
+    before, later = _stage_words(toks, k0)
+    words = [w for w in before if not VAR_ASSIGN_RE.match(w)]
+    if not any(re.sub(r"[0-9.]+$", "", os.path.basename(w)) in DATA_PROGS or os.path.basename(w) in DATA_PROGS for w in words):
+        return False  # a program that is not known to read its input as data (a variable, a script, make, at, ...)
+    if any(os.path.basename(w) not in SINKS for w in later):
+        return False  # what the data goes on to: `| while read l; do $l; done`
     return True
 
 
@@ -249,6 +282,10 @@ def _strip_data_heredocs(command):
         out.append(line)
         i += 1
         docs = _line_heredocs(line)
+        try:
+            shlex.split("\n".join(out[:-1]), posix=True) if len(out) > 1 else None
+        except ValueError:
+            docs = []  # an earlier line has a quote that is still open: this line is inside a string
         data = bool(docs) and _body_is_data(line)
         for dash, word, quoted in docs:
             body = []
@@ -621,7 +658,7 @@ def resolve_variables(command):
     """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
     there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
     text = _strip_heredocs(command)
-    if "$" not in text:
+    if "$" not in text or re.search(r"(?<![\w$-])IFS(?![A-Za-z0-9_])", text):  # IFS: an unquoted $W is split into words
         return command
     scan = _VarScan(text)
     values = _assigned_values(scan, text)
@@ -775,6 +812,8 @@ def check_write_targets(command, root, allowed, cwd):
                 return ("cannot tell where this command writes (%r); with task paths set, write to a "
                         "literal path inside them" % (t or "?"))
             continue
+        if resolved is not command and touches_dot_git(t):  # a variable that holds a path into a .git directory
+            return "commands may not write into the .git directory"
         reason = check_edit_path(t, root, allowed, here)
         if reason:
             return "this command writes to %s: %s" % (t, reason)
