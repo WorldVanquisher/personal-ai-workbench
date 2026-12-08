@@ -248,7 +248,10 @@ class Hardening(Repo):
                 cmd = "sh -c 'echo $$ > %s; pwd >> %s; exec sleep 300'" % (mark, mark)
                 p = subprocess.Popen([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
                                       "--range", base + "..HEAD", "--test-cmd", cmd, "--workdir", work, "--timeout", "120"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(self.env, TMPDIR=self.tmp))
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(self.env, TMPDIR=self.tmp),
+                                     # the tool keeps a signal the caller ignores ignored (nohup); this test is about one it
+                                     # does not, so the child starts with the default whatever the test runner inherited
+                                     preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGTERM, signal.SIGHUP)])
                 child = None
                 self.addCleanup(p.kill)
                 try:
