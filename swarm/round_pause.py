@@ -218,7 +218,8 @@ def _start_again(ln, row, f):
     if f["live"]:
         return [_send_command(ln)]
     if f["headless"]:
-        return ["pai round launch %s --headless --resume --max-budget-usd N --write   (N: the owner's number)" % ln["name"]]
+        return ["pai round launch %s --headless --detach --write   (--max-budget-usd N unless round.toml has one; --resume goes on "
+                "in the last session; pai round wait %s waits for it)" % (ln["name"], ln["name"])]
     return ["pai round launch %s --write" % ln["name"], _send_command(ln)]
 
 
