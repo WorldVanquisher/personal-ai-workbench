@@ -33,7 +33,7 @@ SELF = os.path.basename(__file__)
 
 def sentinel_area(root):
     """Create the sentinel area under ROOT; return (environment for a subprocess, {name: folder to watch})."""
-    area = {name: os.path.join(root, name) for name in ("vault", "round-home", "pai-home", "swarm-home", "home", "workbench")}
+    area = {name: os.path.join(root, name) for name in ("vault", "round-home", "pai-home", "swarm-home", "home", "workbench", "xdg")}
     for d in area.values():
         os.makedirs(d)
     os.makedirs(os.path.join(area["vault"], "Agent Inbox"))
@@ -48,7 +48,16 @@ def sentinel_area(root):
            "PAI_VAULT_DIR": area["vault"], "PAI_HOME": area["pai-home"], "PAI_SWARM_HOME": area["swarm-home"],
            "PAI_WORKBENCH_HOME": area["workbench"], "PAI_WORKBENCH_DATA": area["workbench"], "HOME": area["home"],
            "PAI_JEV_USAGE_LOG": os.path.join(area["swarm-home"], "jev-usage.jsonl"),
-           "PAI_ROUND_JEV_USAGE": os.path.join(area["swarm-home"], "round-jev-usage.jsonl")}
+           "PAI_ROUND_JEV_USAGE": os.path.join(area["swarm-home"], "round-jev-usage.jsonl"),
+           "XDG_CONFIG_HOME": area["xdg"]}  # pai.config reads <XDG_CONFIG_HOME>/pai/config.toml when HOME is not the answer
+    os.makedirs(os.path.join(area["xdg"], "pai"))
+    with open(os.path.join(area["xdg"], "pai", "config.toml"), "w") as f:
+        f.write('[paths]\nvault = "%s"\n' % area["vault"])
+    # Every pai variable of the runner's list gets a value too, so one added to strict_unittest.CALLER_ENV later is
+    # exercised without anyone remembering to add it here (the ones above are the ones that name a vault or a config).
+    for var in CALLER_ENV:
+        if var.startswith("PAI_") and var not in env:
+            env[var] = os.path.join(area["swarm-home"], var.lower())
     return env, area
 
 
@@ -120,7 +129,7 @@ class NoRealVault(unittest.TestCase):
     def test_every_variable_of_the_caller_list_is_covered(self):
         env, _ = sentinel_area(tempfile.mkdtemp(prefix="pai-sentinel-"))
         self.addCleanup(shutil.rmtree, os.path.dirname(env["HOME"]), True)
-        for var in ("PAI_CONFIG", "PAI_HOME", "PAI_ROUND_HOME", "PAI_ROUND_CONFIG", "PAI_VAULT_DIR", "PAI_SWARM_HOME", "VAULT", "HOME"):
+        for var in [v for v in CALLER_ENV if v.startswith("PAI_")] + ["VAULT", "HOME", "XDG_CONFIG_HOME"]:
             self.assertIn(var, env)
         self.assertTrue(modules(), "no test modules found")
 
