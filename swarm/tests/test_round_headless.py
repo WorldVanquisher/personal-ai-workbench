@@ -352,6 +352,25 @@ class Headless(L2Fixture):
         self.assertEqual(self.calls(), [])
         self.assertFalse(os.path.exists(os.path.join(self.lane()["work_dir"], "headless")))
 
+    def test_an_allow_rule_that_is_also_denied_is_marked_in_the_preview_and_the_command_is_unchanged(self):  # R6
+        body = ('[headless]\nallowed_tools = ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"]\n'
+                'disallowed_tools = ["Bash(make deploy:*)"]\n')
+        code, out, err = self.go_cfg(body)
+        self.assertEqual(code, 0, out + err)
+        allow = [x for x in out.splitlines() if x.startswith("  allow ")]
+        self.assertEqual(len(allow), 1, out)
+        self.assertIn("allow    4 rule(s)", allow[0])
+        self.assertIn("Bash(go test:*),", allow[0])  # a rule that is only allowed carries no note
+        self.assertNotIn("Bash(go test:*) (also denied", allow[0])
+        for rule in ("Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"):
+            self.assertIn("%s (also denied: no effect)" % rule, allow[0])
+        self.assertEqual(self.go_cfg(body, "--write")[0], 0)
+        groups = self.argv_groups(self.calls()[-1]["argv"])[0]
+        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"])
+        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
+        code, out, err = self.go_cfg('[headless]\nallowed_tools = ["Bash(go test:*)"]\n')
+        self.assertNotIn("also denied", out)
+
     def test_the_window_launch_is_not_changed(self):
         import round_launch
         cmd = round_launch.window_command(self.lane(), ["/x"], "sonnet", "high", "/s.json")

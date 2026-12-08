@@ -424,10 +424,12 @@ def mcp_of(cfg):
     return path
 
 
-def permission_lines(ln, mode, rules):
-    """What the launch preview says about permissions, so a lane that cannot run anything is seen before it costs money."""
+def permission_lines(ln, mode, rules, denied=DENY):
+    """What the launch preview says about permissions, so a lane that cannot run anything is seen before it costs money.
+    A rule that is also on the deny list is marked: claude lets a deny rule win, so that allow does nothing."""
     if rules:
-        return ["  allow    %d rule(s) from round.toml [headless] allowed_tools: %s" % (len(rules), ", ".join(rules))]
+        shown = ["%s (also denied: no effect)" % x if x in denied else x for x in rules]
+        return ["  allow    %d rule(s) from round.toml [headless] allowed_tools: %s" % (len(rules), ", ".join(shown))]
     if mode == "auto":
         return []
     checks = [c[1] for c in (ln.get("def") or {}).get("checks") or [] if isinstance(c, (list, tuple)) and len(c) == 2]
@@ -638,7 +640,7 @@ def launch(r, ln, a, cfg, log):
     log("  guard    %s (swarm/guard.py hooks, as an interactive launch)" % gpath)
     log("  budget   %g USD for this run (%s)" % (budget, budget_from))
     log("  model    %s, effort %s" % (st["model"] or "(claude's default)", st["effort"] or "(claude's default)"))
-    for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules):
+    for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules, deny):
         log(line)
     log("  MCP      %s" % ("%s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp if mcp
                            else "none: --strict-mcp-config, no server loads"))
