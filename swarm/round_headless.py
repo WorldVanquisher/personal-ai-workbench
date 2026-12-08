@@ -29,6 +29,9 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   ending   Ctrl-C, SIGTERM, SIGHUP or --timeout send SIGTERM to claude's process group, wait --grace SECONDS (default 30,
            0 = none) for it to go, then SIGKILL what is left (a second interrupt skips the wait). A SIGKILL of this
            command cannot be caught and leaves claude running
+  beat     while a run goes, <work_dir>/headless.beat.json says when it started, its --timeout and --grace and where its
+           output and .err are; the run's end marks it ended. `pai round status` reads it (a display only: nothing is
+           killed or stopped by it). A run that cannot write it goes on
   partial  after a timeout or an interrupt, whatever claude wrote: <work_dir>/headless/<run name>.partial.md: the reason,
            the time used, the signal that ended it, the worktree's `git status --porcelain` and `git diff --stat` against
            the round's base, the newest checkpoint, the tail of the .err file and what the reaping ended (the first 50 processes,
@@ -312,6 +315,24 @@ def permission_lines(ln, mode, rules):
                 mode, ", ".join(checks + ["pai queue", "pai handoff seal"]))]
 
 
+BEAT_FILE = "headless.beat.json"  # <work_dir>: one record, the run that holds (or last held) the lane's lock
+BEAT_FORMAT = "pai-headless-beat/1"
+
+
+def beat_path(ln):
+    return os.path.join(ln["work_dir"], BEAT_FILE)
+
+
+def write_beat(ln, doc):
+    """The heartbeat record, written whole and atomically. None, or why it was not written: it is a display, so a
+    failure here never stops or fails the run."""
+    try:
+        rnd.write_atomic(beat_path(ln), json.dumps(dict(doc, format=BEAT_FORMAT), indent=1) + "\n")
+        return None
+    except OSError as e:
+        return e.strerror or str(e)
+
+
 def lock(ln):
     """An exclusive lock on the lane's headless run, or None when one is running. Kept open by the caller."""
     import fcntl
@@ -536,6 +557,11 @@ def launch(r, ln, a, cfg, log):
                 for d in {tmpdir, tmux_dir}:  # the folders made above for a run that never started
                     shutil.rmtree(d, ignore_errors=True)
                 raise rnd.RoundError("cannot start %s: %s" % (argv[0], e.strerror or e))
+            beat = {"run_id": run_id, "launcher_pid": os.getpid(), "started_at": started, "timeout_s": a.timeout,
+                    "grace_s": grace, "output": out_path, "err": err_path, "ended_at": None}
+            problem = write_beat(ln, beat)
+            if problem:
+                log("  NOT WRITTEN  %s: %s (the run goes on; status cannot show its heartbeat)" % (beat_path(ln), problem))
             release()  # claude is started: a pause may be written now, and it sees this run
             def stop(signum, frame):  # a caller that ends us (a tool's own time limit) must not leave claude running
                 raise KeyboardInterrupt
@@ -558,6 +584,7 @@ def launch(r, ln, a, cfg, log):
                     for s in old:
                         signal.signal(s, signal.SIG_IGN)
                 reaped = reap(run_id, tmpdir, tmux_dir=tmux_dir)
+                write_beat(ln, dict(beat, ended_at=time.time(), ended_by=why or "exit"))
                 partial = None
                 if why:
                     partial = os.path.join(folder, run_name + ".partial.md")

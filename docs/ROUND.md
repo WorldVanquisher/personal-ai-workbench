@@ -317,6 +317,30 @@ in the lane) or from claude.ai.
 `--json` carries the same facts: `fresh`, `update`, `quiet_seconds`, `record` (status,
 waiting_for, version, name, rc) and `queue.since_checkpoint`.
 
+### Heartbeat of a headless run
+
+A headless run has no window, so status cannot tell "working" from "stuck" by the screen. While a run holds the lane's
+lock, the lane's line carries a second line from `<work_dir>/headless.beat.json`, which the run writes when claude is
+started (start time, `--timeout`, `--grace`, the output and `.err` paths) and marks ended when it is over:
+
+```
+headless: running now (guard on); 3 run(s), 1.2000 USD, last exit 0
+running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); QUIET 17 min
+```
+
+- *last activity*: the newest modification time of the run's output file and `.err`, of the lane's handoff folder and of
+  what lies directly in it. The worktree and deeper folders are not looked at. Nothing newer than the start: counted from the
+  start. `claude -p --output-format json` prints one JSON result, at the end, so while it works the `.err` and the handoff
+  folder carry the signal (inferred from the output format; not checked with a real claude).
+- *QUIET N min*: the last activity is `[headless] quiet_after_s` (round.toml, default 900) or more ago. The configuration is
+  read from the default place (`PAI_ROUND_CONFIG` or `~/.config/pai/round.toml`), not from `pai round --config`.
+- *PAST --timeout*: the timeout has passed and the run is being ended (the grace period).
+- A record that is missing or cannot be read is said so (`heartbeat unknown: ...`); the run is shown as running as before.
+- `--json`: `lanes[].headless.beat` (`elapsed_s`, `timeout_s`, `remaining_s`, `last_activity_s`, `last_activity_in`,
+  `quiet`, or `ok: false` and `problem`), `null` when no run is going.
+- It is a display: nothing is killed, stopped or paused because a run is quiet. A shown time is the clock at the moment of
+  the call (the numbers are rounded to 0.1 s).
+
 ### States
 
 The checks run in this order; the first one that matches wins.

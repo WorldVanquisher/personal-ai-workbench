@@ -266,6 +266,21 @@ queue 日志。
 `--json` 带着同样的事实：`fresh`、`update`、`quiet_seconds`、`record`（status、
 waiting_for、version、name、rc）和 `queue.since_checkpoint`。
 
+### 无头运行的心跳
+
+无头运行没有窗口，不能靠屏幕分辨"在干活"还是"卡住了"。运行持有 lane 的锁期间，status 在这条 lane 下多印一行，来自 `<work_dir>/headless.beat.json`（claude 启动时由这次运行写下开始时间、`--timeout`、`--grace`、输出和 `.err` 路径，结束时标记已结束）：
+
+```
+running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); QUIET 17 min
+```
+
+- *last activity*：这次运行的输出文件和 `.err`、lane 的 handoff 目录以及它顶层的内容里最新的修改时间；不看 worktree，也不往下一层以外走。比开始时间还旧就从开始算。`claude -p --output-format json` 只在结束时输出一个 JSON 结果，所以运行中靠 `.err` 和 handoff 目录出信号（按输出格式推断，没用真 claude 验过）。
+- *QUIET N min*：最后一次动静距今达到 `[headless] quiet_after_s`（round.toml，默认 900）。配置从默认位置读（`PAI_ROUND_CONFIG` 或 `~/.config/pai/round.toml`），不跟 `pai round --config`。
+- *PAST --timeout*：超时已过，正在结束（宽限期）。
+- 记录缺失或读不了，会写 `heartbeat unknown: ...`，运行仍照常显示为在跑。
+- `--json`：`lanes[].headless.beat`（`elapsed_s`、`timeout_s`、`remaining_s`、`last_activity_s`、`last_activity_in`、`quiet`，或 `ok: false` 加 `problem`），没有运行时为 `null`。
+- 只是显示：不会因为"静默"杀掉、停掉或暂停任何东西。时间按调用时的时钟，取到 0.1 秒。
+
 ### States
 
 检查按这个顺序进行；第一个匹配的生效。
