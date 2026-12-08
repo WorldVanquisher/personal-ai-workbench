@@ -407,7 +407,10 @@ pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECOND
   outside the lane is still refused; every other variable is refused ("cannot tell where this command writes"). `rm`, `kill` and `tmux kill-*`
   still want literal paths. `git archive` and `git apply --check` (or `--stat`, `--numstat`, `--summary`, without `--apply`, `--index`,
   `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused, and the
-  file of `git archive -o` is a write target. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
+  file of `git archive -o` is a write target. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
+  (a program it would run): none of `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` in the
+  hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own), no
+  `git -c`; otherwise it is refused and the reason says which. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
   is not a shell is data and is not read as shell; an unquoted delimiter (its `$(...)` runs) and a body for `bash`, `sh`, `eval`, `ssh` still are.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`

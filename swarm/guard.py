@@ -73,8 +73,9 @@ def block(reason):
 
 # ---------------------------------------------------------------- git argument check
 
-def check_git_args(args):
-    """Return None if `git ARGS` is read-only, else a reason string."""
+def check_git_args(args, env_assigned=False):
+    """Return None if `git ARGS` is read-only, else a reason string. ENV_ASSIGNED: the command that holds this git assigns
+    a GIT_* variable (see _check_archive)."""
     i = 0
     while i < len(args):
         a = args[i]
@@ -95,7 +96,7 @@ def check_git_args(args):
         return None  # bare `git`, prints help
     sub = args[i]
     if sub == "archive":
-        return _check_archive(args[i + 1:])
+        return _check_archive(args[i + 1:], env_assigned)
     if sub == "apply":
         return _check_apply(args[i + 1:])
     if sub in READ_ONLY_GIT:
@@ -117,9 +118,25 @@ def _long_prefix(arg, names, least=3):
     return len(n) >= least and any(x.startswith(n) for x in names)
 
 
-def _check_archive(rest):
+# Configuration that git reads from the environment. `git archive` runs the program of the config `tar.<format>.command`,
+# and `git -c` (refused above) is not the only way to set it: these variables, and any GIT_* assignment in the command that
+# could set them (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS), do the same.
+GIT_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
+GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])GIT_[A-Za-z0-9_]*\+?=")
+
+
+def _check_archive(rest, env_assigned=False):
     """`git archive` prints a tar or zip stream of a tree: it reads. It may not reach another repository (--remote) or run a
-    program (--exec); the file of -o/--output is a write target, which check_write_targets looks at."""
+    program: --exec, and the config `tar.<format>.command`, which only the environment can set (`git -c` is refused before
+    this): no GIT_* assignment in the command (ENV_ASSIGNED), none of GIT_CONFIG_ENV in this process's environment. The
+    file of -o/--output is a write target, which check_write_targets looks at."""
+    if env_assigned:
+        return ("`git archive` runs the program of a `tar.<format>.command` config, and a GIT_* assignment in this command "
+                "may set it; with a GIT_* assignment `git archive` is not read-only")
+    for var in GIT_CONFIG_ENV:
+        if os.environ.get(var) is not None:
+            return ("`git archive` runs the program of a `tar.<format>.command` config, and %s is set in the environment; "
+                    "with it `git archive` is not read-only" % var)
     for a in rest:
         if a == "--":
             break
@@ -299,12 +316,14 @@ def _strip_data_heredocs(command):
     return "\n".join(out)
 
 
-def check_command(command, depth=0):
-    """Return None if the shell command is allowed, else a reason."""
+def check_command(command, depth=0, git_env=False):
+    """Return None if the shell command is allowed, else a reason. GIT_ENV: the whole command has a GIT_* assignment (set at
+    depth 0, passed on to the strings that are shell code)."""
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
         command = _strip_data_heredocs(command)
+        git_env = bool(GIT_ASSIGN_RE.search(command))
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -329,7 +348,7 @@ def check_command(command, depth=0):
                 if _is_op(nxt):
                     break
                 args.append(_clean(nxt) if nxt.startswith("`") else nxt.rstrip("`"))
-            reason = check_git_args(args)
+            reason = check_git_args(args, git_env)
             if reason:
                 return reason
         elif base in GH_NAMES and not text_word:
@@ -344,7 +363,7 @@ def check_command(command, depth=0):
             or "`" in raw or "$(" in raw or prev == "("
         )
         if runs_code and " " in raw and not _is_op(raw):
-            reason = check_command(raw.replace("`", " ").replace("$(", " ( "), depth + 1)
+            reason = check_command(raw.replace("`", " ").replace("$(", " ( "), depth + 1, git_env)
             if reason:
                 return reason
         prev = raw
