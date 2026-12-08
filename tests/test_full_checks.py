@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "full_checks.py")
 
-STEPS = ["publish-check", "verify", "strict-tests", "strict-workbench", "nogit-tests", "inventory", "unittests",
+STEPS = ["publish-check", "verify", "strict-tests", "strict-workbench", "nogit-tests", "env-matrix", "inventory", "unittests",
          "smoke", "rehearsal", "doc-check", "diff-check"]
 
 # A stub tool: says how it was called, then does what the environment-free control files in the tree ask.
@@ -44,6 +44,39 @@ class T(unittest.TestCase):
         print("NOGIT-PATH-FOUND=%s PYTHON=%s EXTRA=%s" % (found, bool(shutil.which("python3")),
                                                           bool(shutil.which("extratool"))))
         self.assertEqual(found, [])
+"""
+
+# env-matrix probes: test modules that print how they were called, and fail in exactly one of the three environments
+PROBE = """import os, shutil, signal, sys, unittest
+
+
+class T(unittest.TestCase):
+    def test_probe(self):
+        ign = lambda n: signal.getsignal(getattr(signal, n)) == signal.SIG_IGN
+        print("PROBE hup=%s int=%s quit=%s tty=%s tmpdir=%s git=%s" % (
+            ign("SIGHUP"), ign("SIGINT"), ign("SIGQUIT"), sys.stdout.isatty(), os.environ.get("TMPDIR"),
+            bool(shutil.which("git"))))
+"""
+NEEDS_HUP = """import signal, unittest
+
+
+class T(unittest.TestCase):
+    def test_sighup_acts(self):
+        self.assertNotEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN, "the caller ignored SIGHUP")
+"""
+NEEDS_TMPDIR = """import os, unittest
+
+
+class T(unittest.TestCase):
+    def test_default_tmpdir(self):
+        self.assertIsNone(os.environ.get("TMPDIR"), "the caller set TMPDIR")
+"""
+NEEDS_GIT = """import subprocess, unittest
+
+
+class T(unittest.TestCase):
+    def test_git(self):
+        subprocess.run(["git", "--version"], check=True, capture_output=True)
 """
 
 
@@ -150,12 +183,13 @@ class FullChecks(unittest.TestCase):
         return self.tool_dir("bin-tmux", ("git", "bash"), fakes=("tmux", "gh", "uv", "uvx", "extratool"))
 
     # -- cases
-    def test_all_eleven_steps_in_order(self):
+    def test_all_twelve_steps_in_order(self):
         p = self.run_checks("--tests", "tests.test_tree", path=self.tmux_bin())
         # unittests runs tests.test_tree with the normal PATH, where git is present, so that one fails
         self.assertEqual(list(self.report()), STEPS, p.stdout + p.stderr)
         want = {s: "PASS" for s in STEPS}
         want["unittests"] = "FAIL"
+        want["env-matrix"] = "SKIPPED"  # the range changed no test module
         self.assertEqual(self.results(), want, p.stdout + p.stderr)
         self.assertEqual(p.returncode, 1)
         sha, base = self.ref, self.base
@@ -175,7 +209,7 @@ class FullChecks(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.report()["unittests"]["result"], "SKIPPED")
         self.assertIn("--tests", self.report()["unittests"]["detail"])
-        self.assertIn("10 passed, 0 failed, 1 skipped", p.stdout)
+        self.assertIn("10 passed, 0 failed, 2 skipped", p.stdout)
 
     def test_one_failing_step_fails_the_run_and_the_others_still_run(self):
         self.control("verify.py", "print('verify: 9 passed, 1 failed, 0 skipped'); sys.exit(1)")
@@ -184,6 +218,7 @@ class FullChecks(unittest.TestCase):
         res = self.results()
         self.assertEqual(res.pop("verify"), "FAIL")
         self.assertEqual(res.pop("unittests"), "SKIPPED")
+        self.assertEqual(res.pop("env-matrix"), "SKIPPED")
         self.assertEqual(set(res.values()), {"PASS"})
         self.assertRegex(p.stdout, r"FAIL\s+verify\s.*exit 1.*verify: 9 passed, 1 failed, 0 skipped")
 
@@ -207,7 +242,7 @@ class FullChecks(unittest.TestCase):
         self.assertEqual(rep["strict-workbench"]["result"], "SKIPPED")
         self.assertIn("tmux", rep["strict-workbench"]["detail"])
         self.assertRegex(p.stdout, r"SKIPPED\s+smoke\s")
-        self.assertIn("8 passed, 0 failed, 3 skipped", p.stdout)
+        self.assertIn("8 passed, 0 failed, 4 skipped", p.stdout)
         self.assertEqual(p.returncode, 0)
 
     def test_a_tool_the_commit_does_not_have_is_skipped(self):
@@ -296,9 +331,86 @@ class FullChecks(unittest.TestCase):
         data = json.loads(p.stdout)
         self.assertEqual([s["step"] for s in data["steps"]], STEPS)
         self.assertEqual((data["ok"], data["ref"], data["base"]), (True, self.ref, self.base))
-        self.assertEqual((data["passed"], data["failed"], data["skipped"]), (10, 0, 1))
+        self.assertEqual((data["passed"], data["failed"], data["skipped"]), (10, 0, 2))
         with open(os.path.join(self.work, "report.json")) as f:
             self.assertEqual(json.load(f), data)
+
+    # -- the environment matrix (V1)
+    def matrix_range(self, modules, before=None):
+        """A base that holds the real strict_unittest.py (and BEFORE), and a ref that adds MODULES on top of it."""
+        with open(os.path.join(ROOT, "tools", "strict_unittest.py")) as f:
+            self.base = self.commit(dict(before or {}, **{"tools/strict_unittest.py": f.read()}),
+                                    "the real strict_unittest")
+        self.ref = self.commit(modules, "tests")
+
+    def matrix(self, *extra):
+        p = self.run_checks("--only", "env-matrix", *extra)
+        return p, self.report()["env-matrix"]
+
+    def test_env_matrix_is_skipped_with_its_reason_when_no_test_module_changed(self):
+        p, row = self.matrix()
+        self.assertEqual(row["result"], "SKIPPED", p.stdout + p.stderr)
+        self.assertIn("no test module", row["detail"])
+        self.assertNotIn("environments", row)
+        self.assertEqual(p.returncode, 1)  # nothing was checked
+
+    def test_a_deleted_or_a_non_test_file_is_not_run(self):
+        self.matrix_range({"tests/helper.py": "x = 1\n", "swarm/tests/data.txt": "x\n"})
+        self.git("rm", "-q", "tests/test_tree.py")  # in the range: a test module that is gone is not run
+        self.ref = self.commit({}, "delete a test module")
+        p, row = self.matrix()
+        self.assertEqual(row["result"], "SKIPPED", p.stdout + p.stderr)
+
+    def test_a_module_that_passes_runs_in_the_three_environments_and_each_is_not_clean(self):
+        self.matrix_range({"tests/test_probe.py": PROBE})
+        p, row = self.matrix()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([(e["environment"], e["result"], e["modules"], e["failed"]) for e in row["environments"]],
+                         [("nohup", "PASS", 1, []), ("tmpdir", "PASS", 1, []), ("nogit", "PASS", 1, [])])
+        for env in ("nohup", "tmpdir", "nogit"):
+            self.assertRegex(p.stdout, r"(?m)^\s+%s\s+PASS\s+1 module" % env)
+
+        def probe(env):
+            with open(os.path.join(self.work, "logs", "env-matrix", env, "tests-test_probe.py.log")) as f:
+                return f.read()
+        # SIGINT is ignored when the step starts; strict_unittest then takes it back, as it does for any caller
+        self.assertIn("PROBE hup=True int=False quit=True tty=False tmpdir=None git=True", probe("nohup"))
+        self.assertRegex(probe("tmpdir"), r"PROBE hup=False int=False quit=False tty=False tmpdir=/\S+ git=True")
+        self.assertIn("hup=False int=False quit=False tty=False tmpdir=None git=False", probe("nogit"))
+        tmp = probe("tmpdir").split("tmpdir=")[1].split(" ")[0]
+        self.assertFalse(tmp.startswith(self.work), "TMPDIR is inside WORK")
+        self.assertFalse(os.path.exists(tmp), "the TMPDIR folder was left behind")
+
+    def test_a_module_that_needs_the_caller_s_environment_fails_only_in_the_one_it_needs(self):
+        self.matrix_range({"tests/test_hup.py": NEEDS_HUP, "tests/test_tmp.py": NEEDS_TMPDIR,
+                           "swarm/tests/test_git.py": NEEDS_GIT, "tests/test_fine.py": PROBE})
+        p, row = self.matrix()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(row["result"], "FAIL")
+        got = {e["environment"]: (e["result"], e["failed"]) for e in row["environments"]}
+        self.assertEqual(got, {"nohup": ("FAIL", ["tests/test_hup.py"]), "tmpdir": ("FAIL", ["tests/test_tmp.py"]),
+                               "nogit": ("FAIL", ["swarm/tests/test_git.py"])})
+        self.assertRegex(p.stdout, r"(?m)^\s+nohup\s+FAIL\s+tests/test_hup.py$")
+        self.assertRegex(p.stdout, r"(?m)^\s+nogit\s+FAIL\s+swarm/tests/test_git.py$")
+        for name in ("tests/test_hup.py", "tests/test_tmp.py", "swarm/tests/test_git.py"):
+            self.assertIn(name, row["detail"])
+        self.assertNotIn("test_fine", row["detail"])
+
+    def test_all_runs_the_modules_the_range_did_not_change(self):
+        self.git("rm", "-q", "tests/test_tree.py")  # it would fail anywhere: strict_unittest's `gh` guard is on PATH
+        self.matrix_range({"README.md": "again\n"}, before={"tests/test_unchanged_git.py": NEEDS_GIT})
+        p, row = self.matrix()
+        self.assertEqual(row["result"], "SKIPPED", p.stdout + p.stderr)
+        p, row = self.matrix("--env-matrix", "all")
+        got = {e["environment"]: (e["result"], e["modules"], e["failed"]) for e in row["environments"]}
+        # the module nobody changed needs git, so it fails where there is none; swarm/tests/test_other.py never fails
+        self.assertEqual(got, {"nohup": ("PASS", 2, []), "tmpdir": ("PASS", 2, []),
+                               "nogit": ("FAIL", 2, ["tests/test_unchanged_git.py"])})
+
+    def test_a_bad_env_matrix_value_is_refused(self):
+        p = self.run_checks("--env-matrix", "everything")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("env-matrix", p.stderr)
 
     # -- the fingerprint of the environment (X5)
     def environment(self):

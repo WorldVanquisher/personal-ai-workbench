@@ -2,7 +2,8 @@
 """The full local checks of one commit, in one command, before a review or a release.
 
     python3 -B tools/full_checks.py --repo REPO --base BASE --ref REF
-        [--work DIR] [--tests MODULE ...] [--only STEP] [--skip STEP] [--previous REPORT] [--json]
+        [--work DIR] [--tests MODULE ...] [--env-matrix changed|all] [--only STEP] [--skip STEP]
+        [--previous REPORT] [--json]
 
 REF is exported with `git archive` into WORK/src (then `git init -q` there), so the checks see exactly the
 commit: no uncommitted or untracked file. Every step runs that copy's own tools in a clean environment: only
@@ -16,12 +17,27 @@ Steps, in order (each one's full output goes to WORK/logs/<step>.log):
   strict-workbench  tools/strict_unittest.py swarm/tests --jobs 4                        needs git, tmux
   nogit-tests       unittest discover -s tests, with a PATH that holds the programs of
                     --path except git, tmux, gh and uv (like a userspace without them)
+  env-matrix        the test modules this range changed, each in three calling environments that are
+                    not clean on purpose (see below)
   inventory         tools/command_inventory.py --check-examples
   unittests         python3 -m unittest MODULE ...                                       needs --tests
   smoke             tools/real_agent_smoke.sh --fake (the fake agent; free)              needs bash, git
   rehearsal         tools/worktree_rehearsal.py --publish (local remote, fake gh)        needs git
   doc-check         tools/doc_check.py --schema docs/frontmatter.schema.json
   diff-check        git diff --check BASE REF, in REPO                                   needs git
+
+env-matrix: every other step starts in a clean environment, so a test that only passes there (it needs the
+caller's TMPDIR, a terminal, a SIGHUP that acts, or git on PATH) is never caught by them. This step gives the tests
+the opposite on purpose, one environment at a time, and runs `tools/strict_unittest.py DIR --pattern MODULE` for
+every module of tests/ and swarm/tests/ that BASE..REF added, copied, renamed or changed:
+  nohup   SIGHUP, SIGINT and SIGQUIT ignored (what `nohup cmd &` in a script gives) and the output a file
+  tmpdir  TMPDIR is a new folder outside WORK (made for the step, removed when it ends)
+  nogit   a PATH without git, tmux, gh and uv, as in nogit-tests
+The report has one line per environment (PASS or FAIL, and the modules that failed); a module is run in each
+environment as its own process, so its failure is named. --env-matrix all runs every module of both folders
+instead (slow); with the default `changed`, a range that changed no test module is SKIPPED with that reason. A test
+that needs git or tmux must skip itself when it is missing, as the tests of this repository do; one that does not
+fails in `nogit` (that is the point). Not caught: a failure that depends on load or timing, not on the environment.
 
 Each step ends as PASS, FAIL or SKIPPED with the reason (a missing program or a tool the commit does not
 have, --only, --skip, no --tests). A failed step does not stop the others. A skipped step was not checked.
@@ -62,6 +78,8 @@ from strict_unittest import default_sigint  # noqa: E402
 
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 NOT_IN_NOGIT = ("git", "tmux", "gh", "uv", "uvx")  # and git-*
+MATRIX_DIRS = ("tests", "swarm/tests")
+MATRIX_ENVIRONMENTS = ("nohup", "tmpdir", "nogit")
 SOCKET_MAX = 107  # sun_path is 108 bytes on Linux, with the closing NUL
 
 RAN = r"^(Ran \d+ tests?) in "
@@ -77,6 +95,7 @@ STEPS = (
     ("strict-tests", "tools/strict_unittest.py", ("python3",), (RAN, VERDICT, STRICT)),
     ("strict-workbench", "tools/strict_unittest.py", ("python3", "git", "tmux"), (RAN, PARALLEL)),
     ("nogit-tests", "tests", ("python3",), (RAN, VERDICT)),
+    ("env-matrix", "tools/strict_unittest.py", ("python3",), ()),
     ("inventory", "tools/command_inventory.py", ("python3",), (r"^(examples: .*)",)),
     ("unittests", None, ("python3",), (RAN, VERDICT)),
     ("smoke", "tools/real_agent_smoke.sh", ("python3", "bash", "git"), (r"^(result: .*)",)),
@@ -293,13 +312,13 @@ def stop_group(proc, first):
     proc.wait()
 
 
-def run(argv, cwd, env, log, timeout):
+def run(argv, cwd, env, log, timeout, preexec=None):
     """The exit status of ARGV with its output in the file LOG, or a text saying why there is none."""
     with open(log, "wb") as f:
         try:
             proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f,
                                     stderr=subprocess.STDOUT, start_new_session=True,
-                                    preexec_fn=default_signals)
+                                    preexec_fn=preexec or default_signals)
         except OSError as e:
             f.write(("cannot start: %s\n" % e).encode())
             return "cannot start (%s)" % e.strerror
@@ -321,6 +340,56 @@ def run(argv, cwd, env, log, timeout):
         return rc
 
 
+def ignore_hangup_and_friends():
+    """In a step's process before it runs (the `nohup` environment): what `nohup cmd &` in a script leaves ignored."""
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def matrix_modules(program, repo, env, base, sha, src, which):
+    """The test modules (paths from the root) of the folders in MATRIX_DIRS: all of them, or those BASE..SHA changed
+    (None when git cannot say)."""
+    if which == "all":
+        return [d + "/" + n for d in MATRIX_DIRS if os.path.isdir(os.path.join(src, d))
+                for n in sorted(os.listdir(os.path.join(src, d))) if re.fullmatch(r"test_\w+\.py", n)]
+    p = git(program, repo, env, "diff", "--name-only", "-z", "--diff-filter=ACMR", base, sha)
+    if p.returncode != 0:
+        return None
+    found = [os.fsdecode(n) for n in p.stdout.split(b"\0") if n]
+    return sorted(n for n in found if re.fullmatch(r"(?:%s)/test_\w+\.py" % "|".join(MATRIX_DIRS), n)
+                  and os.path.isfile(os.path.join(src, n)))
+
+
+def env_matrix(modules, env, work, src, timeout):
+    """Run each of MODULES in the three environments. Returns (result, detail, rows): a row per environment."""
+    tmp = tempfile.mkdtemp(prefix="pai-em-")
+    try:
+        setups = {
+            "nohup": (env, ignore_hangup_and_friends),
+            "tmpdir": (dict(env, TMPDIR=tmp), None),
+            "nogit": (dict(env, PATH=nogit_path(env["PATH"], os.path.join(work, "nogit-bin-matrix"))), None),
+        }
+        rows = []
+        for label in MATRIX_ENVIRONMENTS:
+            step_env, preexec = setups[label]
+            failed = []
+            for module in modules:
+                folder, name = module.rsplit("/", 1)
+                log = os.path.join(work, "logs", "env-matrix", label, module.replace("/", "-") + ".log")
+                os.makedirs(os.path.dirname(log), exist_ok=True)
+                argv = ["python3", "-B", "tools/strict_unittest.py", folder, "--pattern", name]
+                if run(argv, src, step_env, log, timeout, preexec) != 0:
+                    failed.append(module)
+            rows.append({"environment": label, "result": "FAIL" if failed else "PASS", "modules": len(modules),
+                         "failed": failed})
+        bad = ["%s: %s" % (r["environment"], ", ".join(r["failed"])) for r in rows if r["failed"]]
+        if bad:
+            return "FAIL", "; ".join(bad) + "; see logs/env-matrix", rows
+        return "PASS", "%d module(s) in %d environments" % (len(modules), len(rows)), rows
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def names(parser, option, values):
     out = [n for v in values or () for n in v.split(",") if n]
     unknown = [n for n in out if n not in NAMES]
@@ -338,6 +407,8 @@ def parse(argv):
     ap.add_argument("--work", help="a new or empty folder outside the repository, kept (default: a new temporary one)")
     ap.add_argument("--tests", nargs="+", action="extend", default=[], metavar="MODULE",
                     help="unittests step: extra test modules to run by name")
+    ap.add_argument("--env-matrix", choices=("changed", "all"), default="changed",
+                    help="env-matrix step: the test modules BASE..REF changed (default) or every module")
     ap.add_argument("--only", action="append", metavar="STEP", help="run only these steps")
     ap.add_argument("--skip", action="append", metavar="STEP", help="do not run these steps")
     ap.add_argument("--previous", metavar="REPORT",
@@ -434,7 +505,7 @@ def main(argv=None):
         print(text, file=out, flush=True)
 
     say("full checks of %s (base %s) in %s" % (sha[:12], base[:12], show(work)))
-    rows, interrupted = [], False
+    rows, interrupted, matrix = [], False, []
     for name, tool, needs, patterns in STEPS:
         result, detail, seconds, log = "SKIPPED", "", None, None
         lacking = [n for n in needs if not shutil.which(n, path=env["PATH"])]
@@ -451,6 +522,21 @@ def main(argv=None):
             detail = "not in this commit: %s" % tool
         elif lacking:
             detail = "not on PATH: %s" % ", ".join(lacking)
+        elif name == "env-matrix" and (modules := matrix_modules(program, repo, env, base, sha, src, a.env_matrix)) is None:
+            result, detail = "FAIL", "git could not list the files BASE..REF changed"
+        elif name == "env-matrix" and not modules:
+            detail = "no test module of tests/ or swarm/tests changed in BASE..REF (--env-matrix all runs every module)"
+        elif name == "env-matrix":
+            say("... %s" % name)
+            log = "logs/env-matrix"
+            t0 = time.time()
+            try:
+                result, detail, matrix = env_matrix(modules, env, work, src, a.timeout)
+            except KeyboardInterrupt:
+                result, detail, interrupted = "FAIL", "interrupted", True
+            except OSError as e:
+                result, detail = "FAIL", "cannot prepare the step (%s)" % e.strerror
+            seconds = round(time.time() - t0, 1)
         else:
             say("... %s" % name)
             log = "logs/%s.log" % name
@@ -480,6 +566,11 @@ def main(argv=None):
         rows.append({"step": name, "result": result, "detail": detail, "seconds": seconds, "log": log})
         took = "" if seconds is None else "%.0fs  " % seconds
         say("%-7s %-16s %s%s" % (result, name, took, detail))
+        if name == "env-matrix" and matrix:
+            rows[-1]["environments"] = matrix
+            for r in matrix:
+                say("        %-7s %s" % (r["environment"], "FAIL  " + ", ".join(r["failed"]) if r["failed"]
+                                          else "PASS  %d module(s)" % r["modules"]))
         if result == "FAIL" and before:
             moved = differs(environment, before)
             if moved:
