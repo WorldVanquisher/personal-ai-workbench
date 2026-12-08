@@ -10,7 +10,11 @@ The two refusals that touch `.git` are right and stay. Every case runs the real 
 
 The REAL commands below are the ones from the runs, with the paths replaced by folders of the same shape inside a temporary
 folder (and the long python bodies of the here-documents cut to the lines that mention git: the guard never reads a
-quoted body any more, and before the fix it was those lines that were refused).
+quoted body any more, and before the fix it was those lines that were refused). Seven of the ten are otherwise the
+commands as they ran. Three are cut to the part that one of the four reasons refused, because the rest of the real
+command is refused for another reason that stays: hlminor-4 (it went on with `exp(){ sed -i "$3" "$2"; }`, a function
+parameter the guard cannot know), hlminor-7 (it went on with a real `git apply`, a write), hlminorrev-11 (it went on
+with `for ...; do ... > /tmp/hlmr_base_$$.tmp; ...; rm ...` in the shared /tmp, refused by the write and delete rules).
 
 The second half is the other direction: each command there has to stay refused, with the reason it is dangerous.
 A value that would be fine if substituted (a folder inside the task paths) is used on purpose, so a block here means the
@@ -104,7 +108,8 @@ REAL = {
     "hlminorrev-10-test-home": (  # "$W/test-home"
         "W=@C@; cd $W; wc -l lane.diff; git diff --stat 2>/dev/null | tail -1; grep '^diff --git' lane.diff; "
         "mkdir -p $W/test-home; cat lane.diff"),
-    "hlminorrev-11-apply-check": (  # "`git apply` changes the repository": --check only reads the patch
+    "hlminorrev-11-apply-check": (  # "`git apply` changes the repository": --check only reads the patch. CUT: the real
+        # command went on with a `for` loop writing and removing /tmp/hlmr_base_$$.tmp, which stays refused
         "cd @WT@ && git apply --check @C@/input/lane.diff && echo APPLY_OK; git diff --stat HEAD | tail -1"),
     "hlminorrev-12-archive-tar": (  # "`git archive` changes the repository"
         "cd @C@ && mkdir base && git -C @WT@ archive HEAD | tar -x -C base && cd base && patch -p1 --dry-run < ../input/lane.diff "
@@ -125,7 +130,8 @@ STILL = {
 
 
 class RealCommands(Lane):
-    """The ten that were refused for the four reasons above are allowed now; the two that touch .git are not."""
+    """The ten that were refused for the four reasons above are allowed now (three of them cut, see the module
+    docstring); the two that touch .git are not."""
 
     def test_the_real_commands_are_allowed(self):
         for name, cmd in sorted(REAL.items()):
