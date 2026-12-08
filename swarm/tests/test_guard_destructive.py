@@ -33,12 +33,14 @@ class Lane(unittest.TestCase):
     def sub(self, text):
         return text.replace("@WT@", self.wt).replace("@WORK@", self.work).replace("@HANDOFF@", self.handoff)
 
-    def run_hook(self, command, tmpdir=None, strict=True, via_round=False, cwd=None):
+    def run_hook(self, command, tmpdir=None, strict=True, via_round=False, cwd=None, no_tmpdir=False, proc_cwd=None):
         # The hook process gets a TMPDIR of its own making, never the caller's (verify sets one per test group; a shell
         # may hold anything): by default the folder that holds the three lane folders, which is a scratch folder for the
         # older write check (as /tmp was) and, being no lane folder, must not make anything deletable. A test that
         # wants a different TMPDIR passes it.
         env = dict(os.environ, TMPDIR=tmpdir or self.base)
+        if no_tmpdir:  # a hook process that was started without any TMPDIR at all
+            env.pop("TMPDIR")
         if via_round:
             argv = [sys.executable, "-B", ROUND_GUARD, "bash", "--root", self.wt, "--extra", self.work, "--extra", self.handoff]
         else:
@@ -46,7 +48,8 @@ class Lane(unittest.TestCase):
             if strict:
                 argv += ["--strict-destructive", "--lane-dir", self.work, "--lane-dir", self.handoff]
         data = {"tool_name": "Bash", "tool_input": {"command": self.sub(command)}, "cwd": cwd or self.wt}
-        return subprocess.run(argv, input=json.dumps(data), capture_output=True, text=True, timeout=30, env=env)
+        return subprocess.run(argv, input=json.dumps(data), capture_output=True, text=True, timeout=30, env=env,
+                              cwd=proc_cwd)
 
     def blocked(self, command, **kw):
         p = self.run_hook(command, **kw)
@@ -174,6 +177,41 @@ class Deleting(Lane):
         self.allowed("rm -rf %s/pai-tmux-1" % run_tmp, tmpdir=run_tmp, via_round=True)
         self.allowed("tmux -S %s/pai-tmux-1/s kill-server" % run_tmp, tmpdir=run_tmp, via_round=True)
         self.blocked("rm -rf %s" % run_tmp, tmpdir=run_tmp, via_round=True)  # the folder is the launcher's to remove
+
+    def test_a_relative_tmpdir_is_not_private_even_when_the_hook_runs_inside_the_lane(self):
+        # guard review R5: a relative TMPDIR must not be resolved against the hook's own working directory. Were it,
+        # TMPDIR=priv with the hook started in the work folder would make <work>/priv a "private tmp", and a private
+        # tmp (like any lane folder) cannot itself be deleted: the lane's own folder would be wrongly refused.
+        os.makedirs(os.path.join(self.work, "priv", "x"))
+        for rel in ("priv", "./priv", "../work/priv"):
+            with self.subTest(tmpdir=rel):
+                self.allowed("rm -rf @WORK@/priv", tmpdir=rel, proc_cwd=self.work, cwd=self.work)
+                self.allowed("rm -rf @WORK@/priv/x", tmpdir=rel, proc_cwd=self.work, cwd=self.work)
+        old = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, old)
+        self.assertIsNone(guard.private_tmp({"TMPDIR": "priv"}, [self.wt, self.work, self.handoff]))
+        self.assertIsNone(guard.private_tmp({"TMPDIR": "."}, [self.wt, self.work, self.handoff]))
+
+    def test_a_hook_without_any_tmpdir_still_decides_by_the_lane_folders(self):
+        # guard review R6: no TMPDIR in the hook's environment (a bare cron/nohup shell): nothing is private, the lane
+        # folders keep their rules, the shared /tmp still cannot be deleted from, and it does not crash into a block.
+        # Without TMPDIR the older write check falls back to the system's /tmp as its scratch folder, so the lane is made
+        # there (whatever TMPDIR the test run itself has); this test removes exactly the folder it made.
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="pai-guardx-", dir="/tmp"))
+        self.addCleanup(__import__("shutil").rmtree, self.base, ignore_errors=True)
+        self.wt, self.work, self.handoff = (os.path.join(self.base, n) for n in ("wt", "work", "handoff"))
+        for d in (self.wt, self.work, self.handoff, os.path.join(self.wt, "src")):
+            os.makedirs(d)
+        self.allowed("rm -rf @WORK@/x", no_tmpdir=True)
+        self.allowed("rm @WT@/src/a.py", no_tmpdir=True)
+        self.allowed("tmux -S @WORK@/s kill-server", no_tmpdir=True)
+        self.allowed("mkdir -p /tmp/pai-guardx-nothing", no_tmpdir=True)  # writes to /tmp stay free; publish-check: allow
+        self.blocked("rm -rf /tmp/mine", no_tmpdir=True)  # publish-check: allow
+        self.blocked("rm -rf %s/x" % self.base, no_tmpdir=True)
+        self.blocked("pkill -f sleep", no_tmpdir=True)
+        self.assertIsNone(guard.private_tmp({}, [self.wt, self.work, self.handoff]))
+        self.assertIsNone(guard.private_tmp({"TMPDIR": ""}, [self.wt, self.work, self.handoff]))
 
     def test_a_symlink_out_of_the_lane_does_not_launder_a_path(self):
         os.symlink("/tmp", os.path.join(self.wt, "to-tmp"))

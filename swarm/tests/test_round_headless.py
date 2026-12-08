@@ -516,6 +516,36 @@ class Headless(L2Fixture):
                     time.sleep(0.05)
                 self.assertFalse(round_headless.group_alive(p.pid), "claude's group is gone")
 
+    def test_an_interrupt_during_the_end_of_a_run_is_retried_by_launch_until_claude_is_gone(self):  # run review R4
+        # R7 above covers the interrupts inside terminate(); this one covers the loop around it in launch(): a SIGTERM
+        # or HUP that lands while terminate() is not yet doing anything must send launch() round again, not out of
+        # launch() with claude running, no partial report and no record.
+        import round_headless
+        real, seen = round_headless.terminate, {"calls": 0, "procs": []}
+
+        def flaky(p, grace):
+            seen["calls"] += 1
+            seen["procs"].append(p)
+            if seen["calls"] <= 2:
+                raise KeyboardInterrupt
+            return real(p, grace)
+        self.behave(sleep=60, write="wip.txt")
+        with mock.patch.object(round_headless, "terminate", flaky):
+            try:
+                code, out, err = self.go("--max-budget-usd", "1", "--timeout", "1", "--grace", "2", "--write")
+            except KeyboardInterrupt:
+                self.fail("launch() let the interrupt out of the end-of-run loop")
+            finally:
+                for p in seen["procs"]:
+                    round_headless._kill_group(p.pid)  # only ever this test's own claude, by its exact pid
+        self.assertEqual(seen["calls"], 3, "launch() went round the loop until terminate() finished")
+        self.assertEqual(code, 1, out + err)
+        ev, md = self.partial_of()
+        self.assertEqual(ev["stopped"], "timeout after 1s")
+        self.assertIn(ev["stop_signal"], ("SIGTERM", "SIGKILL"))
+        self.assertFalse(round_headless.group_alive(seen["procs"][0].pid), "claude's group is gone")
+        self.assertEqual(ev["reaped"]["tmpdir_removed"], True)
+
     def test_the_callers_term_and_hup_handlers_come_back_whatever_happens_in_the_cleanup(self):  # R7
         import round_headless
         before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
