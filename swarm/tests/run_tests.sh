@@ -3,6 +3,9 @@
 set -euo pipefail
 export PAI_JEV_CREDENTIAL_STORE=none  # never the operator's real credential store
 export PYTHONDONTWRITEBYTECODE=1  # the python3 calls below leave no __pycache__ in the checkout
+# no automatic git maintenance (a detached `git maintenance run --auto` after a commit or fetch): the same two settings as GIT_ISOLATION
+# in helpers.py (a push into origin.git is covered by the origin's own receive.autogc, set in setup)
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 T="$(mktemp -d)"
