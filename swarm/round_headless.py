@@ -16,6 +16,16 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   allow    nothing by default. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a lane may
            be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
            [headless] allowed_tools in round.toml; a rule that allows every command is refused
+  mcp      always `--strict-mcp-config`, with no switch to turn it off: only the servers of the one file the owner names
+           under [headless] mcp_config in round.toml (an absolute path to a JSON object, passed as `--mcp-config`) load;
+           without that key no MCP server loads at all, whatever the user's own Claude settings list. A file that is
+           missing or is not JSON refuses the run before anything starts
+  deny     always `--disallowedTools` with the built-in list DENY (the same 20 rules as the NAS runner: WebFetch,
+           WebSearch, git push and git remote, curl, wget, ssh, scp, rsync, sudo, su, rm -rf of / and ~, crontab,
+           systemctl, docker, pip install, npm install, printenv, env). `[headless] disallowed_tools` in round.toml can
+           only ADD rules; nothing removes a built-in one (to drop one, change DENY in the code: deliberate). The
+           guard hooks do not look at the network; this list does. Only headless runs: the window launch of an owner who
+           watches is unchanged
   cost     `total_cost_usd` of the last `result` line of claude's output (several can occur; the last is the running total) is added to <work_dir>/usage.jsonl (pai round budget reads it) and
            to ROUND.json; a run without a result is recorded as UNKNOWN, never guessed
   files    <work_dir>/headless/<UTC time>.jsonl (claude's stream-json output, one event per line) and .err. Runs
@@ -354,6 +364,12 @@ def budget_of(a, cfg):
 
 BROAD_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
 
+DENY = (  # the NAS runner's list (bench runner.py); every headless run is told these are never allowed
+    "WebFetch", "WebSearch", "Bash(git push:*)", "Bash(git remote:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)",
+    "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
+    "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
+    "Bash(printenv:*)", "Bash(env)")
+
 
 def allowed_of(cfg):
     rules = ((cfg or {}).get("headless") or {}).get("allowed_tools") or []
@@ -363,6 +379,35 @@ def allowed_of(cfg):
         if x.strip() in BROAD_RULES:
             raise rnd.RoundError("[headless] allowed_tools: %r allows every command; name the commands" % x)
     return rules
+
+
+def deny_of(cfg):
+    """DENY plus the owner's `[headless] disallowed_tools`: appended, never removing a built-in rule."""
+    extra = ((cfg or {}).get("headless") or {}).get("disallowed_tools") or []
+    if not isinstance(extra, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in extra):
+        raise rnd.RoundError("[headless] disallowed_tools in round.toml: a list of Claude Code permission rules")
+    return list(DENY) + [x for x in extra if x not in DENY]
+
+
+def mcp_of(cfg):
+    """The one MCP config file of headless runs (an absolute path, JSON object), or None: no server at all."""
+    path = ((cfg or {}).get("headless") or {}).get("mcp_config")
+    if path is None:
+        return None
+    if not isinstance(path, str) or not (os.path.isabs(path) or path.startswith("~/")) or not path.strip():
+        raise rnd.RoundError("[headless] mcp_config in round.toml: an absolute path (or ~/...) of a JSON file, got %r" % (path,))
+    path = os.path.expanduser(path)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except OSError as e:
+        raise rnd.RoundError("[headless] mcp_config %s cannot be read (%s); nothing was started" % (path, e.strerror or e))
+    except ValueError:
+        raise rnd.RoundError("[headless] mcp_config %s is not JSON; nothing was started" % path)
+    if not isinstance(doc, dict):
+        raise rnd.RoundError("[headless] mcp_config %s is not a JSON object (the servers go under mcpServers); nothing was "
+                             "started" % path)
+    return path
 
 
 def permission_lines(ln, mode, rules):
@@ -456,7 +501,7 @@ def prompt_text(r, ln, resume):
     return None, data.decode("utf-8")
 
 
-def command(ln, add_dirs, st, budget, settings, session=None, allowed=()):
+def command(ln, add_dirs, st, budget, settings, session=None, allowed=(), denied=DENY, mcp_config=None):
     argv = [rl.claude_program(), "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", "%g" % budget, "--settings", settings]
     for d in add_dirs:
         argv += ["--add-dir", d]
@@ -469,6 +514,10 @@ def command(ln, add_dirs, st, budget, settings, session=None, allowed=()):
         raise rnd.RoundError("permission_mode %r: a headless run takes %s" % (mode, ", ".join(PERMISSION_MODES)))
     if allowed:
         argv += ["--allowedTools"] + list(allowed)  # takes several values: a flag must follow
+    argv += ["--disallowedTools"] + list(denied)  # several values too; never empty, never optional
+    if mcp_config:
+        argv += ["--mcp-config", mcp_config]  # several values too: --strict-mcp-config must follow at once
+    argv += ["--strict-mcp-config"]  # always: no MCP server outside --mcp-config, and none without it
     argv += ["--permission-mode", mode]
     if session:
         argv += ["--resume", session]
@@ -570,12 +619,17 @@ def launch(r, ln, a, cfg, log):
     session, text = prompt_text(r, ln, a.resume)
     gpath = round_guard.settings_path(ln)
     rules = allowed_of(cfg)
-    argv = command(ln, add_dirs, st, budget, gpath, session, rules)
+    deny, mcp = deny_of(cfg), mcp_of(cfg)
+    argv = command(ln, add_dirs, st, budget, gpath, session, rules, deny, mcp)
     log("  guard    %s (swarm/guard.py hooks, as an interactive launch)" % gpath)
     log("  budget   %g USD for this run (%s)" % (budget, budget_from))
     log("  model    %s, effort %s" % (st["model"] or "(claude's default)", st["effort"] or "(claude's default)"))
     for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules):
         log(line)
+    log("  MCP      %s" % ("%s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp if mcp
+                           else "none: --strict-mcp-config, no server loads"))
+    log("  deny     %d built-in rule(s) + %d from round.toml [headless] disallowed_tools (--disallowedTools)" % (
+        len(DENY), len(deny) - len(DENY)))
     log("  in       %s" % ln["worktree"])
     log("  command  %s" % " ".join(argv))
     log("  stdin    %s, sha256 %s" % ("the resume message" if session else ln["prompt_file"],
@@ -609,7 +663,9 @@ def launch(r, ln, a, cfg, log):
         tmux_dir, _short = tmux_dir_for(tmpdir)
         env.update({"TMPDIR": tmpdir, "TMUX_TMPDIR": tmux_dir, RUN_ID_VAR: run_id})
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
-                                        "effort": st["effort"], "guard": gpath, "output": out_path})
+                                        "effort": st["effort"], "guard": gpath, "output": out_path,
+                                        "strict_mcp": True, "mcp_config": mcp, "deny_builtin": len(DENY),
+                                        "deny_extra": len(deny) - len(DENY)})
         log("  running  (output %s)" % out_path)
         started, why, used = time.time(), None, None
         with os.fdopen(fd, "w+b") as out, open(err_path, "wb") as err:

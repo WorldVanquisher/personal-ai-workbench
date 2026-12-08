@@ -80,6 +80,13 @@ sys.exit(b.get("exit", 0))
 '''
 
 
+RUNNER_DENY = [  # the deny list of the NAS runner (bench runner.py), copied here word for word
+    "WebFetch", "WebSearch", "Bash(git push:*)", "Bash(git remote:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)",
+    "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
+    "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
+    "Bash(printenv:*)", "Bash(env)"]
+
+
 @needs_git
 @unittest.skipIf(os.name == "nt", "headless launch uses POSIX process groups and file locks")
 class Headless(L2Fixture):
@@ -191,10 +198,146 @@ class Headless(L2Fixture):
         argv = round_headless.command(ln, [], st, 1.0, "s.json", None, round_headless.allowed_of(
             {"headless": {"allowed_tools": rules}}))
         i = argv.index("--allowedTools")
-        self.assertEqual(argv[i + 1:i + 4], rules + ["--permission-mode"])
+        self.assertEqual(argv[i + 1:i + 4], rules + ["--disallowedTools"])  # S1: a flag follows the variadic values
         for bad in ("Bash", "Bash(*)", "--dangerously-skip-permissions"):
             with self.assertRaises(rnd.RoundError):
                 round_headless.allowed_of({"headless": {"allowed_tools": [bad]}})
+
+    # ---- S1 (NIGHT-20261207): the MCP gate and the deny list of the NAS runner, in every headless run ----
+
+    def argv_groups(self, argv):
+        """How claude's option parser reads argv: {flag: [values up to the next token that starts with "-"]}, the tokens
+        of every variadic flag (their values run on until a flag), and what is left over as positional."""
+        groups, positional, flag = {}, [], None
+        for tok in argv:
+            if tok.startswith("-"):
+                flag = tok
+                groups.setdefault(flag, [])
+            elif flag is None:
+                positional.append(tok)
+            else:
+                groups[flag].append(tok)
+        return groups, positional
+
+    def toml(self, body):
+        path = os.path.join(self.tmp, "guard.toml")
+        with open(path, "w") as f:
+            f.write(body)
+        return path
+
+    def go_cfg(self, body, *extra):
+        return self.run_round("--config", self.toml(body), "launch", "alpha", "--round-file", self.file, "--headless",
+                              "--max-budget-usd", "2", *extra)
+
+    def test_the_run_is_the_stand_in_and_every_run_has_strict_mcp_and_the_runner_deny_list(self):
+        import round_headless
+        import round_launch
+        self.assertEqual(os.path.realpath(round_launch.claude_program()), os.path.realpath(os.path.join(self.fake, "claude")))
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 0, out + err)
+        (call,) = self.calls()  # the stand-in wrote this record: no other claude ran
+        argv = call["argv"]
+        groups, positional = self.argv_groups(argv)
+        self.assertEqual(positional, [])
+        self.assertEqual(argv.count("--strict-mcp-config"), 1)
+        self.assertNotIn("--mcp-config", argv)  # no server is named: none loads
+        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY)
+        self.assertEqual(list(round_headless.DENY), RUNNER_DENY)
+
+    def test_the_variadic_flags_are_each_followed_by_a_flag_also_on_resume(self):
+        mcp = os.path.join(self.tmp, "mcp.json")
+        with open(mcp, "w") as f:
+            f.write('{"mcpServers": {}}')
+        body = '[headless]\nmcp_config = "%s"\nallowed_tools = ["Bash(go test:*)"]\ndisallowed_tools = ["Bash(make deploy:*)"]\n' % mcp
+        self.assertEqual(self.go_cfg(body, "--write")[0], 0)
+        self.assertEqual(self.go_cfg(body, "--resume", "--write")[0], 0)
+        first, second = self.calls()
+        self.assertNotIn("--resume", first["argv"])
+        for call in (first, second):
+            argv = call["argv"]
+            groups, positional = self.argv_groups(argv)
+            self.assertEqual(positional, [])
+            for flag in ("--allowedTools", "--disallowedTools", "--mcp-config", "--add-dir"):
+                last = max(i for i, a in enumerate(argv) if a == flag)
+                end = last + 1
+                while end < len(argv) and not argv[end].startswith("-"):
+                    end += 1
+                self.assertLess(end, len(argv), (flag, argv))  # a flag follows: nothing runs on after the values
+            self.assertEqual(groups["--mcp-config"], [mcp])
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)"])
+            self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])
+        self.assertEqual(self.argv_groups(second["argv"])[0]["--resume"], ["s-1"])
+
+    def test_round_toml_adds_to_the_deny_list_and_cannot_take_a_built_in_rule_away(self):
+        import round_headless
+        for body in ('[headless]\ndisallowed_tools = ["Bash(make deploy:*)", "WebFetch"]\n',
+                     '[headless]\ndisallowed_tools = []\n', '[headless]\nstrict_mcp_config = false\n'):
+            self.assertEqual(self.go_cfg(body, "--write")[0], 0, body)  # the last key is unknown: doctor says so, launch ignores it
+        first, second, third = self.calls()
+        self.assertIn("--strict-mcp-config", third["argv"])
+        self.assertEqual(self.argv_groups(first["argv"])[0]["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # WebFetch once
+        self.assertEqual(self.argv_groups(second["argv"])[0]["--disallowedTools"], RUNNER_DENY)
+        cfg = {"headless": {"disallowed_tools": ["Bash(make deploy:*)"], "deny_builtin": False, "strict_mcp": False}}
+        deny = round_headless.deny_of(cfg)
+        self.assertEqual(deny[:len(RUNNER_DENY)], RUNNER_DENY)
+        self.assertEqual(deny[len(RUNNER_DENY):], ["Bash(make deploy:*)"])
+        argv = round_headless.command(self.lane(), [], {"model": None, "effort": None}, 1.0, "s.json", None, (), deny, None)
+        self.assertIn("--strict-mcp-config", argv)  # no argument and no setting switches it off
+        for bad in ("-x", "", 3):
+            with self.assertRaises(rnd.RoundError):
+                round_headless.deny_of({"headless": {"disallowed_tools": [bad]}})
+        with self.assertRaises(rnd.RoundError):
+            round_headless.deny_of({"headless": {"disallowed_tools": "WebFetch"}})
+
+    def test_a_bad_mcp_config_is_refused_and_nothing_is_started(self):
+        folder = os.path.join(self.lane()["work_dir"], "headless")
+        bad = {"missing": None, "not json": "{not json", "not an object": "[1, 2]", "empty": ""}
+        for what, text in bad.items():
+            path = os.path.join(self.tmp, "mcp-bad.json")
+            if text is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, "w") as f:
+                    f.write(text)
+            for extra in ((), ("--write",)):
+                code, out, err = self.go_cfg('[headless]\nmcp_config = "%s"\n' % path, *extra)
+                self.assertEqual(code, 2, (what, extra, out, err))
+                self.assertIn("mcp_config", err)
+        code, out, err = self.go_cfg('[headless]\nmcp_config = "mcp-relative.json"\n', "--write")
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(folder))
+        self.assertFalse(os.path.exists(os.path.join(self.lane()["work_dir"], "guard-settings.json")))
+        self.assertEqual([e["kind"] for e in self.lane().get("events") or []], [])
+
+    def test_the_preview_and_the_launch_event_say_which_mcp_file_and_how_many_deny_rules(self):
+        code, out, err = self.go("--max-budget-usd", "2")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("  MCP      none: --strict-mcp-config, no server loads", out)
+        self.assertIn("  deny     %d built-in rule(s) + 0 from round.toml [headless] disallowed_tools" % len(RUNNER_DENY), out)
+        mcp = os.path.join(self.tmp, "mcp.json")
+        with open(mcp, "w") as f:
+            f.write("{}")
+        body = '[headless]\nmcp_config = "%s"\ndisallowed_tools = ["Bash(a:*)", "Bash(b:*)"]\n' % mcp
+        code, out, err = self.go_cfg(body)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("  MCP      %s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp, out)
+        self.assertIn("%d built-in rule(s) + 2 from round.toml" % len(RUNNER_DENY), out)
+        self.assertEqual(self.go_cfg(body, "--write")[0], 0)
+        start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][0]
+        self.assertEqual((start["mcp_config"], start["deny_builtin"], start["deny_extra"], start["strict_mcp"]),
+                         (mcp, len(RUNNER_DENY), 2, True))
+        self.assertEqual(self.go("--max-budget-usd", "2", "--write")[0], 0)
+        start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][-1]
+        self.assertEqual((start["mcp_config"], start["deny_extra"]), (None, 0))
+
+    def test_the_window_launch_is_not_changed(self):
+        import round_launch
+        cmd = round_launch.window_command(self.lane(), ["/x"], "sonnet", "high", "/s.json")
+        for word in ("--strict-mcp-config", "--disallowedTools", "--mcp-config"):
+            self.assertNotIn(word, cmd)
 
     def test_no_result_is_unknown_cost_and_a_failure(self):
         self.behave(silent=True, exit=2)
