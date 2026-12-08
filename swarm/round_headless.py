@@ -344,7 +344,16 @@ REFUSE_CUT = 120  # characters of one reason
 REFUSE_HEAD = 400  # where in a result the refusal wording must start
 REFUSE_KINDS = ("guard", "permission", "classifier")
 _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
-                      r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+")
+                      r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
+                      # an HTTP header that carries a credential (the whole value, a scheme word included)
+                      r"\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest)\s+)?\S+|"
+                      r"\b(?:x-api-key|api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*\S+|"
+                      r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|"
+                      # a password or a secret named in words, and the option forms (--token X, --password=X)
+                      r"\b(?:password|passwd|passphrase|secret)\b\s*[:=]?\s*\S+|"
+                      r"--(?:[a-z-]*(?:token|password|passwd|secret|api-?key)[a-z-]*)(?:[=\s]+\S+)?|"
+                      # a URL with a user and a password: scheme://user:pw@host
+                      r"\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@\S*")
 
 
 def _result_text(block):

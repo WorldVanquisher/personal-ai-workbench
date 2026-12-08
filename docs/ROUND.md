@@ -561,7 +561,7 @@ ROUND.json (`refused: {guard, permission, classifier, first}`) carry it; so does
 
 - No refusal is written as `0`. A record made before this was counted has no `refused` and prints no line.
 - The first 3 reasons are listed, each cut at 120 characters. A reason is the refusal text only, never the command (a
-  permission refusal names the tool only); text that looks like a key (`sk-...`, a 32+ character token, `NAME_KEY=value`) is
+  permission refusal names the tool only); text that looks like a credential (`sk-...`, a 32+ character token, `NAME_KEY=value`, `Authorization: Bearer ...` and other credential headers, `password ...`, `--token ...` and similar options, `scheme://user:pw@host`) is
   replaced by `[redacted]`. The count is a reading of the stream, not a second guard: the wording of a real claude's refusals
   was not checked against a real run (stand-in only).
 - The round file is `--round-file F`, or an argument ending in `.json` or naming a round folder, else `$PAI_ROUND` / the newest

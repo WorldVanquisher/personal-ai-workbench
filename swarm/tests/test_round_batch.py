@@ -7,7 +7,6 @@ import os
 import re
 import signal
 import stat
-import subprocess
 import sys
 import time
 import unittest
@@ -123,7 +122,6 @@ class Batch(L2Fixture):
             self.assertFalse(round_headless.running(self.lane(n)))
 
     def test_one_lane_that_would_be_refused_starts_none_for_each_of_the_four_reasons(self):
-        import round_pause
         cases = {}
         # paused round
         self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
@@ -148,7 +146,7 @@ class Batch(L2Fixture):
         cases["l2"] = self.batch("alpha", "beta")
         self.nothing_started_but_lock_file()
         for k, (code, out, err) in cases.items():
-            self.assertEqual(code, 1 if k != "budget" else 1, (k, out, err))
+            self.assertEqual(code, 1, (k, out, err))
         self.assertIn("paused", cases["pause"][1].lower())
         self.assertIn("already going", cases["lock"][1])
         self.assertIn("budget", cases["budget"][1].lower())
@@ -179,8 +177,6 @@ class Batch(L2Fixture):
         self.nothing_started_but_lock_file()
 
     def test_several_lanes_without_detach_are_refused_clearly(self):
-        for argv in ((), ("--detach",)):
-            pass
         code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd", "1",
                                         "--write")
         self.assertEqual(code, 2, out + err)
@@ -195,35 +191,23 @@ class Batch(L2Fixture):
         self.nothing_started_but_lock_file()
 
     def test_a_lane_that_fails_after_the_check_leaves_the_started_ones_running_and_is_named(self):
-        real = round_headless.detach
-        def flaky(r, ln, a, cfg, log):
-            if ln["name"] == "beta":
-                log("pai round launch beta --headless --detach")
-                log("  REFUSED: simulated failure after the check")
-                return 1
-            return real(r, ln, a, cfg, log)
+        """Through the command line: the check passes for both (made to), then beta's own process finds its lock held and
+        refuses; alpha, started before it, goes on, and the exit code says one did not start."""
         self.behave(sleep=2)
-        with mock.patch.object(round_headless, "detach", flaky):
-            code, out, err = rnd.main_args(["launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd",
-                                            "1", "--write", "--detach"]) if hasattr(rnd, "main_args") else (None, "", "")
-        if code is None:  # the in-process entry point is not there: run the module's own function
-            import io
-            buf = io.StringIO()
-            a = mock.Mock(timeout=None, grace=None)
-            r = rnd.load_round(self.file)
-            with mock.patch.object(round_headless, "detach", flaky), mock.patch.object(round_headless, "precheck", lambda *x: []):
-                a = type("A", (), dict(lane="x", max_budget_usd=1.0, timeout=None, grace=None, resume=False, allow_stale_l2=False,
-                                       no_guard=False, paste_prompt=False, config=None, write=True))()
-                code = round_headless.batch(r, ["alpha", "beta"], a, {}, lambda s: buf.write(s + "\n"))
-            out = buf.getvalue()
-            for m in re.finditer(r"detached pid (\d+)", out):
-                self.pids.append(int(m.group(1)))
-        self.assertEqual(code, 1, out)
+        held = round_headless.lock(self.lane("beta"))  # a run of beta that began between the check and its start
+        self.addCleanup(held.close)
+        with mock.patch.object(round_headless, "precheck", lambda *x: []):
+            code, out, err = self.batch("alpha", "beta")
+        self.assertEqual((code, err), (1, ""), out)
         self.assertIn("started  alpha", out)
         self.assertIn("NOT started  beta", out)
+        self.assertIn("already going", out)
+        self.assertEqual(len(re.findall(r"detached pid \d+", out)), 1)
         self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha --round-file %s" % self.file)
         self.assertTrue(round_headless.running(self.lane("alpha")))
-        self.assertFalse(round_headless.running(self.lane("beta")))
+        self.assertEqual(self.lane("beta").get("events") or [], [])
+        code, wout, err = self.wait("alpha")
+        self.assertEqual((code, err), (0, ""), wout)
 
     def test_one_lane_is_unchanged_and_a_single_launch_prints_what_the_base_printed(self):
         self.behave(sleep=1)
@@ -284,6 +268,39 @@ class Batch(L2Fixture):
             self.assertNotIn(bad, out)
         self.assertIn("[redacted]", first[1])
         self.assertTrue(all(len(x) <= len("classifier: ") + 120 for x in first))
+
+    def test_credentials_in_the_forms_a_command_or_a_header_carries_them_are_not_kept(self):
+        """Fake values only. Each of the shapes the first pattern missed (12-08 hlbatch review #2)."""
+        cases = {
+            "Authorization: Bearer fakebearer0123abcd": ("fakebearer0123",),
+            "authorization=Basic ZmFrZTpmYWtl": ("ZmFrZTpmYWtl",),
+            "curl -H 'X-Api-Key: fakeapikey12345' x": ("fakeapikey12345",),
+            "uses Bearer fakebearer9876zyxw here": ("fakebearer9876",),
+            "password hunter2fake given": ("hunter2fake",),
+            "passwd: hunter3fake": ("hunter3fake",),
+            "tool --token fake-tok-1234 now": ("fake-tok-1234",),
+            "tool --password=fakepw5678 now": ("fakepw5678",),
+            "tool --api-key fakekey4321 now": ("fakekey4321",),
+            "git clone https://bob:fakepw1357@host.example/r.git": ("fakepw1357",),
+            "fetch ssh://deploy:fakepw2468@10.0.0.1/x": ("fakepw2468",),
+        }
+        for text, secrets in cases.items():
+            kind, reason = round_headless.refusal_of("pai-swarm guard: " + text)
+            self.assertEqual(kind, "guard")
+            self.assertIn("[redacted]", reason, text)
+            for secret in secrets:
+                self.assertNotIn(secret, reason, text)
+        self.assertEqual(round_headless.refusal_of("pai-swarm guard: `git apply` changes the working tree [Bash]")[1],
+                         "`git apply` changes the working tree [Bash]")  # the why of an ordinary refusal is kept whole
+        self.assertEqual(round_headless.refusal_of("pai-swarm guard: writes to 2 files outside https://example.com/a@b")[1],
+                         "writes to 2 files outside https://example.com/a@b")
+
+    def test_a_credential_in_a_refusal_reaches_neither_the_summary_nor_roundjson(self):
+        self.behave(refusals=["pai-swarm guard: `curl -H 'Authorization: Bearer fakebearer0123abcd' https://h` is disabled"])
+        code, out, err = self.run_round("launch", "alpha", "--round-file", self.file, "--headless", "--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("fakebearer0123", out)
+        self.assertNotIn("fakebearer0123", read_text(self.file))
 
     def test_a_timeout_names_the_refusals_in_the_partial_report(self):
         self.behave(refusals=[GUARD, PERM], sleep=30)
