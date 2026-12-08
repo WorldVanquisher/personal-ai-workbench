@@ -286,6 +286,42 @@ class Hardening(Repo):
                         except ProcessLookupError:
                             pass
 
+    def test_a_signal_the_caller_ignores_stays_ignored(self):  # nohup: SIGHUP is ignored on entry and must stay so
+        import signal
+        base = self.commit("base", **{"calc.py": BUGGY, "test_calc.py": WEAK})
+        self.commit("fix: clamp", **{"calc.py": CALC, "test_calc.py": GUARD})
+        work = os.path.join(self.tmp, "work-nohup")
+        mark = os.path.join(self.tmp, "mark-nohup")
+        cmd = "sh -c 'echo $$ > %s; pwd >> %s; exec sleep 300'" % (mark, mark)
+        p = subprocess.Popen([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
+                              "--range", base + "..HEAD", "--test-cmd", cmd, "--workdir", work, "--timeout", "120"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(self.env, TMPDIR=self.tmp),
+                             preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        child = None
+        self.addCleanup(p.kill)
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline and child is None:
+                text = self.slurp(mark)
+                if len(text.splitlines()) == 2:
+                    child = int(text.split()[0])
+                else:
+                    time.sleep(0.05)
+            self.assertIsNotNone(child, "the test command did not start")
+            p.send_signal(signal.SIGHUP)
+            time.sleep(1.5)
+            self.assertIsNone(p.poll(), "a SIGHUP that the caller ignored ended the run")
+            os.kill(child, 0)  # the test run is still there
+            p.send_signal(signal.SIGTERM)  # SIGTERM was not ignored: it still ends the run in the usual way
+            out, err = p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 143, out + err)
+        finally:
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
     def test_a_test_that_writes_to_stderr_is_still_read(self):
         out = ("test_a (m.T.test_a) ... warning noise\nok\ntest_b (m.T.test_b)\ndoc line ... FAIL\n"
                "test_c (m.T.test_c) ... skipped 'x'\n")

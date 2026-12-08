@@ -36,7 +36,8 @@ folder this run makes (--workdir, else a new temporary folder) which is removed 
 run that takes longer than --timeout has its own process group killed, and nothing else is signalled. SIGTERM and
 SIGHUP (a caller's time limit, a closed terminal) end the run the same way as Ctrl-C: the group of the test run that is
 going is killed, the folder this run made is removed, and the exit code is 128 plus the signal number (143, 129; Ctrl-C
-is 130). A second signal during that clean-up is ignored."""
+is 130). A second signal during that clean-up is ignored. A signal the caller already ignores
+(SIGHUP under nohup) stays ignored."""
 import argparse
 import ast
 import collections
@@ -555,7 +556,8 @@ def _catch_signals():
     import threading
     if threading.current_thread() is not threading.main_thread():
         return {}
-    signals = (signal.SIGTERM, signal.SIGHUP)
+    # a signal the caller ignores stays ignored: `nohup claim_check ... &` must outlive its terminal (as it did before)
+    signals = tuple(s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) is not signal.SIG_IGN)
 
     def stop(signum, frame):
         for s in signals:  # one is enough: the clean-up that follows must not be cut short by the next
