@@ -513,6 +513,25 @@ pai round wait [LANE ...] [--timeout SECONDS]
 - Exit codes of `wait`: **0** every run ended well; **1** a run failed (stopped, non-zero exit, no result, `is_error`), has no
   record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
   named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.
+- `wait` also prints, per lane, the `refused` lines of the run (see "Refused tool calls" below).
+
+#### Refused tool calls
+
+When a headless run ends, `pai` counts the tool calls claude was refused, from the `stream-json` output (tool results marked
+`is_error`), in three kinds: **guard** (`pai-swarm guard:`), **permission** (claude's permission layer: `Permission to use ...
+has been denied`) and **classifier** (`auto mode classifier`). A foreground end, `pai round wait`, and the `headless` event in
+ROUND.json (`refused: {guard, permission, classifier, first}`) carry it; so does a partial report (section "Refused tool calls").
+
+```
+  refused  guard 2, permission 1, classifier 0
+           1. guard: `git push` is disabled for pai-swarm workers [Bash]
+```
+
+- No refusal is written as `0`. A record made before this was counted has no `refused` and prints no line.
+- The first 3 reasons are listed, each cut at 120 characters. A reason is the refusal text only, never the command (a
+  permission refusal names the tool only); text that looks like a key (`sk-...`, a 32+ character token, `NAME_KEY=value`) is
+  replaced by `[redacted]`. The count is a reading of the stream, not a second guard: the wording of a real claude's refusals
+  was not checked against a real run (stand-in only).
 - The round file is `--round-file F`, or an argument ending in `.json` or naming a round folder, else `$PAI_ROUND` / the newest
   open round, as for the other commands.
 - **Tested with a stand-in claude only**, like the rest of the headless run.

@@ -66,6 +66,11 @@ for turn in b.get("turns", []):  # [{"text": ..., "tools": [names]}]: what claud
     emit(assistant(*([{"type": "text", "text": turn["text"]}] if turn.get("text") else []),
                    *[{"type": "tool_use", "id": "t", "name": n, "input": {"command": "SECRET-ARGUMENT"}} for n in turn.get("tools", [])]))
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "SECRET-RESULT"}]}})
+for text in b.get("refusals", []):  # tool calls that were refused: a tool_use and its result, marked is_error
+    emit(assistant({"type": "tool_use", "id": "r", "name": "Bash", "input": {"command": "SECRET-COMMAND"}}))
+    emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": text}]}})
+if b.get("not_refused"):  # a successful result that merely holds the words (a file that was read)
+    emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "text", "text": b["not_refused"]}]}]}})
 if b.get("tick"):  # an event every `tick` seconds for `ticks` times: a run that is working
     for i in range(b.get("ticks", 1)):
         time.sleep(b["tick"])

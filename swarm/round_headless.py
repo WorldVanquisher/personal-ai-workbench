@@ -56,12 +56,21 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            The git calls ignore the worktree's core.fsmonitor and hooks. The run's
            record ("partial" in ROUND.json events) points at it. A normal end writes none
 
+  refused  when the run ends, the tool calls claude was refused are counted from the output, in three kinds: the PAI guard
+           (a result that holds `pai-swarm guard:`), claude's permission layer (`Permission to use ... has been denied`) and the
+           auto-mode classifier (`auto mode classifier`); only results marked is_error count. The end of a run says
+           `refused  guard N, permission N, classifier N` and the first 3 reasons (each cut at 120 characters, taken from the
+           refusal text only, never the command; a permission refusal names only the tool; anything that looks like a key is
+           replaced). The same goes into the run's record ("refused" in ROUND.json events), the partial report and
+           `pai round wait`. No refusal is written as 0
+
 Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
 claude obeys the hooks and the cap, and what it may do in the chosen permission mode, is for the owner to try.
 """
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -323,6 +332,85 @@ def progress_lines(out_path):
     return lines + [""]
 
 
+REFUSE_REASONS = 3  # reasons listed at the end of a run
+REFUSE_CUT = 120  # characters of one reason
+REFUSE_KINDS = ("guard", "permission", "classifier")
+_KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
+                      r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+")
+
+
+def _result_text(block):
+    c = block.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
+    return ""
+
+
+def refusal_of(text):
+    """(kind, reason) for the text of a tool result that is a refusal, else None. The reason is the refusal text only, one
+    line, cut at REFUSE_CUT: a permission refusal names the tool and never the command it was asked to run."""
+    if "pai-swarm guard:" in text:
+        kind, reason = "guard", text[text.index("pai-swarm guard:") + len("pai-swarm guard:"):]
+    elif "auto mode classifier" in text:
+        kind, reason = "classifier", text[text.index("auto mode classifier"):]
+    else:
+        m = re.search(r"Permission to use (\S+)", text)
+        if not m or "has been denied" not in text:
+            return None
+        kind, reason = "permission", "Permission to use %s has been denied (command not shown)" % m.group(1)
+    reason = _KEYLIKE.sub("[redacted]", (reason.strip().splitlines() or [""])[0].strip())
+    return kind, reason[:REFUSE_CUT]
+
+
+def refusals_in(text):
+    """{"guard": N, "permission": N, "classifier": N, "first": ["kind: reason", ...up to REFUSE_REASONS]} from stream-json
+    (a string or an iterable of lines): the tool results marked is_error whose text is a refusal. Never raises."""
+    out = {k: 0 for k in REFUSE_KINDS}
+    out["first"] = []
+    for line in (text.splitlines() if isinstance(text, str) else text):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        msg = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "user" else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for b in content if isinstance(content, list) else []:
+            if not (isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error")):
+                continue
+            found = refusal_of(_result_text(b))
+            if found:
+                out[found[0]] += 1
+                if len(out["first"]) < REFUSE_REASONS:
+                    out["first"].append("%s: %s" % found)
+    return out
+
+
+def refused_lines(ref):
+    """The end-of-run lines for a record's `refused` ([] for a record made before it was counted)."""
+    if not isinstance(ref, dict):
+        return []
+    lines = ["  refused  guard %d, permission %d, classifier %d" % tuple(int(ref.get(k) or 0) for k in REFUSE_KINDS)]
+    return lines + ["           %d. %s" % (i, x) for i, x in enumerate(ref.get("first") or [], 1)]
+
+
+def refusals_of_file(out_path):
+    try:
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            return refusals_in(f)
+    except (OSError, TypeError):
+        return None
+
+
+def refused_section(out_path):
+    ref = refusals_of_file(out_path)
+    return ["(output not readable)"] if ref is None else [x.strip() for x in refused_lines(ref)]
+
+
 def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grace, out_path=None):
     """<run name>.partial.md: what a timed-out or interrupted run leaves. Written whether or not claude left a result."""
     cp = rl.rs.latest_checkpoint(ln.get("handoff_dir") or "")
@@ -340,6 +428,7 @@ def write_partial(r, ln, path, why, seconds, signal_used, err_path, reaped, grac
              "- ended with: %s (SIGTERM first, %g s of grace)" % (signal_used, grace),
              "- newest checkpoint: %s" % (cp["name"] if cp else "none"),
              "- base: %s" % base[:12], ""] + progress_lines(out_path) + [
+             "## Refused tool calls (from the output file)", ""] + refused_section(out_path) + [""] + [
              "## git status --porcelain (%s)" % ln["worktree"], "", "```", git_text(ln["worktree"], "status", "--porcelain") or "(clean)", "```", "",
              "## git diff --stat %s" % base[:12], "", "```", git_text(ln["worktree"], "diff", "--stat", base) or "(no tracked change)", "```", "",
              "## .err (last %d bytes)" % ERR_TAIL, "", "```", tail or "(empty)", "```", "",
@@ -623,6 +712,7 @@ def end_lines(entry, cost, h):
              "  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
                  reaped.get("processes", 0), reaped.get("tmux_servers", 0),
                  "removed" if reaped.get("tmpdir_removed") else "NOT removed: " + str(reaped.get("tmpdir")))]
+    lines += refused_lines(entry.get("refused"))
     if entry.get("partial"):
         lines.append("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
     return lines
@@ -752,11 +842,13 @@ def launch(r, ln, a, cfg, log):
             # read from the open file, not by its name: the folder may have been taken away while claude worked (J17)
             out.flush()
             out.seek(0)
-            res = result_in(out.read().decode("utf-8", errors="replace")) or {}
+            text_out = out.read().decode("utf-8", errors="replace")
+            res = result_in(text_out) or {}
+            refused = refusals_in(text_out)
         reported = reported_cost(res)
         failed = run_failed(why, code, res)
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
-                 "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
+                 "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "refused": refused, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
                  "reaped_ended": reaped["ended"][:MAX_LISTED]}
         if len(reaped["ended"]) > MAX_LISTED:
             entry["reaped_ended_more"] = len(reaped["ended"]) - MAX_LISTED  # "…and N more": counted in reaped.processes
@@ -864,3 +956,4 @@ def detach(r, ln, a, cfg, log):
             log("  REFUSED: the background run did not start within %g s; it was ended (log %s)" % (DETACH_WAIT, log_path))
             return 1
         time.sleep(DETACH_POLL)
+

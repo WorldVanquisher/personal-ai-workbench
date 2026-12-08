@@ -422,6 +422,19 @@ pai round wait [LANE ...] [--timeout SECONDS]
 - 开跑前就被拒（轮次暂停、线的锁被占、没有预算、L2 过期、提示词变了……）：打印和前台一样的拒绝原因，退出码相同且非零，不留后台进程，日志删掉。120 秒内没开跑的后台进程会被结束并拒绝。
 - `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`），再说交接目录里有没有 `DONE`。
 - `wait` 的退出码：**0** 每次运行都正常结束；**1** 有运行失败（被停、退出码非零、没有 result、`is_error`）、ROUND.json 里没有记录，或花费 `UNKNOWN`；**2** `--timeout` 到了（运行不受影响，仍在跑的线会点名）或命令写错（线名不存在、`--timeout` 不合法）。已结束的线在超时时也会打印。
+- `wait` 对每条线也打印这次运行的 `refused` 行（见下面“被拒的工具调用”）。
+
+#### 被拒的工具调用
+
+无头运行结束时，pai 从 `stream-json` 输出里（标了 `is_error` 的工具结果）数 claude 被拒的工具调用，分三类：**guard**（`pai-swarm guard:`）、**permission**（Claude 权限层：`Permission to use ... has been denied`）、**classifier**（`auto mode classifier`）。前台结束摘要、`pai round wait`、ROUND.json 里的 `headless` 事件（`refused: {guard, permission, classifier, first}`）和部分报告（“Refused tool calls”一节）都带它。
+
+```
+  refused  guard 2, permission 1, classifier 0
+           1. guard: `git push` is disabled for pai-swarm workers [Bash]
+```
+
+- 没有拒绝写 `0`。在加这项计数之前记下的运行没有 `refused`，也不打印这一行。
+- 列前 3 条原因，各截到 120 字。原因只取拒绝文本，不带命令（权限层的拒绝只写工具名）；像密钥的文字（`sk-...`、32 位以上的长串、`NAME_KEY=value`）换成 `[redacted]`。这只是读输出流的计数，不是第二道守卫；真 claude 拒绝文字的实际措辞没拿真 claude 验证过（只用替身）。
 - 轮次文件用 `--round-file F`，或以 `.json` 结尾 / 是轮次目录的参数，否则同其他命令用 `$PAI_ROUND` / 最新的打开的轮次。
 - **只用替身 claude 测过**，和无头运行本身一样。
 
