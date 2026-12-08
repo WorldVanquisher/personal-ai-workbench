@@ -155,6 +155,32 @@ class BudgetPause(L2Fixture):
                 runtime_ok = round_collect.pause_line({"budget": {"pause_at_usd": float(v)}})[0] is not None
                 self.assertEqual(doctor_ok, runtime_ok)
 
+    def test_resume_says_when_the_total_is_already_over_a_line_that_never_fired(self):
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_to(cfg, 0.25, resume=False)
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)  # the owner pauses first
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.1", "--note", "rc")  # 0.35, over
+        self.assertNotIn("budget_pause", self.round())
+        for extra in ((), ("--write",)):
+            code, out, err = self.run_round("--config", cfg, "resume", self.file, *extra)
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("0.3500 USD is already over the 0.3 USD line", out)
+            self.assertIn("pauses the round again", out)
+        self.assertIsNone(round_pause.record(self.round()))
+        # no line, or a line above the total: nothing to say
+        for line in ("", "pause_at_usd = 0.4"):
+            self.run_round("pause", self.file, "--write")
+            code, out, err = self.run_round("--config", self.config(line), "resume", self.file, "--write")
+            self.assertEqual(code, 0, out + err)
+            self.assertNotIn("already over", out)
+        # a line that did fire (this pause is the budget's own): the preview does not warn
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_round("--config", cfg, "budget", self.file)
+        self.assertEqual(round_pause.record(self.round())["reason"], "budget")
+        code, out, err = self.run_round("--config", cfg, "resume", self.file)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("already over", out)
+
     def test_a_round_that_is_already_paused_is_left_alone(self):
         cfg = self.config("pause_at_usd = 0.1")
         self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)

@@ -565,7 +565,7 @@ def status_watch(a, out, sleep=None, count=None, cfg=None):
     try:
         while True:
             r = _round(a, cfg=cfg)
-            rows = round_status.status(r)
+            rows = round_status.status(r, cfg=cfg)
             rec = round_pause.record(r)
             idle = bool(rec) and not round_pause.pending_and_done(r, rows)[0]  # paused and no lane works any more
             if not (idle and held == rec.get("paused_at")):
@@ -1151,7 +1151,7 @@ def main(argv=None):
             return round_stop.main(a, r, cfg, out)
         if a.cmd in ("pause", "resume"):
             import round_pause
-            return round_pause.main(a, _round(a, cfg=cfg), out)
+            return round_pause.main(a, _round(a, cfg=cfg), out, cfg)
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
             r = load_round(find_round(a.round_file, cfg=cfg))

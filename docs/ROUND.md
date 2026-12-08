@@ -708,7 +708,7 @@ recorded, and on every `pai round budget` that writes (not `--no-write`), PAI co
 does. When it has reached N, it does what `pai round pause --write` does (the same lock, the same stop request) with
 `pause.reason` `"budget"`, and records the total and the line. One line fires once: ROUND.json keeps
 `budget_pause.threshold_usd`; after `resume` the same line does not stop the round again, a higher line does. Nothing
-fires while the round is paused or not open (after a manual `resume` over an unfired line, the next look pauses it).
+fires while the round is paused or not open (after a manual `resume` over an unfired line, the next look pauses it; `resume` and its `--write` preview say so: "already over the line, which has not fired").
 A headless run without a result has an unknown cost and adds nothing to the total; the budget output and the launch say
 how many there are. A `pause_at_usd` that is not a number from 0.01 to 1000000 (the range `pai doctor` checks) is reported and ignored. The line counts only what is
 recorded here (`usage.jsonl`, JEV); it is not the subscription's usage. A headless launch, and a `pai round budget` that writes (text or `--json`), whose pause could

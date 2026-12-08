@@ -558,7 +558,7 @@ pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT]
   jev_usd_per_mtok` 计价，默认 0.042；
 - 从 queue 得到的已完成或已做原型的项数。
 
-**到线暂停（round.toml 的 `[budget] pause_at_usd = N`；不写 = 关，默认关）。** 每次无头运行记完账后、每次写模式（没有 `--no-write`）的 `pai round budget` 时，PAI 按本命令同一个口径算本轮合计。到了 N，就走 `pai round pause --write` 同一条路（同样的锁、同样的停下指令），`pause.reason` 记 `"budget"`，并记下触发时的合计和门槛。同一个门槛只触发一次：ROUND.json 保留 `budget_pause.threshold_usd`；`resume` 之后同一个门槛不会再停，调高门槛才会再停。轮次已暂停或不是 open 时不触发（手动 `resume` 后若合计已超过还没触发过的门槛，下一次检查会停）。没有结果的无头运行花费未知，不进合计；budget 输出和 launch 都会说有几次。`pause_at_usd` 不是 0.01 到 1000000 之间的数（`pai doctor` 检查的范围）时会报出来并忽略。门槛只数这里记下的（`usage.jsonl`、JEV），不是订阅用量。暂停没能记下的无头 launch、写模式的 `pai round budget`（文本和 `--json`）退出码为 1。
+**到线暂停（round.toml 的 `[budget] pause_at_usd = N`；不写 = 关，默认关）。** 每次无头运行记完账后、每次写模式（没有 `--no-write`）的 `pai round budget` 时，PAI 按本命令同一个口径算本轮合计。到了 N，就走 `pai round pause --write` 同一条路（同样的锁、同样的停下指令），`pause.reason` 记 `"budget"`，并记下触发时的合计和门槛。同一个门槛只触发一次：ROUND.json 保留 `budget_pause.threshold_usd`；`resume` 之后同一个门槛不会再停，调高门槛才会再停。轮次已暂停或不是 open 时不触发（手动 `resume` 后若合计已超过还没触发过的门槛，下一次检查会停；`resume` 的预览和 `--write` 都会提醒"已超过还没触发的门槛"）。没有结果的无头运行花费未知，不进合计；budget 输出和 launch 都会说有几次。`pause_at_usd` 不是 0.01 到 1000000 之间的数（`pai doctor` 检查的范围）时会报出来并忽略。门槛只数这里记下的（`usage.jsonl`、JEV），不是订阅用量。暂停没能记下的无头 launch、写模式的 `pai round budget`（文本和 `--json`）退出码为 1。
 
 带 `--remaining` 时，它会建议下一批的大小：剩余金额 ÷ 每项成本，最多是剩下的项数。每项成本是实测的；没有实测就用 `--per-item`，再没有就是 0.5 USD。这个数字的来源会被打印出来。
 

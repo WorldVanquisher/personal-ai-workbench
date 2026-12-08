@@ -21,7 +21,8 @@ done, resume_plan, stopped, stop_message) and logs one line. While it is recorde
 `--now` also runs `pai round stop` (swarm/round_stop.py, with all its checks) for every lane whose Claude is running,
 except a lane with an item in progress in its queue. It therefore ends only sealed, idle sessions: a working lane is never interrupted or killed; it is listed as NOT STOPPED.
 `resume --write` ends the pause (the dispatch commands and the watch work again) and prints the recorded order with the
-command for each lane as it is now. It starts and sends nothing by itself. Both commands can be repeated: pausing a
+command for each lane as it is now. When the round's spending is already over a `[budget] pause_at_usd` line that has not fired, resume (preview and
+`--write`) says so: the next recorded run or write-mode `pai round budget` pauses the round again. It starts and sends nothing by itself. Both commands can be repeated: pausing a
 paused round or resuming a running one writes nothing.
 
 The dispatch lock (`ROUND.json.dispatch.lock`, flock, so a process that dies lets go of it) is held by every command
@@ -652,7 +653,25 @@ def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_
     return code
 
 
-def resume(r, write=False, log=print, lock_wait=None):
+def over_unfired_line(r, cfg):
+    """(total USD, line) when the round's recorded spending is already at `[budget] pause_at_usd` and that line has not
+    fired (a manual pause was on when it was crossed): the next recorded run or write-mode `pai round budget` would
+    pause the round again. None otherwise, also when the budget cannot be read: resume does not depend on it."""
+    try:
+        import round_collect
+        line = round_collect.pause_line(cfg)[0]
+        if line is None:
+            return None
+        fired = (r.get("budget_pause") or {}).get("threshold_usd")
+        if isinstance(fired, (int, float)) and fired >= line:
+            return None
+        total = round_collect.round_total(r, cfg)[0]
+    except Exception:  # noqa: BLE001
+        return None
+    return (total, line) if total >= line else None
+
+
+def resume(r, write=False, log=print, lock_wait=None, cfg=None):
     log("pai round resume %s%s" % (r["round"], "" if write else "  (preview: add --write)"))
     rec = record(r)
     if not rec:
@@ -679,6 +698,10 @@ def resume(r, write=False, log=print, lock_wait=None):
             log("  resumed  launch, inject, next --send and new --write work again; pai round status --watch refreshes "
                 "again on its next tick")
             _log_decision(r, "resume round %s" % r["round"], "pai round resume; paused since %s" % rec.get("paused_at"), log)
+    over = over_unfired_line(r, cfg if cfg is not None else rnd.load_config(None)[0])
+    if over:
+        log("  budget   %.4f USD is already over the %g USD line ([budget] pause_at_usd), which has not fired: the next "
+            "recorded headless run or `pai round budget` pauses the round again. Raise the line first to go on." % over)
     log("next, in the order recorded at the pause (commands as the lanes are now; none is run for you):")
     order = [s["lane"] for s in rec.get("resume_plan") or [] if s.get("lane") in now]
     order += [n for n in now if n not in order]
@@ -701,9 +724,9 @@ def resume(r, write=False, log=print, lock_wait=None):
     return 0
 
 
-def main(a, r, out):
+def main(a, r, out, cfg=None):
     log = lambda s: print(s, file=out, flush=True)  # noqa: E731
     if a.cmd == "pause":
         return pause(r, a.now, a.write, a.wait, a.exit_wait, log, stop_message=not a.no_stop_message,
                      lock_wait=a.lock_wait)
-    return resume(r, a.write, log, lock_wait=a.lock_wait)
+    return resume(r, a.write, log, lock_wait=a.lock_wait, cfg=cfg)
