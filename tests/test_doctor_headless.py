@@ -61,6 +61,29 @@ class HeadlessDoctor(base.StrictDoctor):
         Path(mcp).write_text("{}")
         self.assertEqual(self.doctor("practice")[0], 0)
 
+    def test_allowed_and_disallowed_tools_get_the_rules_launch_applies(self):  # R3
+        for key in ("allowed_tools", "disallowed_tools"):
+            for bad in ('"--x"', '""', '"  "', '"-x"'):
+                self.headless('%s = [%s]\n' % (key, bad))
+                code, out = self.doctor("practice")
+                self.assertEqual(code, 1, (key, bad, out))
+                self.assertIn("[headless] %s" % key, out)
+                self.edit(self.paths["round"], "\n[headless]\n%s = [%s]\n" % (key, bad), "")
+        for bad in ("Bash", "Bash(*)", "Bash(:*)", "*", " Bash "):
+            self.headless('allowed_tools = ["%s"]\n' % bad)
+            code, out = self.doctor("practice")
+            self.assertEqual(code, 1, (bad, out))
+            self.assertIn("allows every command", out)
+            self.edit(self.paths["round"], '\n[headless]\nallowed_tools = ["%s"]\n' % bad, "")
+        # the same text is fine as a deny rule: a broad deny is harmless, and launch accepts it
+        self.headless('disallowed_tools = ["Bash"]\nallowed_tools = ["Bash(go test:*)", "Read(//a folder/**)"]\n')
+        self.assertEqual(self.doctor("practice")[0], 0)
+
+    def test_doctor_and_launch_use_one_rule_list(self):  # R3: the broad rules are copied into doctor; this keeps them equal
+        sys.path.insert(0, str(base.ROOT / "swarm"))
+        import round_headless
+        self.assertEqual(tuple(base.doctor.BROAD_ALLOW_RULES), tuple(round_headless.BROAD_RULES))
+
     def test_there_is_no_switch_for_strict(self):
         self.headless("strict_mcp_config = false\n")
         code, out = self.doctor("practice")

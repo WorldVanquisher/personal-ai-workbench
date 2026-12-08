@@ -218,6 +218,29 @@ def check_config(r, path, only=None):
         r.ok(f"{key}: roots valid; sources " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
 
 
+# The rules `pai round launch --headless` refuses in [headless] allowed_tools: one that allows every command. Copied from
+# swarm/round_headless.BROAD_RULES (doctor does not import swarm); tests/test_doctor_headless.py keeps the two equal.
+BROAD_ALLOW_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
+
+
+def _rule_problems(r, rpath, table):
+    """[headless] allowed_tools / disallowed_tools: what launch refuses (empty, starting with "-"; a broad allow rule).
+    A wrong type is reported by config.check_file already."""
+    for key in ("allowed_tools", "disallowed_tools"):
+        rules = table.get(key)
+        if not isinstance(rules, list):
+            continue
+        for x in rules:
+            if not isinstance(x, str):
+                continue
+            if not x.strip() or x.startswith("-"):
+                r.problem(f"[headless] {key}: {x!r} is not a permission rule (not empty, not starting with '-')",
+                          f"fix or remove it in {rpath}")
+            elif key == "allowed_tools" and x.strip() in BROAD_ALLOW_RULES:
+                r.problem(f"[headless] {key}: {x!r} allows every command",
+                          f"name the commands (for example Bash(go test:*)) in {rpath}")
+
+
 def _read_toml(path):
     import tomllib
     try:
@@ -240,7 +263,10 @@ def check_others(r, core_path=None, only=None):
         if not report_problems(r, config.check_file("round", rpath)):
             r.ok(f"round configuration {rpath} ({rsrc})")
             round_data = _read_toml(rpath)
-            mcp = ((round_data or {}).get("headless") or {}).get("mcp_config")
+            table = (round_data or {}).get("headless")
+            table = table if isinstance(table, dict) else {}
+            _rule_problems(r, rpath, table)
+            mcp = table.get("mcp_config")
             if isinstance(mcp, str) and mcp.strip():  # S1: a headless run is refused with a file it cannot read
                 mcp_path = os.path.expanduser(mcp)
                 try:
