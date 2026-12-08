@@ -2,18 +2,25 @@
 configuration reaches them (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null, maintenance.auto=false, gc.auto=0).
 
 A `git commit` in a fresh repository starts `git maintenance run --auto` (a background process that can outlive
-the test and take the repository's folder with it); the E30 flake was inferred to come from that."""
+the test and take the repository's folder with it); the E30 flake was inferred to come from that.
+
+The environment (GIT_CONFIG_COUNT, `git -c`) does not reach the `receive-pack` that a push to a LOCAL bare repository
+runs inside that repository, so each push started one more `git maintenance run --auto --quiet --detach` (test_transfer:
+77 in the run that had no isolation at all, 15 with it, 0 with the bare repositories configured themselves).
+The bare repository therefore carries `receive.autogc false` (helpers.QUIET_BARE) in its own configuration; the tests
+below push into one and count, and scan every file that makes a bare repository."""
 import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 import helpers
-from helpers import Fixture, git, hermetic_env, needs_git
+from helpers import Fixture, commit, git, hermetic_env, needs_git
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -93,6 +100,152 @@ def maintenance_children(env, folder):
             if ev.get("event") == "child_start" and "maintenance" in ev.get("argv", []):
                 started.append(ev["argv"])
     return started
+
+
+def bare_without_quiet(source, rel="x.py"):
+    """The places in SOURCE (python) that make a bare repository (`init --bare`, `clone --bare`) in a function that never
+    turns the automatic maintenance off in it: no `receive.autogc` named, no `quiet_bare` / `QUIET_BARE` used."""
+    tree = ast.parse(source)
+    problems = []
+
+    def has_quiet(node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Constant) and n.value == "receive.autogc":
+                return True
+            if isinstance(n, ast.Name) and n.id in ("quiet_bare", "QUIET_BARE"):
+                return True
+            if isinstance(n, ast.Attribute) and n.attr in ("quiet_bare", "QUIET_BARE"):
+                return True
+        return False
+
+    def scopes(node, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scopes(child, child)
+            else:
+                scopes(child, scope)
+        if isinstance(node, ast.Constant) and node.value == "--bare" and not has_quiet(scope):
+            problems.append("%s line %d (%s): a bare repository without `receive.autogc false`" %
+                            (rel, node.lineno, getattr(scope, "name", "<module>")))
+    scopes(tree, tree)
+    return problems
+
+
+def push_maintenance_children(env, folder, quiet):
+    """The `git maintenance` processes started by one push of a commit into a new LOCAL bare repository in FOLDER
+    (`quiet`: the bare repository is made the way the helpers make it)."""
+    trace = os.path.join(folder, "trace2.json")
+    repo, origin = os.path.join(folder, "r"), os.path.join(folder, "o.git")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, env=env)
+    if quiet:
+        helpers.quiet_bare(origin)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True, env=env)
+    with open(os.path.join(repo, "a.txt"), "w") as f:
+        f.write("a\n")
+    subprocess.run(["git", "-C", repo, "add", "a.txt"], check=True, env=env)
+    subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "x"], check=True, env=env)
+    subprocess.run(["git", "-C", repo, "push", "-q", origin, "main"], check=True, env=dict(env, GIT_TRACE2_EVENT=trace))
+    started = []
+    with open(trace) as f:
+        for line in f:
+            ev = json.loads(line)
+            if ev.get("event") == "child_start" and "maintenance" in ev.get("argv", []):
+                started.append(ev["argv"])
+    return started
+
+
+@needs_git
+class PushToABareRepository(unittest.TestCase):
+    """The environment's settings do not reach the receive-pack of a local push; the bare repository's own do."""
+
+    def test_a_push_into_a_bare_repository_made_by_the_helpers_starts_no_maintenance(self):
+        with tempfile.TemporaryDirectory(prefix="pai-gi-") as d:
+            self.assertEqual(push_maintenance_children(hermetic_env(), d, quiet=True), [])
+
+    def test_the_fixtures_origin_takes_a_push_without_maintenance(self):
+        case = Fixture("setUp")
+        trace = tempfile.mkdtemp(prefix="pai-gi-trace-")
+        self.addCleanup(shutil.rmtree, trace, True)
+        try:
+            case.setUp()
+            git(case.upstream, "config", "--get", "maintenance.auto")  # the helpers' own isolation, as before
+            sha = commit(case.upstream, "more.txt", "x\n", "upstream change")
+            git(case.upstream, "push", "-q", "origin", "main", env={"GIT_TRACE2_EVENT": trace})
+            self.assertEqual(git(case.origin, "rev-parse", "main"), sha)
+            self.assertEqual(git(case.origin, "config", "--get", "receive.autogc"), "false")
+        finally:
+            case.doCleanups()
+        started = []
+        for n in os.listdir(trace):
+            with open(os.path.join(trace, n)) as f:
+                started += [e for e in map(json.loads, f) if e.get("event") == "child_start" and "maintenance" in e.get("argv", [])]
+        self.assertEqual(started, [])
+
+    def test_the_control_the_environment_alone_does_not_stop_a_local_push(self):
+        """Without the bare repository's own setting git does start it, even with the whole environment in place: the
+        reason for QUIET_BARE, and proof that the two tests above can fail."""
+        with tempfile.TemporaryDirectory(prefix="pai-gi-") as d:
+            started = push_maintenance_children(hermetic_env(), d, quiet=False)
+        self.assertTrue(started, "this git starts no `maintenance run --auto` after a local push: the tests above prove nothing here")
+        self.assertIn("--auto", started[0])
+
+
+class EveryBareRepository(unittest.TestCase):
+    """Every file that makes a bare repository also turns the maintenance off in it."""
+    SHELL = ("swarm/tests/run_tests.sh", "tools/real_agent_smoke.sh")
+
+    def files(self):
+        for top in ("tests", os.path.join("swarm", "tests"), "tools"):
+            for dirpath, _, names in os.walk(os.path.join(ROOT, top)):
+                for n in names:
+                    if n.endswith(".py") and n != "test_git_isolation.py":
+                        yield os.path.join(dirpath, n)
+
+    def test_no_python_file_makes_a_bare_repository_and_leaves_its_maintenance_on(self):
+        problems, made = [], 0
+        for path in self.files():
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if "--bare" in text:
+                made += 1
+                problems += bare_without_quiet(text, os.path.relpath(path, ROOT))
+        self.assertEqual(problems, [])
+        self.assertGreaterEqual(made, 10)  # it did find them
+
+    def test_no_shell_script_does_either(self):
+        for rel in self.SHELL:
+            with self.subTest(script=rel):
+                with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn("--bare", text)
+                self.assertIn("receive.autogc", text.split("--bare", 1)[1])
+
+    def test_the_scanner_sees_a_bare_repository_that_is_left_alone(self):
+        loud = "def f():\n    run(['git', 'init', '-q', '--bare', p])\n"
+        self.assertEqual(len(bare_without_quiet(loud, "a.py")), 1)
+        self.assertIn("a.py line 2 (f)", bare_without_quiet(loud, "a.py")[0])
+        self.assertEqual(bare_without_quiet(loud + "    quiet_bare(p)\n"), [])
+        self.assertEqual(bare_without_quiet(loud + "    helpers.quiet_bare(p)\n"), [])
+        self.assertEqual(bare_without_quiet(loud + "    git(p, 'config', 'receive.autogc', 'false')\n"), [])
+        self.assertEqual(bare_without_quiet(loud + "    for k, v in QUIET_BARE:\n        pass\n"), [])
+        other = loud + "def g():\n    quiet_bare(p)\n"  # another function's call does not cover f
+        self.assertEqual(len(bare_without_quiet(other)), 1)
+
+    def test_the_tools_write_the_same_settings_as_the_helpers(self):
+        for n in ToolsThatBuildRepositories.TOOLS:
+            with self.subTest(tool=n):
+                with open(os.path.join(ROOT, "tools", n), encoding="utf-8") as f:
+                    tree = ast.parse(f.read())
+                consts = [x.value for x in tree.body if isinstance(x, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == "QUIET_BARE" for t in x.targets)]
+                self.assertEqual(len(consts), 1, "one QUIET_BARE at module level")
+                self.assertEqual(ast.literal_eval(consts[0]), helpers.QUIET_BARE)
+
+    def test_the_shell_smoke_writes_the_same_settings(self):
+        with open(os.path.join(ROOT, "tools", "real_agent_smoke.sh"), encoding="utf-8") as f:
+            text = f.read().split("--bare", 1)[1]
+        for key, value in helpers.QUIET_BARE:
+            self.assertIn("%s=%s" % (key, value), text.split("\n\n", 1)[0])
 
 
 @needs_git

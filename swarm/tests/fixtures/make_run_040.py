@@ -37,6 +37,7 @@ def setup_repo(root, env):
     def git(*a, cwd=None):
         subprocess.run(["git"] + list(a), cwd=cwd, env=env, check=True, capture_output=True)
     git("init", "-q", "--bare", "-b", "main", os.path.join(root, "origin.git"))
+    git("-C", os.path.join(root, "origin.git"), "config", "receive.autogc", "false")  # the env does not reach a push's receive-pack
     repo = os.path.join(root, "repo")
     git("init", "-q", "-b", "main", repo)
     with open(os.path.join(repo, "README.md"), "w") as f:

@@ -19,6 +19,7 @@ setup() {
   rm -rf "$T/repo" "$T/origin.git" "$T/vault" "$T/fake.log" "$T/home"
   mkdir -p "$T/repo/src/api" "$T/repo/src/web" "$T/repo/docs" "$T/vault/Tasks"
   git init -q --bare -b main "$T/origin.git"
+  git -C "$T/origin.git" config receive.autogc false  # a push into it must not start `git maintenance` (the env does not reach receive-pack)
   (cd "$T/repo" && git init -q -b main && git config user.email t@t && git config user.name t \
      && echo hi > README.md && git add -A && git commit -qm init \
      && git remote add origin "$T/origin.git" && git push -q origin main)

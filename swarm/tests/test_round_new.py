@@ -16,7 +16,7 @@ SWARM = os.path.dirname(HERE)
 sys.path.insert(0, SWARM)
 sys.path.insert(0, os.path.dirname(SWARM))
 import round as rnd  # noqa: E402
-from helpers import GIT_ISOLATION  # noqa: E402
+from helpers import GIT_ISOLATION, quiet_bare  # noqa: E402
 
 URL = "https://github.com/Acme/widget.git"
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -62,6 +62,7 @@ class RoundFixture(unittest.TestCase):
         self.addCleanup(self._restore)
         self.bare = os.path.join(self.tmp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True)
+        quiet_bare(self.bare)
         seed = os.path.join(self.tmp, "seed")
         subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
         with open(os.path.join(seed, "README.md"), "w") as f:

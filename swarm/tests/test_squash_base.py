@@ -408,6 +408,7 @@ class SquashBase(unittest.TestCase):
         self.stacked()
         bare = os.path.join(self.tmp, "bare.git")
         subprocess.run(["git", "clone", "-q", "--bare", self.repo, bare], check=True, env=self.env)
+        helpers.quiet_bare(bare)
         best = self.plan(repo=bare)["candidates"][0]
         self.assertEqual((best["upstream"], best["prediction"]["available"]), (self.b, True))
         self.assertTrue(any("not a worktree" in w for w in best["warnings"]), best["warnings"])
@@ -539,6 +540,7 @@ class SquashBase(unittest.TestCase):
         """A clone of the stacked repository that has no blobs but main's: the promisor is the original."""
         origin = os.path.join(self.tmp, "origin.git")
         subprocess.run(["git", "clone", "-q", "--bare", self.repo, origin], check=True, env=self.env)
+        helpers.quiet_bare(origin)
         self.git_in(origin, "config", "uploadpack.allowFilter", "true")
         self.git_in(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
         clone = os.path.join(self.tmp, "clone")

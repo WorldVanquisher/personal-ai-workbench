@@ -58,8 +58,27 @@ os.environ.setdefault("PAI_JEV_USAGE_LOG", os.devnull)
 # per-variable GIT_CONFIG_GLOBAL below), and no automatic maintenance. A `git commit` otherwise starts
 # `git maintenance run --auto --quiet --detach`, a detached process that can outlive the test and its folder.
 # GIT_CONFIG_COUNT is git's own way to set configuration from the environment (git 2.31 or newer).
+#
+# The environment is NOT enough for a push to a local bare repository: git runs `receive-pack` there as a child
+# in the bare repository, and a local transport does not pass on the repository-scoped variables (GIT_CONFIG_COUNT
+# and its KEY/VALUE pairs, GIT_CONFIG_PARAMETERS, which is `git -c`) to it; measured with trace2 on git 2.56, a push
+# started one `git maintenance run --auto --quiet --detach` each time, and none once the bare repository itself said
+# `receive.autogc false`. So every bare repository a test makes also carries QUIET_BARE in its own configuration
+# (`quiet_bare`, below), which receive-pack does read. swarm/tests/test_git_isolation.py counts the maintenance
+# processes of a push and scans every file that makes a bare repository.
 GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
                  "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+
+# Written into the configuration of every bare repository a test makes (see the note above GIT_ISOLATION):
+# `receive.autogc` is what `receive-pack` asks about after a push; the other two are the same two as GIT_ISOLATION.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
+
+def quiet_bare(path):
+    """Turn the automatic maintenance off in the bare repository at PATH itself: a push into it starts none."""
+    for key, value in QUIET_BARE:
+        subprocess.run(["git", "-C", path, "config", key, value], check=True, env=hermetic_env(), capture_output=True)
 
 
 def default_signals():
@@ -141,6 +160,7 @@ class Fixture(unittest.TestCase):
         for d in (self.root, self.ctl, self.cfg, self.vault):
             os.makedirs(d)
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True, env=hermetic_env())
+        quiet_bare(self.origin)
         subprocess.run(["git", "init", "-q", "-b", "main", self.upstream], check=True, env=hermetic_env())
         git(self.upstream, "remote", "add", "origin", self.origin)
         self.c0 = commit(self.upstream, "README.md", "hello\n", "init")

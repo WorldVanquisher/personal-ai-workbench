@@ -538,6 +538,7 @@ class Repositories(WB):
         self.assertIn("already exists and pai did not create it", p.stdout)
         other = os.path.join(self.tmp, "other.git")
         subprocess.run(["git", "clone", "-q", "--bare", self.origin, other], check=True)
+        helpers.quiet_bare(other)
         p = self.pai("run", "--repo", "file://" + other, "--checkout-dir", dest, "--workers", "1", "--agent", "codex",
                      "--yes", cwd=out)
         self.assertEqual(p.returncode, 1)
