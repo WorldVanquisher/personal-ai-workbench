@@ -343,17 +343,37 @@ REFUSE_REASONS = 3  # reasons listed at the end of a run
 REFUSE_CUT = 120  # characters of one reason
 REFUSE_HEAD = 400  # where in a result the refusal wording must start
 REFUSE_KINDS = ("guard", "permission", "classifier")
+# What counts as a value after a bare secret word (`password hunter2`, `secret: abc123`): a quoted string, or a word with a
+# digit or a symbol in it. Plain words are not (`the secret store`, `password policy`, `a secret: is`).
+_VALUE = r"""(?:"[^"]*"|'[^']*'|(?=[^\s,;)}\]]*[0-9@#$%^&*!+~_])[^\s,;)}\]]+)"""
+_QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
+_SECRET_WORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key)"
 _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
                       # an HTTP header that carries a credential (the whole value, a scheme word included)
                       r"\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest)\s+)?\S+|"
                       r"\b(?:x-api-key|api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*\S+|"
                       r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|"
-                      # a password or a secret named in words, and the option forms (--token X, --password=X)
-                      r"""\b(?:password|passwd|passphrase|secret)\b["']?\s*[:=]?\s*(?:"[^"]*"|'[^']*'|\S+)|"""
-                      r"""--(?:[a-z-]*(?:token|password|passwd|secret|api-?key)[a-z-]*)(?:[=\s]+(?:"[^"]*"|'[^']*'|\S+))?|"""
+                      # a secret word, its opening quote and its separator, and the value: `password=x`, JSON `"password": "x"`
+                      r"""["']?\b""" + _SECRET_WORD + r"""\b["']?\s*=\s*""" + _QUOTED_OR_WORD + "|"
+                      r"""["']?\b""" + _SECRET_WORD + r"""\b["']?\s*:\s*""" + _VALUE + "|"
+                      # `password hunter2`, `secret "a b"`: only a value-like thing after it, never a word of free text
+                      r"\b(?:password|passwd|passphrase|secret)\s+" + _VALUE + "|"
+                      # the option forms: --token X, --password=X, --password "a b c" (a following flag is not a value)
+                      r"""--(?:[a-z-]*(?:token|password|passwd|secret|api-?key)[a-z-]*)(?:=""" + _QUOTED_OR_WORD
+                      + r"""|\s+(?:"[^"]*"|'[^']*'|[^\s-]\S*))?|"""
+                      # curl -u user:pw, --user user:pw (the colon is what makes it a credential)
+                      r"""(?:(?<=\s)|^)(?:-u|--user|--proxy-user)(?:=|\s+)(?:"[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:'"]+:\S+)|"""
                       # a URL with a user and a password: scheme://user:pw@host
                       r"\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@\S*")
+# mysql -pSECRET: the password stuck to -p (with a space after -p it is only a prompt); only where the line names such a client
+_PASSWORD_STUCK = re.compile(r"(?i)(\b(?:mysql|mysqldump|mysqladmin|mysqlcheck|mariadb|mariadb-dump)\b[^\n|;&]*?\s)-p(?=[^\s-])\S+")
+
+
+def mask_secrets(text):
+    """`text` with credentials in the shapes a command line, a header, a URL or a JSON body carries them replaced by
+    [redacted]. A secret word alone (`reading the secret store is not allowed`) stays: only a key with a value-like thing."""
+    return _PASSWORD_STUCK.sub(r"\1[redacted]", _KEYLIKE.sub("[redacted]", text))
 
 
 def _result_text(block):
@@ -383,7 +403,7 @@ def refusal_of(text):
         if not m or "has been denied" not in text:
             return None
         kind, reason = "permission", "Permission to use %s has been denied (command not shown)" % m.group(1)
-    reason = _KEYLIKE.sub("[redacted]", (reason.strip().splitlines() or [""])[0].strip())
+    reason = mask_secrets((reason.strip().splitlines() or [""])[0].strip())
     return kind, reason[:REFUSE_CUT]
 
 
@@ -496,9 +516,15 @@ def headless_of(cfg):
     return table
 
 
+def rule_shape_ok(x):
+    """A permission rule launch takes: a string that is not blank and does not begin with "-" (tested as written, not
+    stripped: " -x" passes). pai/doctor.py `_rule_shape_ok` is a copy; tests/test_doctor_headless.py keeps them equal."""
+    return isinstance(x, str) and bool(x.strip()) and not x.startswith("-")
+
+
 def allowed_of(cfg):
     rules = headless_of(cfg).get("allowed_tools") or []
-    if not isinstance(rules, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in rules):
+    if not isinstance(rules, list) or not all(rule_shape_ok(x) for x in rules):
         raise rnd.RoundError("[headless] allowed_tools in round.toml: a list of Claude Code permission rules")
     for x in rules:
         if x.strip() in BROAD_RULES:
@@ -509,7 +535,7 @@ def allowed_of(cfg):
 def deny_of(cfg):
     """DENY plus the owner's `[headless] disallowed_tools`: appended, never removing a built-in rule."""
     extra = headless_of(cfg).get("disallowed_tools") or []
-    if not isinstance(extra, list) or not all(isinstance(x, str) and x.strip() and not x.startswith("-") for x in extra):
+    if not isinstance(extra, list) or not all(rule_shape_ok(x) for x in extra):
         raise rnd.RoundError("[headless] disallowed_tools in round.toml: a list of Claude Code permission rules")
     return list(DENY) + [x for x in extra if x not in DENY]
 
@@ -537,11 +563,45 @@ def mcp_of(cfg):
     return path
 
 
+def _split_rule(x):
+    """("Tool", "content" or None, content ends in ":*") of a rule written `Tool` or `Tool(content)` or `Tool(prefix:*)`."""
+    x = x.strip()
+    if "(" not in x or not x.endswith(")"):
+        return x, None, False
+    tool, _, body = x[:-1].partition("(")
+    star = body.endswith(":*")
+    return tool.strip(), body[:-2] if star else body, star
+
+
+def denied_by(rule, denied):
+    """The deny rule that makes this allow rule do nothing, or None: the same text; a bare `Tool` deny (all of that tool);
+    or a `Tool(prefix:*)` deny whose prefix is the allow rule's whole content or the front of it up to a space
+    (`Bash(curl:*)` covers `Bash(curl https://x:*)` and `Bash(curl)`, not `Bash(curlx:*)`). An allow rule wider than the deny
+    (`Bash(curl:*)` against `Bash(curl https://x:*)`) is not covered: part of it still works."""
+    if rule in denied:
+        return rule
+    tool, content, _ = _split_rule(rule)
+    for d in denied:
+        dtool, dcontent, dstar = _split_rule(d)
+        if dtool != tool:
+            continue
+        if dcontent is None:
+            return d
+        if dstar and content is not None and (content == dcontent or content.startswith(dcontent + " ")):
+            return d
+    return None
+
+
 def permission_lines(ln, mode, rules, denied=DENY):
     """What the launch preview says about permissions, so a lane that cannot run anything is seen before it costs money.
-    A rule that is also on the deny list is marked: claude lets a deny rule win, so that allow does nothing."""
+    A rule that is also on the deny list, or narrower than a deny rule's prefix, is marked: claude lets a deny rule win,
+    so that allow does nothing."""
     if rules:
-        shown = ["%s (also denied: no effect)" % x if x in denied else x for x in rules]
+        shown = []
+        for x in rules:
+            d = denied_by(x, denied)
+            shown.append(x if d is None else "%s (also denied: no effect)" % x if d == x else
+                         "%s (covered by deny %s: no effect)" % (x, d))
         return ["  allow    %d rule(s) from round.toml [headless] allowed_tools: %s" % (len(rules), ", ".join(shown))]
     if mode == "auto":
         return []
@@ -741,7 +801,20 @@ def end_lines(entry, cost, h):
     return lines
 
 
+def check_timing(a):
+    """--timeout above 0 and --grace 0 or more, both finite numbers (None: the default): a RoundError, before anything is
+    started, for a value that would end the run at once or never (--timeout -1, --timeout 0, --grace -5, nan, inf)."""
+    for flag, val, lo in (("--timeout", getattr(a, "timeout", None), "above 0"), ("--grace", getattr(a, "grace", None), "0 or more")):
+        if val is None:
+            continue
+        ok = not isinstance(val, bool) and isinstance(val, (int, float)) and val == val and abs(val) != float("inf") \
+            and (val > 0 if flag == "--timeout" else val >= 0)
+        if not ok:
+            raise rnd.RoundError("%s %r: a number of seconds, %s; nothing was started" % (flag, val, lo))
+
+
 def launch(r, ln, a, cfg, log):
+    check_timing(a)
     if a.write:
         round_pause.refuse(r, "pai round launch --headless --write")
     if a.no_guard:
@@ -756,8 +829,6 @@ def launch(r, ln, a, cfg, log):
     budget, budget_from = budget_of(a, cfg)
     grace = getattr(a, "grace", None)
     grace = DEFAULT_GRACE if grace is None else grace
-    if isinstance(grace, bool) or not isinstance(grace, (int, float)) or not 0 <= grace < float("inf"):
-        raise rnd.RoundError("--grace %r: a number of seconds, 0 or more" % (grace,))
     log("pai round launch %s --headless%s" % (ln["name"], "" if a.write else "  (preview: add --write)"))
     round_pause.preview_note(r, "launch --headless --write", log)
     add_dirs, l2_refused = rl.l2_gate(r, ln, log, a.allow_stale_l2)
@@ -955,6 +1026,7 @@ def detach(r, ln, a, cfg, log):
     input /dev/null, output in <work_dir>/headless/<time>.detach.log), and return once it holds the lane's lock and has
     written its heartbeat. Refused before it starts (pause, lock, budget, L2, prompt sha...): the refusal is printed, the
     exit code is the run's own, no process is left. `pai round wait LANE` waits for it."""
+    check_timing(a)
     if not r.get("_path"):
         raise rnd.RoundError("--detach needs a ROUND.json on disk")
     folder = os.path.join(ln["work_dir"], "headless")
@@ -1063,6 +1135,7 @@ def batch(r, names, a, cfg, log):
     the other, each as `--detach` of one lane does (its own lock, budget, pause and L2 check run again in its own
     process); one that fails then does not stop the others: those that started keep running, the output says which did
     not (exit 1). Ends with the `pai round wait` line for the lanes that started."""
+    check_timing(a)
     if len(set(names)) != len(names):
         raise rnd.RoundError("a lane is named twice (%s); nothing was started" % ", ".join(names))
     if not r.get("_path"):

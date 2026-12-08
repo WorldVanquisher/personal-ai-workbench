@@ -223,6 +223,12 @@ def check_config(r, path, only=None):
 BROAD_ALLOW_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
 
 
+def _rule_shape_ok(x):
+    """Same judgment as swarm/round_headless.rule_shape_ok (doctor does not import swarm): not blank, and the text as
+    written does not begin with "-" (" -x" passes, as it does in launch). A test keeps the two equal."""
+    return bool(x.strip()) and not x.startswith("-")
+
+
 def _rule_problems(r, rpath, table):
     """[headless] allowed_tools / disallowed_tools: what launch refuses (empty, starting with "-"; a broad allow rule).
     A wrong type is reported by config.check_file already."""
@@ -233,7 +239,7 @@ def _rule_problems(r, rpath, table):
         for x in rules:
             if not isinstance(x, str):
                 continue
-            if not x.strip() or x.startswith("-"):
+            if not _rule_shape_ok(x):
                 r.problem(f"[headless] {key}: {x!r} is not a permission rule (not empty, not starting with '-')",
                           f"fix or remove it in {rpath}")
             elif key == "allowed_tools" and x.strip() in BROAD_ALLOW_RULES:

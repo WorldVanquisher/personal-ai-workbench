@@ -84,6 +84,25 @@ class HeadlessDoctor(base.StrictDoctor):
         import round_headless
         self.assertEqual(tuple(base.doctor.BROAD_ALLOW_RULES), tuple(round_headless.BROAD_RULES))
 
+    def test_doctor_and_launch_judge_the_shape_of_a_rule_alike(self):  # F4: " -x" included, in both keys, both directions
+        sys.path.insert(0, str(base.ROOT / "swarm"))
+        import round_headless
+        samples = ["Bash(go test:*)", "-x", "--x", " -x", "\t-x", "- x", "", " ", "\n", "x-", "Bash( -x)"]
+        for x in samples:
+            self.assertEqual(base.doctor._rule_shape_ok(x), round_headless.rule_shape_ok(x), repr(x))
+        for key in ("allowed_tools", "disallowed_tools"):
+            for x in samples:
+                self.headless("%s = [%s]\n" % (key, json.dumps(x)))
+                code, out = self.doctor("practice")
+                try:
+                    round_headless.allowed_of({"headless": {key: [x]}}) if key == "allowed_tools" else \
+                        round_headless.deny_of({"headless": {key: [x]}})
+                    launch_ok = True
+                except round_headless.rnd.RoundError:
+                    launch_ok = False
+                self.assertEqual(code == 0, launch_ok, (key, x, out))
+                self.edit(self.paths["round"], "\n[headless]\n%s = [%s]\n" % (key, json.dumps(x)), "")
+
     def test_there_is_no_switch_for_strict(self):
         self.headless("strict_mcp_config = false\n")
         code, out = self.doctor("practice")

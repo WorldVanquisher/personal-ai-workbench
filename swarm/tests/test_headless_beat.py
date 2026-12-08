@@ -228,6 +228,19 @@ class Run(L2Fixture):
         row = json.loads(out)["lanes"][0]
         return row["headless"], out
 
+    def test_status_with_a_headless_that_is_not_a_table_in_round_toml_shows_the_default_and_says_so(self):
+        for bad in ("headless = 5\n", 'headless = "x"\n', "headless = [1]\n", "headless = true\n"):
+            with open(self.config, "w") as f:
+                f.write(bad)
+            code, out, err = self.run_round("status", self.file, "--json")
+            self.assertEqual(code, 0, bad + out + err)
+            self.assertNotIn("Traceback", err)
+            row = json.loads(out)["lanes"][0]
+            self.assertIn("[headless]", row["quiet_problem"], bad)
+            code, out, err = self.run_round("status", self.file)
+            self.assertEqual(code, 0, bad + out + err)
+            self.assertNotIn("Traceback", err)
+
     def test_status_shows_the_run_a_pause_and_the_end(self):
         self.behave(sleep=9, err="claude started")
         p, beat = self.start("--timeout", "100")

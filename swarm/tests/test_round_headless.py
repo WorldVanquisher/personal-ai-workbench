@@ -15,6 +15,7 @@ sys.path.insert(0, HERE)
 from test_round_l2 import L2Fixture, read_text  # noqa: E402
 from test_round_new import needs_git, rnd  # noqa: E402
 import round_collect  # noqa: E402
+import round_headless  # noqa: E402
 
 FAKE = '''#!%s
 import json, os, signal, subprocess, sys, time
@@ -375,6 +376,35 @@ class Headless(L2Fixture):
         self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
         code, out, err = self.go_cfg('[headless]\nallowed_tools = ["Bash(go test:*)"]\n')
         self.assertNotIn("also denied", out)
+
+    def test_an_allow_rule_narrower_than_a_deny_prefix_is_marked_and_a_wider_or_unrelated_one_is_not(self):  # F5
+        deny = ("WebFetch", "Bash(curl:*)", "Bash(env)", "Bash(rm -rf /:*)")
+        covered = {"Bash(curl https://x:*)": "Bash(curl:*)", "Bash(curl)": "Bash(curl:*)", "Bash(curl -s https://x)": "Bash(curl:*)",
+                   "WebFetch(domain:example.com)": "WebFetch"}
+        free = ["Bash(curlx:*)", "Bash(go test:*)", "Bash(curl)x", "Bash(env FOO=1:*)", "Read(curl:*)", "Bash", "Bash(rm -rf /tmpx:*)",
+                "Bash(c:*)", "Bash(rm -rf /tmp/x:*)"]  # the last: not claimed, whether a prefix ending in "/" runs on is claude's
+        for rule, d in covered.items():
+            self.assertEqual(round_headless.denied_by(rule, deny), d, rule)
+        for rule in free:
+            self.assertIsNone(round_headless.denied_by(rule, deny), rule)
+        self.assertEqual(round_headless.denied_by("Bash(curl:*)", deny), "Bash(curl:*)")
+        lines = round_headless.permission_lines({}, "default", list(covered) + free + ["Bash(curl:*)"], deny)
+        self.assertEqual(len(lines), 1)
+        for rule, d in covered.items():
+            self.assertIn("%s (covered by deny %s: no effect)" % (rule, d), lines[0])
+        self.assertIn("Bash(curl:*) (also denied: no effect)", lines[0])
+        for rule in free:
+            self.assertNotIn("%s (" % rule, lines[0])
+        # through the launch preview, with the built-in deny list; the command line carries the rules as written
+        body = '[headless]\nallowed_tools = ["Bash(go test:*)", "Bash(curl https://x:*)"]\n'
+        code, out, err = self.go_cfg(body)
+        self.assertEqual(code, 0, out + err)
+        allow = [x for x in out.splitlines() if x.startswith("  allow ")]
+        self.assertIn("Bash(curl https://x:*) (covered by deny Bash(curl:*): no effect)", allow[0])
+        self.assertNotIn("Bash(go test:*) (", allow[0])
+        self.assertEqual(self.go_cfg(body, "--write")[0], 0)
+        groups = self.argv_groups(self.calls()[-1]["argv"])[0]
+        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl https://x:*)"])
 
     def test_the_window_launch_is_not_changed(self):
         import round_launch

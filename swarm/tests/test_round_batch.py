@@ -167,6 +167,27 @@ class Batch(L2Fixture):
             folder = os.path.join(ln["work_dir"], "headless")
             self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], [])
 
+    def test_a_timeout_or_grace_that_cannot_be_right_is_refused_before_anything_starts(self):
+        """F2: --timeout -1 / 0 / nan / inf and --grace -1 / nan / inf: exit 2, nothing started, for one lane in the
+        foreground, one lane with --detach, and several lanes (all or none)."""
+        bads = (("--timeout", "-1"), ("--timeout", "0"), ("--timeout", "nan"), ("--timeout", "inf"),
+                ("--grace", "-1"), ("--grace", "nan"), ("--grace", "inf"))
+        for flag, val in bads:
+            for lanes, extra in ((("alpha",), ()), (("alpha",), ("--detach",)), (("alpha", "beta"), ("--detach",))):
+                with self.subTest(flag=flag, val=val, lanes=lanes, extra=extra):
+                    code, out, err = self.batch(*lanes, extra=(*extra, flag, val))
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn("%s %r" % (flag, float(val)), err)
+                    self.assertIn("nothing was started", err)
+                    self.assertNotIn("Traceback", err)
+                    self.assertEqual(self.calls(), 0)
+                    for n in lanes:
+                        self.assertFalse(os.path.exists(os.path.join(self.lane(n)["work_dir"], "headless")), n)
+        # a value that is fine still starts (and the check does not touch the default)
+        self.behave(sleep=0)
+        code, out, err = self.batch("alpha", "beta", extra=("--detach", "--timeout", "60", "--grace", "0"))
+        self.assertEqual(code, 0, out + err)
+
     def test_an_unknown_lane_and_a_lane_named_twice_start_nothing(self):
         code, out, err = self.batch("alpha", "nosuch")
         self.assertEqual(code, 2, out + err)
@@ -322,6 +343,39 @@ class Batch(L2Fixture):
         self.assertNotIn("SECRET-COMMAND", text)
         self.assertEqual(ev["refused"]["guard"], 1)
         self.assertIn("refused  guard 1, permission 1, classifier 0", out)
+
+    def test_secrets_in_the_shapes_of_the_12_08_review_are_masked_behind_a_real_hook_prefix_and_plain_words_are_kept(self):
+        """F3 (roundminorrev #3, #5). The refusal text as claude writes it: a hook command line of 400-700 characters, then
+        the guard's words. Fake values only. Masked: a key (or option) and a value-like thing; kept: free text."""
+        hook = "[/usr/bin/python3 -B /home/u/pai-run/swarm/round_guard.py bash --root /home/u/workers/R/lane" + " --extra /x" * 55 + "]"
+        self.assertTrue(400 <= len(hook) <= 700, len(hook))
+        masked = {
+            """curl -d '{"password": "fakejson1234"}' x""": ("fakejson1234",),
+            """echo {"secret":"fakejson5678","a":1}""": ("fakejson5678",),
+            """login --password "fake a b c" next""": ("fake a b c", "a b c"),
+            """login --password 'fake d e f' next""": ("d e f",),
+            "curl -u fakeuser:fakepw1234 https://h.example/x": ("fakepw1234",),
+            "curl --user fakeuser:fakepw2345 https://h.example/x": ("fakepw2345",),
+            """curl -u "fake user:fakepw 3456" x""": ("fakepw 3456",),
+            "mysql -u root -pFAKESECRET99 -h db": ("FAKESECRET99",),
+            "mysqldump -pFAKESECRET98 db": ("FAKESECRET98",),
+            "secret: fakeval12": ("fakeval12",),
+            "token=fakeval34 run": ("fakeval34",),
+        }
+        for text, secrets in masked.items():
+            real = "PreToolUse:Bash hook error: %s: pai-swarm guard: cannot tell where this command writes (%s)" % (hook, text)
+            kind, reason = round_headless.refusal_of(real)
+            self.assertEqual(kind, "guard", text)
+            self.assertIn("[redacted]", reason, text)
+            for secret in secrets:
+                self.assertNotIn(secret, reason, text)
+        kept = ["reading the secret store is not allowed", "the password policy is documented", "no token is needed here",
+                "a secret: is not allowed", "passwd: file /etc/passwd is outside the task's paths", "mkdir -p /a/b is fine",
+                "mysql -p fakedb asks for the password itself", "find . -perm 644 -print", "curl -u only with a colon: -u x"]
+        for text in kept:
+            real = "PreToolUse:Bash hook error: %s: pai-swarm guard: %s" % (hook, text)
+            self.assertEqual(round_headless.refusal_of(real)[1][:len(text)], text[:round_headless.REFUSE_CUT], text)
+        self.assertEqual(round_headless.mask_secrets("--token --other"), "[redacted] --other")  # the flag after it is kept
 
     def test_a_guard_refusal_behind_a_long_hook_command_line_is_counted(self):
         """The shape of a real run (12-08): claude puts the hook's whole command line before the guard's words, 400-700

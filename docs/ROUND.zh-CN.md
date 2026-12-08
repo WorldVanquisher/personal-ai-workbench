@@ -402,12 +402,12 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 预算 | 必须给：`--max-budget-usd N`，或 round.toml 的 `[headless] max_budget_usd`；传给 claude。数字由 owner 定 |
 | 权限模式 | lane 的 `permission_mode`，否则 `acceptEdits`；绝不加绕过权限的参数 |
 | MCP | 总是 `--strict-mcp-config`，**没有关掉它的开关**：不加载任何 MCP 服务器，不管用户自己的 Claude 设置里配了什么。round.toml 的 `[headless] mcp_config = "/绝对/路径.json"`（owner 写的、只列允许的服务器的文件）会加 `--mcp-config` 指向这一个文件；文件不存在、不是 JSON、不是对象，就在启动任何东西之前拒绝 |
-| deny 规则 | 总是 `--disallowedTools`，带内置的 20 条，和 NAS runner 一样：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合的规则不起作用（deny 优先），预览会标 `(also denied: no effect)`。**只管无头**：有窗口的 launch（owner 看着的）不变 |
+| deny 规则 | 总是 `--disallowedTools`，带内置的 20 条，和 NAS runner 一样：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合、或比 deny 的 `Tool(prefix:*)` 更窄的规则（`Bash(curl https://x:*)` 对 `Bash(curl:*)`）不起作用（deny 优先），预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)`；比 deny 更宽的规则不标。**只管无头**：有窗口的 launch（owner 看着的）不变 |
 | 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
-| `--timeout` | 默认 7200 秒，超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
-| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
+| `--timeout` | 默认 7200 秒；必须是大于 0 的有限数（`-1`、`0`、`nan`、`inf` 在开跑前就被拒，退出码 2；一次多条时一条都不开）；超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
+| `--grace` | 默认 30 秒（0 = 不等；负数或非有限数在开跑前就被拒，退出码 2）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
@@ -450,7 +450,7 @@ pai round wait [--timeout SECONDS]
 ```
 
 - 没有拒绝写 `0`。在加这项计数之前记下的运行没有 `refused`，也不打印这一行。
-- 列前 3 条原因，各截到 120 字。原因只取拒绝文本，不带命令（权限层的拒绝只写工具名）；像凭据的文字（`sk-...`、32 位以上的长串、`NAME_KEY=value`、`Authorization: Bearer ...` 等带凭据的头、`password ...`、`--token ...` 之类的选项、`scheme://user:pw@host`）换成 `[redacted]`。这只是读输出流的计数，不是第二道守卫；真 claude 拒绝文字的实际措辞没拿真 claude 验证过（只用替身）。
+- 列前 3 条原因，各截到 120 字。原因只取拒绝文本，不带命令（权限层的拒绝只写工具名）；像凭据的文字（`sk-...`、32 位以上的长串、`NAME_KEY=value`、`Authorization: Bearer ...` 等带凭据的头、键加像值的东西（`password=x`、JSON 的 `"password": "x"`、`password hunter2`、`secret: x`）、`--token ...` 之类的选项（带空格的引号值也算）、`curl -u user:pw`、`mysql -pSECRET`、`scheme://user:pw@host`）换成 `[redacted]`；只有词没有值的自由文字（`reading the secret store is not allowed`）原样保留。这只是读输出流的计数，不是第二道守卫；真 claude 拒绝文字的实际措辞没拿真 claude 验证过（只用替身）。
 - 轮次文件用 `--round-file F`，或以 `.json` 结尾 / 是轮次目录的参数，否则同其他命令用 `$PAI_ROUND` / 最新的打开的轮次。
 - **只用替身 claude 测过**，和无头运行本身一样。
 
