@@ -228,6 +228,64 @@ class Hardening(Repo):
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
+    @staticmethod
+    def slurp(path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def test_a_signal_ends_the_test_run_and_removes_the_copies(self):  # claims review R4, with real processes
+        import signal
+        base = self.commit("base", **{"calc.py": BUGGY, "test_calc.py": WEAK})
+        self.commit("fix: clamp", **{"calc.py": CALC, "test_calc.py": GUARD})
+        for sig, code in ((signal.SIGTERM, 143), (signal.SIGHUP, 129)):  # not SIGINT: a background shell starts us with it ignored
+            with self.subTest(signal=sig.name):
+                work = os.path.join(self.tmp, "work-" + sig.name)
+                mark = os.path.join(self.tmp, "mark-" + sig.name)
+                # the "test command": records its pid and where it is running, then waits for a long time
+                cmd = "sh -c 'echo $$ > %s; pwd >> %s; exec sleep 300'" % (mark, mark)
+                p = subprocess.Popen([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
+                                      "--range", base + "..HEAD", "--test-cmd", cmd, "--workdir", work, "--timeout", "120"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(self.env, TMPDIR=self.tmp))
+                child = None
+                self.addCleanup(p.kill)
+                try:
+                    deadline = time.time() + 30
+                    while time.time() < deadline and child is None:
+                        text = self.slurp(mark)
+                        if len(text.splitlines()) == 2:
+                            child = int(text.split()[0])
+                        else:
+                            time.sleep(0.05)
+                    self.assertIsNotNone(child, "the test command did not start")
+                    cwd = self.slurp(mark).splitlines()[1]
+                    self.assertTrue(cwd.startswith(os.path.realpath(work)), cwd)
+                    self.assertTrue(os.path.isdir(cwd))
+                    p.send_signal(sig)
+                    out, err = p.communicate(timeout=30)
+                    self.assertEqual(p.returncode, code, out + err)
+                    self.assertNotIn("Traceback", err)
+                    self.assertIn("interrupted", err)
+                    gone = False
+                    for _ in range(100):  # the killed child is a zombie of the reaper for a moment
+                        try:
+                            os.kill(child, 0)
+                        except ProcessLookupError:
+                            gone = True
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(gone, "the test command (pid %d) is still running" % child)
+                    self.assertEqual(os.listdir(work), [], "the folder this run made is removed")
+                    self.assertFalse(os.path.exists(cwd), "the test process is not left in a folder that stays behind")
+                finally:
+                    if child is not None:
+                        try:
+                            os.kill(child, signal.SIGKILL)  # only the pid this test recorded, and only if it is still there
+                        except ProcessLookupError:
+                            pass
+
     def test_a_test_that_writes_to_stderr_is_still_read(self):
         out = ("test_a (m.T.test_a) ... warning noise\nok\ntest_b (m.T.test_b)\ndoc line ... FAIL\n"
                "test_c (m.T.test_c) ... skipped 'x'\n")

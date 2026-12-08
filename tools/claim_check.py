@@ -33,7 +33,10 @@ deleting an assertion from the test that runs always "survives".
 
 Safe by construction: the repository is only read (git show / git archive); every experiment runs in a copy under a
 folder this run makes (--workdir, else a new temporary folder) which is removed by that exact path at the end; a test
-run that takes longer than --timeout has its own process group killed, and nothing else is signalled."""
+run that takes longer than --timeout has its own process group killed, and nothing else is signalled. SIGTERM and
+SIGHUP (a caller's time limit, a closed terminal) end the run the same way as Ctrl-C: the group of the test run that is
+going is killed, the folder this run made is removed, and the exit code is 128 plus the signal number (143, 129; Ctrl-C
+is 130). A second signal during that clean-up is ignored."""
 import argparse
 import ast
 import collections
@@ -62,6 +65,14 @@ FLIPS = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">", "is
          "not in": "in", "in": "not in"}
 OPERATOR = re.compile(rb"==|!=|<=|>=|<|>|\bis\s+not\b|\bnot\s+in\b|\bis\b|\bin\b")
 FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+class Interrupted(KeyboardInterrupt):
+    """A SIGTERM or SIGHUP, turned into the exception Ctrl-C raises, so that the one clean-up path serves all three."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
 
 
 class Failure(Exception):
@@ -538,6 +549,21 @@ def render(results, rng):
     return "\n".join(lines)
 
 
+def _catch_signals():
+    """Make SIGTERM and SIGHUP raise Interrupted once; the previous handlers are returned for putting back. Nothing is
+    changed outside the main thread (signal handlers can only be set there)."""
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    signals = (signal.SIGTERM, signal.SIGHUP)
+
+    def stop(signum, frame):
+        for s in signals:  # one is enough: the clean-up that follows must not be cut short by the next
+            signal.signal(s, signal.SIG_IGN)
+        raise Interrupted(signum)
+    return {s: signal.signal(s, stop) for s in signals}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="claim_check", description=__doc__.split("\n")[0])
     ap.add_argument("--repo", default=".")
@@ -560,12 +586,21 @@ def main(argv=None):
         lines = (int(m.group(1)), int(m.group(2)))
     opts = {"lines": lines, "test_cmd": a.test_cmd, "mutate": a.mutate, "max_mutants": a.max_mutants, "timeout": a.timeout,
             "workdir": a.workdir, "static": a.static}
+    old = _catch_signals()
     try:
         git(a.repo, "rev-parse", "--git-dir")
         results = run_range(a.repo, a.rng, opts)
     except (Failure, OSError) as e:
         print("claim_check: %s" % e, file=sys.stderr)
         return 2
+    except KeyboardInterrupt as e:  # run() has killed the test run's group and run_range() removed its folder
+        print("claim_check: interrupted%s; the copies were removed" % (
+            " (%s)" % signal.Signals(e.signum).name if isinstance(e, Interrupted) else ""), file=sys.stderr)
+        return 128 + (e.signum if isinstance(e, Interrupted) else signal.SIGINT)
+    finally:
+        for s, h in old.items():
+            if h is not None:
+                signal.signal(s, h)
     print(json.dumps(results, indent=1) if a.json else render(results, a.rng))
     return 1 if any(r["verdict"] == CONTRADICTED for r in results) else 0
 
