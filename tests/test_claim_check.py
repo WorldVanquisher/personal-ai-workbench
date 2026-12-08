@@ -261,6 +261,76 @@ class Hardening(Repo):
         self.assertEqual(sorted(r["subject"] for r in res), ["docs: words", "fix: clamp"])
 
 
+class ReviewGaps(Repo):
+    """Claims review R7: five behaviours that nothing guarded (found by putting each back by hand)."""
+
+    def test_no_static_skips_the_static_checks(self):  # E10
+        base = self.commit("base", **{"calc.py": BUGGY, "test_calc.py": WEAK})
+        vacuous = GUARD.replace("self.assertEqual(calc.limit(10), 10)", 'self.assertEqual(calc.NAME, "calc")')
+        self.commit("test: name", **{"test_calc.py": vacuous, "calc.py": CALC + 'NAME = "calc"\n'})
+        _, with_static = self.check(base)
+        self.assertTrue(any("constant-assertion" in c for c in with_static[0]["contradictions"]), with_static)
+        _, without = self.check(base, "--no-static")
+        self.assertFalse(any("constant-assertion" in c for c in without[0]["contradictions"]), without)
+        self.assertNotIn("constant-assertion", json.dumps(without))
+
+    def test_a_mutant_that_times_out_counts_as_killed(self):  # E11
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": WEAK})
+        self.commit("test: more", **{"test_calc.py": GUARD})
+        # a "test command" that runs the tests on the original file and hangs on every changed one
+        orig = os.path.join(self.tmp, "calc.orig")
+        shutil.copy(os.path.join(self.repo, "calc.py"), orig)
+        cmd = "sh -c 'if cmp -s calc.py %s; then python3 -m unittest {modules}; else sleep 60; fi'" % orig
+        started = time.time()
+        _, res = self.check(base, "--mutate", "calc.py", "--test-cmd", cmd, "--timeout", "4", "--max-mutants", "2")
+        self.assertLess(time.time() - started, 40)
+        self.assertEqual(sorted(m["outcome"] for m in res[0]["mutants"]), ["timeout", "timeout"], res)
+        self.assertEqual(res[0]["verdict"], "verified", res)
+        self.assertEqual(res[0]["contradictions"], [], res)
+        self.assertIn("2 killed, 0 survived", " ".join(res[0]["details"]))
+
+    def test_an_archive_member_outside_the_copy_is_refused(self):  # E12
+        import io
+        import tarfile
+        for name in ("../escape.txt", "/tmp/pai-claim-check-absolute.txt", "a/../../escape.txt"):  # publish-check: allow
+            with self.subTest(member=name):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w") as tf:
+                    info = tarfile.TarInfo(name)
+                    info.size = 2
+                    tf.addfile(info, io.BytesIO(b"hi"))
+                dest = os.path.join(self.tmp, "dest")
+                os.makedirs(dest, exist_ok=True)
+                with unittest.mock.patch.object(cc, "git", lambda *a, **k: buf.getvalue()):
+                    with self.assertRaises(cc.Failure):
+                        cc.extract(self.repo, "HEAD", dest)
+                self.assertEqual(os.listdir(dest), [])
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape.txt")))
+                self.assertFalse(os.path.exists("/tmp/pai-claim-check-absolute.txt"))  # publish-check: allow
+
+    def test_a_new_product_file_is_said_to_fail_by_import_error(self):  # E19
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": GUARD})
+        newtest = "import unittest\nimport extra\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(extra.one(), 1)\n"
+        self.commit("feat: extra", **{"extra.py": "def one():\n    return 1\n", "test_extra.py": newtest})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "verified", res)
+        self.assertTrue(any("an import error: the product file is new in this commit" in d for d in res[0]["details"]), res)
+        # and a change to a file that already existed is not described that way
+        self.commit("fix: clamp", **{"calc.py": CALC.replace("return 10", "return 10  # still ten"), "test_calc.py": GUARD + "\n# more\n"})
+        _, res = self.check(self.git("rev-parse", "HEAD~1"))
+        self.assertNotIn("import error", json.dumps(res))
+
+    def test_a_root_commit_has_nothing_to_compare_with(self):  # E23
+        self.commit("root", **{"calc.py": CALC, "test_calc.py": GUARD})
+        p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "claim_check.py"), "--repo", self.repo,
+                            "--range", "HEAD", "--json"], capture_output=True, text=True,
+                           env=dict(self.env, TMPDIR=self.tmp))  # a range that reaches back to the root commit
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual([(r["kind"], r["verdict"]) for r in res], [("root", "unverifiable")], res)
+        self.assertTrue(any("root commit" in d for d in res[0]["details"]), res)
+
+
 class Environment(unittest.TestCase):
     def test_pai_variables_do_not_reach_the_test_command(self):
         with unittest.mock.patch.dict(os.environ, {"PAI_ROUND_CONFIG": "x", "KEEP_ME": "y"}):
