@@ -15,6 +15,7 @@ detection is a PATH lookup only.
 import hashlib
 import json
 import os
+import stat
 import shutil
 import sys
 
@@ -243,6 +244,8 @@ def check_others(r, core_path=None, only=None):
             if isinstance(mcp, str) and mcp.strip():  # S1: a headless run is refused with a file it cannot read
                 mcp_path = os.path.expanduser(mcp)
                 try:
+                    if not stat.S_ISREG(os.stat(mcp_path).st_mode):
+                        raise OSError(0, "not a regular file")
                     with open(mcp_path, encoding="utf-8") as f:
                         ok = isinstance(json.load(f), dict)
                 except OSError as e:

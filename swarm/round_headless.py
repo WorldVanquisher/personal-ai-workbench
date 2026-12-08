@@ -398,6 +398,8 @@ def mcp_of(cfg):
         raise rnd.RoundError("[headless] mcp_config in round.toml: an absolute path (or ~/...) of a JSON file, got %r" % (path,))
     path = os.path.expanduser(path)
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):  # a FIFO would block the open: nothing was started, say so
+            raise OSError(0, "not a regular file")
         with open(path, "r", encoding="utf-8") as f:
             doc = json.load(f)
     except OSError as e:
