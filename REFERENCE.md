@@ -204,13 +204,24 @@ python3 -B tools/full_checks.py --repo . --base v1.0.0 --ref HEAD
 It exports the commit with `git archive` into a new folder, so uncommitted and untracked files play
 no part, and runs there, in a clean environment (an empty HOME and a short PATH): the publication
 check of `BASE..REF`, `tools/verify.py`, `tests/` and `swarm/tests` through
-`tools/strict_unittest.py`, `tests/` once more with a PATH without git, tmux, gh and uv, the command
-inventory examples, the agent smoke with the fake agent, the worktree rehearsal with its publish
+`tools/strict_unittest.py`, `tests/` once more with a PATH without git, tmux, gh and uv, the
+`env-matrix` step (below), the command inventory examples, the agent smoke with the fake agent, the worktree rehearsal with its publish
 step, the manual check and `git diff --check`. `--tests MODULE ...` runs extra test modules by name.
 Each step gets one line, `PASS`, `FAIL` or `SKIPPED` with the reason, and its own log; a skipped step
 was not checked. It exits 1 when a step failed or nothing was checked. `--only STEP`, `--skip STEP`,
 `--work DIR` and `--json` are described in `--help`. The repository is only read; nothing is pushed
 or published.
+
+**`env-matrix`:** every other step starts in a clean environment (the signals HUP, INT and TERM at their
+default action, no `TMPDIR`, a short PATH), which is right for them but means a test that passes only there is never
+caught. `env-matrix` takes the test modules of `tests/` and `swarm/tests/` that `BASE..REF` added or changed and
+runs each one through `tools/strict_unittest.py` in three environments that are not clean on purpose: `nohup`
+(SIGHUP, SIGINT and SIGQUIT ignored, output in a file, as with `nohup cmd &`), `tmpdir` (`TMPDIR` is a new folder
+outside the working folder, removed afterwards) and `nogit` (a PATH without git, tmux, gh and uv). It prints one
+line per environment, `PASS` or `FAIL` with the modules that failed, and keeps each run's log under
+`logs/env-matrix/`. A range that changed no test module is `SKIPPED` with that reason; `--env-matrix all` runs
+every module instead. A test that needs git or tmux has to skip itself when it is missing. A failure that depends
+on load or timing is not what this finds.
 
 **What `tools/bundle_smoke.py` checks**, on synthetic data:
 - each archive's checksum, and that the tar.gz and ZIP hold the same bytes;
