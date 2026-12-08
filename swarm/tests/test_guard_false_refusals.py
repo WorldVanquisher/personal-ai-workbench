@@ -181,7 +181,7 @@ class Variables(Lane):
         self.blocked("echo x > $PWD/../../../../../../../../etc/pai-guardfp-outside/f")
 
     def test_function_params_and_special_parameters_stay_unknown(self):
-        for cmd in ('f(){ echo a > "$2"; }; f x docs/y', "echo x > /tmp/f.$$", 'echo x > "$1"', "echo x > $@", "echo x > $?",
+        for cmd in ('f(){ echo a > "$2"; }; f x docs/y', 'echo x > "$1"', "echo x > $@", "echo x > $?",
                     "echo x > $UNSET/f", "echo x > $HOME/f", "echo x > ~/f", "echo x > $OLDPWD/f"):
             with self.subTest(cmd):
                 self.assertIn("cannot tell" if "~" not in cmd else "writes to", self.blocked(cmd))

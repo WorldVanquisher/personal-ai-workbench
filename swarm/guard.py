@@ -211,6 +211,12 @@ GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECT
 APPLY_SCRATCH_FLAGS = {"--check", "--stat", "--numstat", "--summary", "--apply", "-v", "--verbose", "-q", "--quiet", "-R",
                        "--reverse", "-z", "--ignore-space-change", "--ignore-whitespace", "--inaccurate-eof", "--recount",
                        "--no-add", "-"}
+# what may run before a `git apply` that is trusted: nothing else can make a link or a repository appear under the folder, or change
+# what `cd` or `git` mean (alias, builtin, command, ln, cp, tar, a script ...); an assignment of CDPATH, PATH, HOME and the like
+# also ends the trust (SCRATCH_ENV_NAMES)
+SCRATCH_OK_COMMANDS = {"cd", "git", "echo", "printf", "true", "false", ":", "test", "[", "ls", "cat", "diff", "wc", "grep", "head",
+                       "tail", "pwd", "mkdir", "rm", "date", "sleep"}
+SCRATCH_ENV_NAMES = re.compile(r"^(?:CDPATH|PATH|HOME|OLDPWD|PWD|IFS|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|GIT_\w*)=")
 APPLY_SCRATCH_PREFIX = ("--whitespace=", "--exclude=", "--include=")
 SEQUENCE_BREAKERS = {"(", ")", "|", "&", "|&", ";;", "$", "{", "}", "if", "then", "else", "elif", "fi", "for", "while", "until",
                      "do", "done", "case", "esac", "select", "function", "eval", "source", ".", "exec", "pushd", "popd", "coproc"}
@@ -263,25 +269,27 @@ def scratch_applies(command, root, allowed, cwd):
         else:
             cur.append(t)
     seq.append((cur, ";"))
-    here, table = cwd or root, {}
+    here, table, tainted = cwd or root, {}, False
     for words, sep in seq:
         if not words:
             continue
-        if words[0] in SEQUENCE_BREAKERS:
+        if words[0] in SEQUENCE_BREAKERS or SCRATCH_ENV_NAMES.match(words[0]) or re.search(r"\bCDPATH\b", words[0]):
             return set()
+        if not re.match(r"^[A-Za-z_]\w*=", words[0]) and words[0] not in SCRATCH_OK_COMMANDS:
+            tainted = True  # a program that may create a link, a .git or an alias: no `git apply` after it is trusted
         ops = [k for k, w in enumerate(words) if w and set(w) <= set("<>&|") ]
         plain = words[:ops[0]] if ops else words
         if plain[0] == "cd":
             operands = [w for w in plain[1:] if w != "--"]
             d = operands[0] if len(operands) == 1 else "~" if not operands else None
-            if d is None or d == "-" or "$" in d or sep == "||":
+            if d is None or d == "-" or "$" in d or sep == "||" or CD_UNTRACKED(d, command):
                 here = None
             elif here is not None or os.path.isabs(os.path.expanduser(d)):
                 here = os.path.join(here or "/", os.path.expanduser(d))
         elif plain[0] == "git" and plain[1:2] == ["apply"]:
             redirects_ok = all(words[k] == "<" or (words[k] == ">&" and k + 1 < len(words) and (words[k + 1].isdigit() or words[k + 1] == "-"))
                                for k in ops)
-            safe = (redirects_ok and _apply_args_ok(plain[1:]) and here is not None and not _in_git_repository(here)
+            safe = (not tainted and redirects_ok and _apply_args_ok(plain[1:]) and here is not None and not _in_git_repository(here)
                     and not check_edit_path(here, root, allowed, here))
             key = tuple(plain[1:])
             table[key] = table.get(key, True) and safe
@@ -537,6 +545,12 @@ def check_edit_path(file_path, root, allowed, cwd):
 # resolve (a variable it is not certain about, see below; a command substitution, an unknown `cd`)
 # is refused when the task has paths. It finds the targets of redirections and of the common file writers below; a program
 # that writes files on its own (a build tool, a script) is not inspected.
+
+def CD_UNTRACKED(d, command):
+    """A `cd` whose target the guard cannot follow: `~-` / `~+` / `~name` (the shell expands them to OLDPWD, PWD, a home), or any
+    cd at all when the command mentions CDPATH (a relative name is then looked up in other folders first)."""
+    return (d.startswith("~") and d != "~" and not d.startswith("~/")) or bool(re.search(r"\bCDPATH\b", command))
+
 
 PID_RE = re.compile(r"\$\$|\$PPID(?![A-Za-z0-9_])")
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
@@ -1103,7 +1117,7 @@ def check_write_targets(command, root, allowed, cwd):
     for t in targets:
         if isinstance(t, tuple):  # cd DIR
             d = t[1]
-            if d == "-" or "$" in d or "`" in d or cd_may_fail:
+            if d == "-" or "$" in d or "`" in d or cd_may_fail or CD_UNTRACKED(d, command):
                 here = None
             elif here is not None or os.path.isabs(os.path.expanduser(d)):
                 here = os.path.join(here or "/", os.path.expanduser(d))
