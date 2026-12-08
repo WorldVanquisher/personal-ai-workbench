@@ -216,12 +216,15 @@ or published.
 default action, no `TMPDIR`, a short PATH), which is right for them but means a test that passes only there is never
 caught. `env-matrix` takes the test modules of `tests/` and `swarm/tests/` that `BASE..REF` added or changed and
 runs each one through `tools/strict_unittest.py` in three environments that are not clean on purpose: `nohup`
-(SIGHUP, SIGINT and SIGQUIT ignored, output in a file, as with `nohup cmd &`), `tmpdir` (`TMPDIR` is a new folder
+(SIGHUP and SIGQUIT ignored, output in a file, as with `nohup cmd &`; SIGINT is ignored when the step starts and
+strict_unittest takes it back), `tmpdir` (`TMPDIR` is a new folder
 outside the working folder, removed afterwards) and `nogit` (a PATH without git, tmux, gh and uv). It prints one
 line per environment, `PASS` or `FAIL` with the modules that failed, and keeps each run's log under
 `logs/env-matrix/`. A range that changed no test module is `SKIPPED` with that reason; `--env-matrix all` runs
 every module instead. A test that needs git or tmux has to skip itself when it is missing. A failure that depends
-on load or timing is not what this finds.
+on load or timing is not what this finds, nor a change to product code that touches no test module (use
+`--env-matrix all`). A module that fails in all three environments is most likely not an environment problem:
+run it in a clean one first.
 
 **What `tools/bundle_smoke.py` checks**, on synthetic data:
 - each archive's checksum, and that the tar.gz and ZIP hold the same bytes;

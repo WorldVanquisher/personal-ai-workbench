@@ -30,14 +30,17 @@ env-matrix: every other step starts in a clean environment, so a test that only 
 caller's TMPDIR, a terminal, a SIGHUP that acts, or git on PATH) is never caught by them. This step gives the tests
 the opposite on purpose, one environment at a time, and runs `tools/strict_unittest.py DIR --pattern MODULE` for
 every module of tests/ and swarm/tests/ that BASE..REF added, copied, renamed or changed:
-  nohup   SIGHUP, SIGINT and SIGQUIT ignored (what `nohup cmd &` in a script gives) and the output a file
+  nohup   SIGHUP and SIGQUIT ignored (what `nohup cmd &` in a script gives; SIGINT too when the step starts, and
+          strict_unittest takes it back, as it does for any caller) and the output a file
   tmpdir  TMPDIR is a new folder outside WORK (made for the step, removed when it ends)
   nogit   a PATH without git, tmux, gh and uv, as in nogit-tests
 The report has one line per environment (PASS or FAIL, and the modules that failed); a module is run in each
 environment as its own process, so its failure is named. --env-matrix all runs every module of both folders
 instead (slow); with the default `changed`, a range that changed no test module is SKIPPED with that reason. A test
 that needs git or tmux must skip itself when it is missing, as the tests of this repository do; one that does not
-fails in `nogit` (that is the point). Not caught: a failure that depends on load or timing, not on the environment.
+fails in `nogit` (that is the point). Not caught: a failure that depends on load or timing, not on the environment;
+a change to product code that touches no test module (use --env-matrix all). A module that fails in all three
+environments is most likely not an environment problem: run it in a clean one first.
 
 Each step ends as PASS, FAIL or SKIPPED with the reason (a missing program or a tool the commit does not
 have, --only, --skip, no --tests). A failed step does not stop the others. A skipped step was not checked.
