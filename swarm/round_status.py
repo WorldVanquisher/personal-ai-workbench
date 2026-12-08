@@ -376,7 +376,10 @@ def quiet_after(cfg=None):
             cfg = rnd.load_config()[0]
         except Exception as e:  # noqa: BLE001  a status must not fail on its configuration
             return QUIET_AFTER_S, "round.toml not read: %s" % e
-    v = ((cfg or {}).get("headless") or {}).get("quiet_after_s")
+    table = (cfg or {}).get("headless")
+    if table is not None and not isinstance(table, dict):  # `headless = 5`: launch refuses it; a status must not crash on it
+        return QUIET_AFTER_S, "[headless] in round.toml is not a table: %d used" % QUIET_AFTER_S
+    v = (table or {}).get("quiet_after_s")
     if v is None:
         return QUIET_AFTER_S, None
     if not _num(v) or v <= 0:

@@ -175,6 +175,10 @@ class Folder(unittest.TestCase):
             sec, why = round_status.quiet_after({"headless": {"quiet_after_s": bad}})
             self.assertEqual(sec, 900)
             self.assertIn("quiet_after_s", why)
+        for bad in (5, "x", [1], True, 0, False, "", []):  # `headless = 5` in round.toml: no traceback, the default is used
+            sec, why = round_status.quiet_after({"headless": bad})
+            self.assertEqual(sec, 900, bad)
+            self.assertIn("[headless]", why)
 
 
 @needs_git
