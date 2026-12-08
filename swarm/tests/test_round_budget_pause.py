@@ -156,5 +156,45 @@ class BudgetPause(L2Fixture):
         self.assertNotIn("budget_pause", r)
 
 
+    def test_json_budget_with_no_write_does_not_pause(self):
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_to(cfg, 0.25, resume=False)
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.1", "--note", "rc", "--no-write")
+        code, out, err = self.run_round("--config", cfg, "budget", self.file, "--json", "--no-write")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["total_usd"], 0.35)
+        self.assertIsNone(round_pause.record(self.round()))
+
+    def test_the_line_is_recorded_not_the_total(self):
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_to(cfg, 0.25, resume=False)
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.1", "--note", "rc")
+        r = self.round()
+        self.assertEqual(r["budget_pause"]["threshold_usd"], 0.3)  # the line, so that this line is not fired twice
+        self.assertEqual(r["budget_pause"]["total_usd"], 0.35)
+
+    def test_a_pause_that_cannot_be_recorded_fails_the_launch_and_the_next_look_retries(self):
+        cfg = self.config("pause_at_usd = 0.2")
+        with mock.patch.object(round_pause, "pause", side_effect=rnd.RoundError("REFUSED: no lock")):
+            code, out, err = self.run_to(cfg, 0.25, resume=False)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT PAUSED", out)
+        self.assertIsNone(round_pause.record(self.round()))
+        code, out, err = self.run_round("--config", cfg, "budget", self.file)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(round_pause.record(self.round())["reason"], "budget")
+
+    def test_a_round_that_is_not_open_is_not_paused(self):
+        cfg = self.config("pause_at_usd = 0.2")
+        self.run_to(cfg, 0.1, resume=False)
+        d = self.round()
+        d["status"] = "closed"
+        rnd.write_atomic(self.file, rnd.dump_round(d))
+        code, out, err = self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.5", "--note", "x")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("NOT PAUSED", out)
+        self.assertIsNone(round_pause.record(self.round()))
+
+
 if __name__ == "__main__":
     unittest.main()
