@@ -459,7 +459,7 @@ pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
 
 `resume --write` 结束暂停，按记录的顺序打印每条 lane 按现在状态该跑的命令。它自己不启动、不发送任何东西：要哪条自己跑。它会列出停下指令发给过哪些 lane：还排着队的指令收不回来，那条 lane 仍可能在做完当前 Block 后停下；等它空闲了再发下一条消息。停住的 `status --watch` 在下一次计时到点时恢复刷新。
 
-两条命令都可以重复：暂停一个已经暂停的轮次（`--now` 又没有新东西可停时）、resume 一个没暂停的轮次，都什么也不写、不发。按 `budget` 的用量阈值自动暂停：没有实现。
+两条命令都可以重复：暂停一个已经暂停的轮次（`--now` 又没有新东西可停时）、resume 一个没暂停的轮次，都什么也不写、不发。由预算线写下的暂停（见 `pai round budget`）在 `pause.reason` 里记 `"budget"`，在 `pause.trigger` 里记触发时的合计、门槛和花费未知的运行次数；`status` 和暂停摘要都会显示。
 
 ## pai round answer
 
@@ -557,6 +557,8 @@ pai round budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT]
 - 来自 `<work_dir>/jev-usage.jsonl` 的 JEV 请求和 token。JEV 按 `[budget]
   jev_usd_per_mtok` 计价，默认 0.042；
 - 从 queue 得到的已完成或已做原型的项数。
+
+**到线暂停（round.toml 的 `[budget] pause_at_usd = N`；不写 = 关，默认关）。** 每次无头运行记完账后、每次写模式（没有 `--no-write`）的 `pai round budget` 时，PAI 按本命令同一个口径算本轮合计。到了 N，就走 `pai round pause --write` 同一条路（同样的锁、同样的停下指令），`pause.reason` 记 `"budget"`，并记下触发时的合计和门槛。同一个门槛只触发一次：ROUND.json 保留 `budget_pause.threshold_usd`；`resume` 之后同一个门槛不会再停，调高门槛才会再停。轮次已暂停或不是 open 时不触发（手动 `resume` 后若合计已超过还没触发过的门槛，下一次检查会停）。没有结果的无头运行花费未知，不进合计；budget 输出和 launch 都会说有几次。`pause_at_usd` 不是大于 0 的数时会报出来并忽略。门槛只数这里记下的（`usage.jsonl`、JEV），不是订阅用量。暂停没能记下的无头 launch 退出码为 1。
 
 带 `--remaining` 时，它会建议下一批的大小：剩余金额 ÷ 每项成本，最多是剩下的项数。每项成本是实测的；没有实测就用 `--per-item`，再没有就是 0.5 USD。这个数字的来源会被打印出来。
 

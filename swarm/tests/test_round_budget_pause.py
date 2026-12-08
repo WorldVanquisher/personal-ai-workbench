@@ -1,0 +1,160 @@
+"""Z1: `[budget] pause_at_usd` in round.toml pauses the round (A18's pause --write) once the recorded spending reaches it."""
+import json
+import os
+import stat
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_round_headless as th  # noqa: E402  (as a module: its test class must not be collected again here)
+from test_round_l2 import L2Fixture  # noqa: E402
+from test_round_new import needs_git, rnd  # noqa: E402
+import round_pause  # noqa: E402
+
+
+@needs_git
+@unittest.skipIf(os.name == "nt", "headless launch uses POSIX process groups and file locks")
+class BudgetPause(L2Fixture):
+    def setUp(self):  # th.Headless.setUp, which cannot be borrowed (it calls super())
+        super().setUp()
+        self.assertEqual(self.new("--lanes", self.lanes_file())[0], 0)
+        self.file = os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json")
+        self.fake = os.path.join(self.tmp, "fake")
+        os.makedirs(self.fake)
+        prog = os.path.join(self.fake, "claude")
+        with open(prog, "w") as f:
+            f.write(th.FAKE % sys.executable)
+        os.chmod(prog, os.stat(prog).st_mode | stat.S_IXUSR)
+        env = mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": prog, "FAKE_HEADLESS": self.fake, "CLAUDECODE": "1",
+                                           "PAI_ROUND_TMUX_SOCKET": os.path.join(self.tmp, "no-tmux.sock")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    calls = th.Headless.calls
+    behave = th.Headless.behave
+    lane = th.Headless.lane
+
+    def config(self, line):
+        path = os.path.join(self.tmp, "budget.toml")
+        with open(path, "w") as f:
+            f.write("[budget]\n%s\n" % line if line else "")
+        return path
+
+    def go(self, cfg, *extra):
+        return self.run_round("--config", cfg, "launch", "alpha", "--round-file", self.file, "--headless",
+                              "--max-budget-usd", "2", *extra)
+
+    def run_to(self, cfg, total, resume=True):
+        """One run after which claude reports `total` as the session's cost so far."""
+        self.behave(cost=total)
+        return self.go(cfg, "--write", *(["--resume"] if resume else []))
+
+    def round(self):
+        return rnd.load_round(self.file)
+
+    def test_without_a_line_nothing_changes(self):
+        cfg = self.config("")
+        code, out, err = self.run_to(cfg, 5.0, resume=False)
+        self.assertEqual(code, 0, out + err)
+        r = self.round()
+        self.assertNotIn("pause", r)
+        self.assertNotIn("budget_pause", r)
+        self.assertNotIn("USD line", out)
+        self.assertEqual(self.go(cfg, "--write")[0], 0)
+
+    def test_crossing_the_line_pauses_and_the_next_launch_is_refused(self):
+        cfg = self.config("pause_at_usd = 0.5")
+        code, out, err = self.run_to(cfg, 0.25, resume=False)
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNone(round_pause.record(self.round()))
+        code, out, err = self.run_to(cfg, 0.5)  # the session's total so far: this run cost 0.25, the round 0.5
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("reached the 0.5 USD line", out)
+        r = self.round()
+        p = round_pause.record(r)
+        self.assertEqual(p["reason"], "budget")
+        self.assertEqual((p["trigger"]["total_usd"], p["trigger"]["threshold_usd"]), (0.5, 0.5))
+        self.assertEqual(r["budget_pause"]["threshold_usd"], 0.5)
+        n = len(self.calls())
+        code, out, err = self.go(cfg, "--write", "--resume")
+        self.assertNotEqual(code, 0)
+        self.assertIn("paused", out + err)
+        self.assertEqual(len(self.calls()), n)  # claude was not started
+        text = "\n".join(round_pause.status_lines(r, []))
+        self.assertIn("budget: 0.5000 USD, line 0.5 USD", text)
+
+    def test_one_line_fires_once_and_a_higher_line_fires_again(self):
+        cfg = self.config("pause_at_usd = 0.5")
+        self.run_to(cfg, 0.25, resume=False)
+        self.run_to(cfg, 0.5)
+        self.assertTrue(round_pause.record(self.round()))
+        code, out, err = self.run_round("resume", self.file, "--write")
+        self.assertEqual(code, 0, out + err)
+        code, out, err = self.run_to(cfg, 0.75)  # over the line, and the line has fired
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNone(round_pause.record(self.round()))
+        self.assertNotIn("reached the", out)
+        cfg = self.config("pause_at_usd = 1.0")
+        code, out, err = self.run_to(cfg, 1.0)
+        self.assertEqual(code, 0, out + err)
+        r = self.round()
+        self.assertEqual(round_pause.record(r)["trigger"]["total_usd"], 1.0)
+        self.assertEqual(r["budget_pause"]["threshold_usd"], 1.0)
+
+    def test_a_run_of_unknown_cost_adds_nothing_and_is_said(self):
+        cfg = self.config("pause_at_usd = 0.2")
+        self.behave(silent=True)
+        code, out, err = self.go(cfg, "--write")
+        self.assertEqual(code, 1, out + err)  # no result: a failed run, as before
+        self.assertIsNone(round_pause.record(self.round()))
+        code, out, err = self.run_round("--config", cfg, "budget", self.file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("1 headless run(s) of unknown cost", out)
+        self.assertIsNone(round_pause.record(self.round()))
+
+    def test_pai_round_budget_pauses_too_but_not_with_no_write(self):
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_to(cfg, 0.25, resume=False)
+        code, out, err = self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.1",
+                                        "--note", "rc", "--no-write")
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNone(round_pause.record(self.round()))
+        code, out, err = self.run_round("--config", cfg, "budget", self.file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("reached the 0.3 USD line", out)
+        self.assertEqual(round_pause.record(self.round())["trigger"]["total_usd"], 0.35)
+
+    def test_json_output_stays_json_when_the_line_fires(self):
+        cfg = self.config("pause_at_usd = 0.2")
+        self.run_to(cfg, 0.25, resume=False)  # pauses here already, in launch
+        self.run_round("resume", self.file, "--write")
+        cfg = self.config("pause_at_usd = 0.3")
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.1", "--note", "rc")
+        self.run_round("resume", self.file, "--write")
+        code, out, err = self.run_round("--config", cfg, "budget", self.file, "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["total_usd"], 0.35)
+
+    def test_a_bad_line_is_said_and_ignored(self):
+        for bad in ('"5"', "0", "-1", "true"):
+            cfg = self.config("pause_at_usd = %s" % bad)
+            code, out, err = self.run_to(cfg, 5.0, resume=False)
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("pause_at_usd", out)
+            self.assertIsNone(round_pause.record(self.round()))
+            self.behave(cost=5.0)
+
+    def test_a_round_that_is_already_paused_is_left_alone(self):
+        cfg = self.config("pause_at_usd = 0.1")
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        before = self.round()["pause"]
+        # a run cannot be launched into a paused round: record the spending by hand and look at the budget
+        self.run_round("--config", cfg, "budget", self.file, "--add", "alpha", "0.5", "--note", "x")
+        r = self.round()
+        self.assertEqual(r["pause"], before)
+        self.assertNotIn("budget_pause", r)
+
+
+if __name__ == "__main__":
+    unittest.main()

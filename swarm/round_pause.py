@@ -16,6 +16,8 @@ done, resume_plan, stopped, stop_message) and logs one line. While it is recorde
   - `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the
     notes once more and holds until the round is resumed. PAI installs no timer: anything of your own (cron, a service
     manager, a keep-awake) is yours to stop.
+  - the budget line (`[budget] pause_at_usd`, round_collect.pause_if_over) writes the same pause with `reason` "budget" and
+    `trigger` (total_usd, threshold_usd, unknown_cost_runs).
 `--now` also runs `pai round stop` (swarm/round_stop.py, with all its checks) for every lane whose Claude is running,
 except a lane with an item in progress in its queue. It therefore ends only sealed, idle sessions: a working lane is never interrupted or killed; it is listed as NOT STOPPED.
 `resume --write` ends the pause (the dispatch commands and the watch work again) and prints the recorded order with the
@@ -329,6 +331,14 @@ def order_text(plan):
     return "; ".join("%d. %s %s" % (s["order"], s["action"], s["lane"]) for s in plan or []) or "no lanes"
 
 
+def reason_text(rec):
+    """' (budget: 5.2000 USD, line 5 USD)' for a pause the budget line wrote, else ''."""
+    t = rec.get("trigger") if rec.get("reason") == "budget" else None
+    if not isinstance(t, dict):
+        return ""
+    return " (budget: %.4f USD, line %g USD)" % (t.get("total_usd") or 0, t.get("threshold_usd") or 0)
+
+
 def status_lines(r, rows):
     """The lines `pai round status` prints under the header while paused, else none."""
     rec = record(r)
@@ -336,8 +346,8 @@ def status_lines(r, rows):
         return []
     pending, done = pending_and_done(r, rows)
     names = [x["lane"] for x in pending]
-    return ["  PAUSED since %s%s: %s; pai round resume previews, pai round resume --write ends the pause" % (
-                rec.get("paused_at"), " (--now)" if rec.get("mode") == "now" else "",
+    return ["  PAUSED since %s%s%s: %s; pai round resume previews, pai round resume --write ends the pause" % (
+                rec.get("paused_at"), " (--now)" if rec.get("mode") == "now" else "", reason_text(rec),
                 "still working: %s" % ", ".join(names) if names else "no lane is working"),
             "    finished: %s" % (", ".join("%s (%s)" % (x["lane"], x["checkpoint"]) for x in done) or "none"),
             "    resume order: %s (recorded at the pause)" % order_text(rec.get("resume_plan"))]
@@ -483,7 +493,8 @@ def stop_lanes(r, rows, write, wait, exit_wait, log, just=()):
 
 def _summary(rec, rows, r, log):
     pending, done = pending_and_done(r, rows)
-    log("summary: paused since %s. Nothing new is dispatched until pai round resume --write." % rec.get("paused_at"))
+    log("summary: paused since %s%s. Nothing new is dispatched until pai round resume --write." % (
+        rec.get("paused_at"), reason_text(rec)))
     log("  still working: %s%s" % (_names(pending), "; let them finish, then pai round collect --write" if pending else ""))
     _stop_lines(rec, log)
     left, over, open_ = [], [], []
@@ -519,10 +530,12 @@ def _plan_lines(r, snap, rows, now, stop_message, write, log):
         log("  resume   %d. %s %s: %s" % (s["order"], s["action"], s["lane"], s["why"]))
 
 
-def _write_pause(r, now, stop_message, wait, lock_wait, log):
+def _write_pause(r, now, stop_message, wait, lock_wait, log, trigger=None):
     """Record the pause and send the stop requests, all under the dispatch lock. -> (wrote, rows, failed lane names,
     lanes handed a message while this command waited);
-    wrote is False when someone else paused the round while this command waited."""
+    wrote is False when someone else paused the round while this command waited.
+    `trigger` (a budget pause, see round_collect.pause_if_over) is recorded as `pause.reason` and `pause.trigger`, and
+    its threshold as `budget_pause` of ROUND.json, in the same write as the pause."""
     before = dispatch_events(rnd.load_round(r["_path"]))
     holders = []
     with dispatch_lock(r, "pai round pause --write", timeout=lock_wait, waited_for=holders,
@@ -545,15 +558,23 @@ def _write_pause(r, now, stop_message, wait, lock_wait, log):
                    stop_message=dict({"requested": bool(stop_message), "lanes": owed},
                                      **({"text": STOP_TEXT} if stop_message else {})))
 
+        if trigger:
+            new.update(reason=trigger["reason"], trigger=dict(trigger))
+
         def first(cur):
             if record(cur):
                 return False
             cur["pause"] = new
+            if trigger:
+                cur["budget_pause"] = {"threshold_usd": trigger["threshold_usd"], "total_usd": trigger["total_usd"],
+                                       "at": new["paused_at"]}
 
         _update(r, first)  # written before anything is sent or stopped: dispatch is blocked from here on
         log("  paused   recorded in %s" % r["_path"])
-        _log_decision(r, "pause round %s" % r["round"], "pai round pause%s; working: %s" % (
-            " --now" if now else "", _names(snap["pending"])), log)
+        _log_decision(r, "pause round %s" % r["round"], "pai round pause%s%s; working: %s" % (
+            " --now" if now else "",
+            " (budget: %.4f USD reached the %g USD line)" % (trigger["total_usd"], trigger["threshold_usd"]) if trigger else "",
+            _names(snap["pending"])), log)
         failed = []
         for name, row in targets:
             log("  stop request for lane %s:" % name)
@@ -579,7 +600,7 @@ def _write_pause(r, now, stop_message, wait, lock_wait, log):
     return True, rows, failed, {name for name, how in dispatched.items() if how == "sent"} | asked
 
 
-def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_message=True, lock_wait=None):
+def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_message=True, lock_wait=None, trigger=None):
     if r.get("status", "open") != "open":
         raise rnd.RoundError("REFUSED: round %s is %s; only an open round is paused" % (r["round"], r.get("status")))
     log("pai round pause %s%s%s" % (r["round"], " --now" if now else "", "" if write else "  (preview: add --write)"))
@@ -598,7 +619,7 @@ def pause(r, now=False, write=False, wait=10.0, exit_wait=30.0, log=print, stop_
             return 1 if stop_lanes(r, rows, False, wait, exit_wait, log)[1] else 0
         return 0
     if not old:
-        wrote, rows, failed, just = _write_pause(r, now, stop_message, wait, lock_wait, log)
+        wrote, rows, failed, just = _write_pause(r, now, stop_message, wait, lock_wait, log, trigger)
         if not wrote:
             old = record(r)
     code = 1 if failed else 0

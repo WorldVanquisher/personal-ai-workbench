@@ -596,7 +596,8 @@ in such a lane is not taken back, so the lane may still stop after its Block; on
 A held `status --watch` refreshes again on its next tick.
 
 Both can be repeated: pausing a paused round (without something new for `--now` to stop) and resuming a round that is
-not paused write and send nothing. Pausing on a usage threshold from `budget` is not implemented.
+not paused write and send nothing. A pause written by the budget line (see [`pai round budget`](#pai-round-budget)) records `pause.reason` `"budget"` and, in
+`pause.trigger`, the total, the line and the number of runs of unknown cost; `status` and the pause summary show it.
 
 ## pai round answer
 
@@ -701,6 +702,17 @@ Per lane, it adds up:
 - JEV requests and tokens from `<work_dir>/jev-usage.jsonl`. JEV is priced at `[budget]
   jev_usd_per_mtok`, default 0.042;
 - items done or prototyped, from the queue.
+
+**Pausing at a line (`[budget] pause_at_usd = N` in round.toml; not set = off, the default).** After each headless run is
+recorded, and on every `pai round budget` that writes (not `--no-write`), PAI counts the round's total the way this command
+does. When it has reached N, it does what `pai round pause --write` does (the same lock, the same stop request) with
+`pause.reason` `"budget"`, and records the total and the line. One line fires once: ROUND.json keeps
+`budget_pause.threshold_usd`; after `resume` the same line does not stop the round again, a higher line does. Nothing
+fires while the round is paused or not open (after a manual `resume` over an unfired line, the next look pauses it).
+A headless run without a result has an unknown cost and adds nothing to the total; the budget output and the launch say
+how many there are. A `pause_at_usd` that is not a number above 0 is reported and ignored. The line counts only what is
+recorded here (`usage.jsonl`, JEV); it is not the subscription's usage. A headless launch whose pause could not be
+recorded exits 1.
 
 With `--remaining`, it suggests the next batch size: remaining ÷ cost per item, at most the
 items left. The cost per item is measured; otherwise `--per-item`, otherwise 0.5 USD. The

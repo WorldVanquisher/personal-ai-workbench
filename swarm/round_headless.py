@@ -618,8 +618,12 @@ def launch(r, ln, a, cfg, log):
         reaped["processes"], reaped["tmux_servers"], "removed" if reaped["tmpdir_removed"] else "NOT removed: " + tmpdir))
     if entry.get("partial"):
         log("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
-    if failed:
-        log("  NOT OK   read %s and %s" % (out_path, err_path))
+    over = None
+    if r.get("_path"):
+        import round_collect  # Z1: the budget line, with the run just recorded
+        over = round_collect.pause_if_over(r, cfg or {}, log)
+    if failed or over == "failed":
+        log("  NOT OK   read %s and %s" % (out_path, err_path) if failed else "  NOT OK   the budget pause was not recorded")
         return 1
     log("  next     pai round status; then pai round collect (--resume continues this session)")
     return 0
