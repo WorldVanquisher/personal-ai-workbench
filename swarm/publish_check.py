@@ -26,7 +26,8 @@ line that carries the words `publish-check: allow` is left alone):
   * a new file whose name starts with `zz` or holds `Orig`, or ends in `.orig`, `.rej` or `.bak`: the copy
     a mutation experiment makes of a test;
   * only with `--tmp-paths`: a hard-coded absolute path under `/tmp/` in a Python, shell or JavaScript/TypeScript
-    file (a test that names the shared temporary folder collides with other runs). It is off by default: over the
+    file (a test that names the shared temporary folder collides with other runs). A path built from a folder,
+    `${TMPDIR}/tmp/x` or `$(mktemp -d)/tmp/x`, is not one. It is off by default: over the
     116 commits of this repository it listed 9 lines, all of them paths used as data, none a collision.
 The commit's diff is read with `git diff-tree` (merge commits have no diff here and are not checked). A finding
 names the commit, the file, the line and the rule.
@@ -87,7 +88,7 @@ REDACTED = "<Claude session link redacted>"
 # Capitals only: "Do not commit." is ordinary prose (an agent's instructions, a usage message).
 MARKER = re.compile(r"(?<![0-9A-Za-z_])(?:EXPERIMENT|NOCOMMIT|DONOTCOMMIT|DO[ _-]NOT[ _-](?:COMMIT|MERGE))(?![0-9A-Za-z_])")  # publish-check: allow
 TEMP_NAME = re.compile(r"^zz|Orig|\.(?:orig|rej|bak)$")
-TMP_PATH = re.compile(r"""(?<![\w.~$/-])/tmp/[\w.@%+=-]""")
+TMP_PATH = re.compile(r"""(?<![\w.~$/})-])/tmp/[\w.@%+=-]""")  # not after "}" or ")": ${TMPDIR}/tmp/x, $(mktemp -d)/tmp/x
 CODE_FILE = re.compile(r"\.(?:py|sh|bash|js|jsx|ts|tsx|mjs|cjs)$")
 ALLOW_LINE = "publish-check: allow"
 LEFTOVER_RULES = ("experiment-marker", "experiment-file", "tmp-path")  # --allow-ai-attribution does not waive these
