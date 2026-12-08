@@ -359,8 +359,8 @@ def check_edit_path(file_path, root, allowed, cwd):
 # Claude Code may run a Bash command without asking (acceptEdits, a read-only-looking command, an
 # allow rule), so the hook, not the permission prompt, is where `paths:` is enforced for shell
 # writes too. The parser is deliberately simple and fails closed: a write target it cannot
-# resolve (a variable, a command substitution, an unknown `cd`) is refused when the task has
-# paths. It finds the targets of redirections and of the common file writers below; a program
+# resolve (a variable it is not certain about, see below; a command substitution, an unknown `cd`)
+# is refused when the task has paths. It finds the targets of redirections and of the common file writers below; a program
 # that writes files on its own (a build tool, a script) is not inspected.
 
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
@@ -388,9 +388,9 @@ def _strip_heredocs(command):
     return "\n".join(out)
 
 
-def _simple_commands(command):
-    """[[token, ...], ...]: the command split at ; & && | || ( ) and newlines."""
-    lex = shlex.shlex(_strip_heredocs(command).replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+def _simple_commands(command, stripped=False):
+    """[[token, ...], ...]: the command split at ; & && | || ( ) and newlines. STRIPPED: the here-document bodies are gone already."""
+    lex = shlex.shlex((command if stripped else _strip_heredocs(command)).replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
@@ -449,6 +449,206 @@ def _sed_targets(words):
     return rest if script_given else rest[1:]
 
 
+# Variables in a write target. `W=/abs/dir; cp a $W/x` is the usual way to write a long path once. The guard reads a
+# variable as its value only when it is certain what the variable holds at that point, which is when
+#   - it is assigned by a TOP-LEVEL statement: the one before it ends with `;` or a newline (or it is the start of the
+#     command), and the one after it with `;`, a newline, `&&` or `||` (or it is the end). Not after `&&`, `||`, `|` or `&`
+#     (the assignment may not run), not before `|` or `&` (it runs in a subshell), not inside ( ), { }, if, for, while,
+#     until, case or a function body, and `W=x cmd` (an environment prefix for cmd) is no assignment of the shell;
+#   - the name appears nowhere else but in that one assignment and in `$NAME` / `${NAME}` references: no second
+#     assignment, `unset`, `read`, `for NAME`, `declare`, `printf -v`, `${NAME:-x}`, `${!NAME}`, even as a word in a string;
+#   - the value is a literal absolute path (or `~/...`): no `$`, backtick, glob or brace, quote or backslash;
+#   - the reference comes after the assignment in the text (an earlier one, or a function body written before it, sees
+#     an empty variable), and when the value has a space the reference is in double quotes (an unquoted one splits).
+# `$PWD` and `${PWD}` at the start of a word are the relative path `.`, where the command's own `cd` steps are tracked.
+# Every other variable keeps being refused ("cannot tell where this command writes"). The deleting rules do not use this.
+VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+VAR_VALUE_BAD = set("$`*?[]{}()<>|&;!#'\"\\~\n\r\t")
+VAR_NEVER = {"IFS", "PWD", "OLDPWD", "CDPATH", "PATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"}
+VAR_OPENERS = {"if", "while", "until", "for", "case", "select", "{"}
+VAR_CLOSERS = {"fi", "done", "esac", "}"}
+
+
+class _VarScan:
+    """A small shell reader for the question above: the operators and words of the top level (with their offsets) and every
+    `$NAME` / `${NAME}` reference, with whether it is in double quotes and at the start of its word."""
+
+    def __init__(self, text):
+        self.s, self.i, self.sub = text, 0, 0
+        self.items, self.refs = [], []  # items: (kind, text, start, end), top level only; refs: (start, end, name, in_dq, word_start)
+        self.commands(None)
+
+    def op(self, text, start, end):
+        if not self.sub:
+            self.items.append(("op", text, start, end))
+
+    def commands(self, until):
+        s, n, par = self.s, len(self.s), 0
+        while self.i < n:
+            c, i = s[self.i], self.i
+            if c in " \t":
+                self.i += 1
+            elif c == "\n":
+                self.op(";", i, i + 1)
+                self.i += 1
+            elif c in ";&|()<>":
+                if c == ")" and until == ")" and par == 0:
+                    self.i += 1
+                    return
+                two = s[i:i + 2]
+                if c in "<>":
+                    j = i
+                    while j < n and s[j] in "<>":
+                        j += 1
+                    if j < n and s[j] in "&|":
+                        j += 1
+                    text = s[i:j]
+                elif two in ("&&", "||", ";;", "|&"):
+                    text = two
+                elif two == "&>":
+                    text = two
+                else:
+                    text = c
+                par += 1 if c == "(" else (-1 if c == ")" and par else 0)
+                self.op(text, i, i + len(text))
+                self.i = i + len(text)
+            else:
+                self.word()
+
+    def word(self):
+        s, n, start = self.s, len(self.s), self.i
+        while self.i < n:
+            c = s[self.i]
+            if c in " \t\n;&|()<>":
+                break
+            if c == "\\":
+                self.i += 2
+            elif c == "'":
+                j = s.find("'", self.i + 1)
+                self.i = n if j < 0 else j + 1
+            elif c == '"':
+                self.dq(start == self.i)
+            elif c == "`":
+                j = s.find("`", self.i + 1)
+                self.i = n if j < 0 else j + 1
+            elif c == "$":
+                self.dollar(False, self.i == start)
+            else:
+                self.i += 1
+        if not self.sub:
+            self.items.append(("word", s[start:self.i], start, self.i))
+
+    def dq(self, at_start):
+        s, n = self.s, len(self.s)
+        self.i += 1
+        first = self.i
+        while self.i < n and s[self.i] != '"':
+            if s[self.i] == "\\":
+                self.i += 2
+            elif s[self.i] == "$":
+                self.dollar(True, at_start and self.i == first)
+            elif s[self.i] == "`":
+                j = s.find("`", self.i + 1)
+                self.i = n if j < 0 else j + 1
+            else:
+                self.i += 1
+        self.i += 1
+
+    def dollar(self, in_dq, word_start):
+        s, n, i = self.s, len(self.s), self.i
+        if s.startswith("$(", i):
+            self.i += 2
+            self.sub += 1
+            self.commands(")")
+            self.sub -= 1
+        elif s.startswith("${", i):
+            m = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").match(s, i)
+            if m:
+                self.refs.append((i, m.end(), m.group(1), in_dq, word_start))
+                self.i = m.end()
+            else:
+                depth, j = 1, i + 2
+                while j < n and depth:
+                    depth += {"{": 1, "}": -1}.get(s[j], 0)
+                    j += 1
+                self.i = j
+        else:
+            m = VAR_NAME_RE.match(s, i + 1)
+            if m:
+                self.refs.append((i, m.end(), m.group(0), in_dq, word_start))
+                self.i = m.end()
+            else:
+                self.i += 1 if s[i + 1:i + 2] in ("", "'", '"') else 2
+
+
+def _assigned_values(scan, text):
+    """{NAME: (offset after the assignment, value)} for the variables that are certain, by the rules above."""
+    items, depth, parens, cmd_pos, out = scan.items, 0, 0, True, {}
+    for k, (kind, t, st, en) in enumerate(items):
+        if kind == "op":
+            if t == "(":
+                parens += 1
+            elif t == ")" and parens:
+                parens -= 1
+            cmd_pos = True
+            continue
+        if t == "{":
+            depth += 1
+        elif cmd_pos and t in VAR_OPENERS:
+            depth += 1
+        elif cmd_pos and t in VAR_CLOSERS and depth:
+            depth -= 1
+        m = VAR_ASSIGN_RE.match(t) if not depth and not parens else None
+        if m and m.group(1) not in VAR_NEVER:
+            exported = k >= 1 and items[k - 1][1] == "export" and items[k - 1][0] == "word"
+            before = items[k - 2 if exported else k - 1] if k >= (2 if exported else 1) else None
+            after = items[k + 1] if k + 1 < len(items) else None
+            if ((before is None or before[:2] == ("op", ";"))
+                    and (after is None or (after[0] == "op" and after[1] in (";", "&&", "||")))):
+                val = m.group(2)
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                    val = val[1:-1]
+                elif val.startswith("~/"):
+                    val = os.path.expanduser("~") + val[1:]
+                if val.startswith("/") and not set(val) & VAR_VALUE_BAD:
+                    out[m.group(1)] = (en, val)
+        cmd_pos = cmd_pos and t in ("then", "do", "else", "elif", "!", "time", "if", "while", "until", "{")
+    return out
+
+
+def resolve_variables(command):
+    """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
+    there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
+    text = _strip_heredocs(command)
+    if "$" not in text:
+        return command
+    scan = _VarScan(text)
+    values = _assigned_values(scan, text)
+    reads = [r for r in scan.refs]
+    names = {r[2] for r in reads}
+    bare = {}
+    for name in names:
+        rest = re.sub(r"\$\{%s\}|\$%s(?![A-Za-z0-9_])" % (name, name), " ", text)
+        bare[name] = len(re.findall(r"(?<![\w$-])%s(?![A-Za-z0-9_])" % name, rest)) + (
+            1 if re.search(r"-\w*v[ \t]*%s(?![A-Za-z0-9_])" % name, rest) else 0)
+    edits = []
+    for start, end, name, in_dq, word_start in reads:
+        nxt = text[end:end + 1]
+        if name == "PWD":
+            if bare[name] == 0 and word_start and (nxt == "" or nxt in "/\"; \t\n|&)"):
+                edits.append((start, end, "."))
+        elif name in values and bare[name] == 1:
+            after, val = values[name]
+            if start >= after and (in_dq or " " not in val):
+                edits.append((start, end, val))
+    if not edits:
+        return command
+    for start, end, new in sorted(edits, reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
 def _git_archive_output(words):
     """The file `git [-C d] archive -o FILE` writes, as a list (empty when it prints to stdout)."""
     i = 1
@@ -474,11 +674,11 @@ def _git_archive_output(words):
     return out
 
 
-def write_targets(command, _depth=0):
+def write_targets(command, _depth=0, _stripped=False):
     """Every path a shell command writes to, as written (relative paths unresolved), plus the
     `cd` steps in between as ("cd", DIR) tuples. None when the command cannot be parsed."""
     out = []
-    cmds = _simple_commands(command)
+    cmds = _simple_commands(command, _stripped)
     if cmds is None:
         return None
     for toks in cmds:
@@ -554,7 +754,8 @@ def write_targets(command, _depth=0):
 def check_write_targets(command, root, allowed, cwd):
     """None if every write the command makes stays inside the repository (and the task's paths
     when given; temporary folders are always fine), else a reason."""
-    targets = write_targets(command)
+    resolved = resolve_variables(command)
+    targets = write_targets(resolved, _stripped=resolved is not command)
     if targets is None:
         return "cannot parse this command to check where it writes" if allowed else None
     here = cwd or root

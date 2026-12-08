@@ -399,6 +399,16 @@ pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECOND
   `scope.write` + `scope.append_only`. `--no-guard` starts without. `pai round status` shows `guard on|off` from the running process's own
   command line; the vault note lists a worker running without it. The hook sees tool calls, not what a script does inside. Whether a real Claude
   Code honours it is checked by the mastermind in a real run.
+  What the write check reads (`swarm/guard.py`): a write target has to be a literal path, with one exception. A variable counts as its value
+  when it is certain what it holds: assigned once, by a statement of its own at the top level (`W=/abs/dir; cp a $W/x`, or `export W=/abs/dir`;
+  not after `&&`, `||`, `|`, `&`, not inside `( )`, `{ }`, `if`, `for`, a function), to a literal absolute path (no `$`, glob or brace), and the
+  name nowhere else in the command (no second assignment, `unset`, `read`, `for W`, `${W:-x}`); a value with a space needs the reference in
+  double quotes. `$PWD` and `${PWD}` at the start of a word mean `.`. The path found is checked like any other, so a variable that points
+  outside the lane is still refused; every other variable is refused ("cannot tell where this command writes"). `rm`, `kill` and `tmux kill-*`
+  still want literal paths. `git archive` and `git apply --check` (or `--stat`, `--numstat`, `--summary`, without `--apply`, `--index`,
+  `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused, and the
+  file of `git archive -o` is a write target. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
+  is not a shell is data and is not read as shell; an unquoted delimiter (its `$(...)` runs) and a body for `bash`, `sh`, `eval`, `ssh` still are.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the

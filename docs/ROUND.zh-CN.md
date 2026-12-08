@@ -329,6 +329,14 @@ pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECOND
   `scope.write` + `scope.append_only` 之外写入。`--no-guard` 不带它启动。`pai round status` 根据正在运行的进程自己的
   命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，而不是脚本在内部做了什么。真正的 Claude
   Code 是否遵守它，由 mastermind 在一次真实运行中检查。
+  写目标检查（`swarm/guard.py`）读什么：写目标必须是字面路径，只有一个例外。变量在确定它装的是什么时按它的值算：只赋值一次，由顶层自己的一句赋值
+  （`W=/abs/dir; cp a $W/x`，或 `export W=/abs/dir`；不在 `&&`、`||`、`|`、`&` 之后，不在 `( )`、`{ }`、`if`、`for`、函数里），值是字面绝对路径
+  （没有 `$`、通配符、花括号），整条命令里这个名字不出现在别处（没有第二次赋值、`unset`、`read`、`for W`、`${W:-x}`）；值里有空格时引用要在双引号里。
+  `$PWD`、`${PWD}` 在词首时当作 `.`。找到的路径照常检查，所以指向 lane 之外的变量照样被拒；其余变量一律拒（"cannot tell where this command writes"）。
+  `rm`、`kill`、`tmux kill-*` 仍要字面路径。`git archive` 和 `git apply --check`（或 `--stat`、`--numstat`、`--summary`，不带 `--apply`、`--index`、
+  `--cached`、`--reject`、`-3`）只读，放行；`git archive --remote`、`--exec` 和其余的 `git apply` 照拒，`git archive -o` 的文件算写目标。
+  带引号定界符的 here-document（`python3 - <<'E'`）、接收它的程序不是 shell 时，正文是数据，不按 shell 读；无引号定界符（正文里的 `$(...)` 会执行）
+  和喂给 `bash`、`sh`、`eval`、`ssh` 的正文照旧检查。
 - 在 LANES.toml 里没有定义的 lane，仍然会得到针对它的 handoff 和 work 文件夹（已存在的那些）的 `--add-dir`。
 - 对于在 LANES.toml 里定义的 lane（R7）：它的 `add_dirs` 中每个存在的目录都会作为 `claude --add-dir DIR` 传入
   （默认：这条 lane 的 handoff 和 work 文件夹），这样 worker 写 handoff 时就不会遇到 "Read outside the

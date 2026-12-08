@@ -126,6 +126,9 @@ base 分支，git 必须认同（分支的 tip 在 base 分支里，或者你已
 是这些路径之外）。`pai status` 每条 lane 打印一行 `guard`，读的是正在运行的进程，所以没带守卫启动的
 lane 会写 `off` 和原因。`pai run --no-guard` 只对这一次关掉；项目设置 `run.guard = false` 对所有 run 关掉。
 
+设了 `paths:` 时，写目标必须是字面路径；例外是只赋值一次、自己单独一句、值是字面绝对路径的变量
+（`W=/abs/dir; cp a $W/x`）和 `$PWD`；`git archive` 和 `git apply --check` 算只读。完整规则见 [ROUND.zh-CN.md](ROUND.zh-CN.md) 的 Guard 一条。
+
 ## 21. Claude 的 lane 除了 worktree 还能用哪些目录？
 
 任务笔记所在的目录（lane 在那里读自己的笔记）会给每条 Claude lane 加上 `--add-dir`。要多加，例如前端

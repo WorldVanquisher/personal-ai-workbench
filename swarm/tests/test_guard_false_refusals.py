@@ -71,6 +71,189 @@ class Lane(unittest.TestCase):
         self.assertEqual(p.returncode, 0, "blocked: %r\n%s" % (self.sub(command), p.stderr))
 
 
+# The commands of the 2026-12-08 runs the guard refused. (name, command). Paths are the shape of the real ones.
+REAL = {
+    "canary-1-test-home": (  # run 1: "cannot tell where this command writes ('$C/test-home')"
+        'C=@C@; mkdir -p $C/test-home && echo "$(date +%T) start" >> $C/STATUS.md && (HOME=$C/test-home timeout 300 '
+        'python3 tools/strict_unittest.py swarm/tests --pattern test_round_headless.py > $C/test.log 2>&1; '
+        'echo "exit $?" >> $C/test.log) ; echo "$(date +%T) done" >> $C/STATUS.md; tail -15 $C/test.log'),
+    "hlminor-2-pwd": (  # "$PWD/../../../cache/..."; the first python body is one of two, cut to the lines with git words
+        "python3 - <<'E'\np='tests/test_doctor_headless.py'\ns=open(p).read()\ns=s.replace('a','b')\nopen(p,'w').write(s)\nE\n"
+        "sed -i 's/x/y/' tests/test_doctor_headless.py\n"
+        "mkdir -p $PWD/../../../cache/pai-PAIR1-20261208/lane/test-home '@H@/evidence'\n"
+        'W=@C@; H="@H@"\n'
+        'HOME=$W/test-home nice -n 10 python3 tools/strict_unittest.py tests/test_doctor_headless.py 2>&1 | tail -40 '
+        '| tee "$H/evidence/before-fix.txt" | tail -30'),
+    "hlminor-3-evidence": (  # "$H/evidence/before-fix.txt": H on its own, then export HOME
+        'H="@H@"; export HOME=@C@/test-home\n'
+        '( nice -n 10 python3 tools/strict_unittest.py tests --pattern test_doctor_headless.py; '
+        'nice -n 10 python3 tools/strict_unittest.py swarm/tests --pattern test_round_headless.py ) > "$H/evidence/before-fix.txt" 2>&1; '
+        'grep -E "^(FAIL|ERROR):|^Ran|^FAILED|^OK" "$H/evidence/before-fix.txt"'),
+    "hlminor-4-cp-good": (  # "$W/doctor.good"; the real one went on with `exp(){ sed -i "$3" "$2"; ... }` (see test_function_params)
+        "cd @WT@\nW=@C@\nH=\"@H@\"\ncp pai/doctor.py $W/doctor.good; cp swarm/round_headless.py $W/rh.good\n"
+        '{ echo "## E2"; sh $W/run.sh exp-E2; } >> "$H/evidence/revert-experiments.txt" 2>&1\n'
+        'cmp -s pai/doctor.py $W/doctor.good && echo restored; : > "$H/evidence/revert-experiments.txt"'),
+    "hlminor-6-split-heredoc": (  # "`git split.py` changes the repository": the word git inside a quoted python body
+        "cd @C@ && python3 - <<'E'\ns=open('split.py').read()\n"
+        "def git(*a,**k): return subprocess.run([\"git\",\"-C\",R,*a],check=True,capture_output=True,text=True,**k)\n"
+        "git(\"checkout\",\"-q\",BASE)\ngit(\"add\",\"-A\")\ngit(\"commit\",\"-q\",\"-F\",H+\"/commit-messages/1.txt\")\n"
+        "new_head='''import os, re, subprocess, shutil, difflib'''\nopen('split.py','w').write(s)\nE\ngrep -n \"git(\" split.py"),
+    "hlminor-7-archive": (  # "`git archive` changes the repository" (the later `git apply` of the real command is a real write)
+        "cd @C@ && python3 split.py && rm -rf replay && mkdir replay && git -C @WT@ archive 68eb1a624d98 | tar -x -C replay "
+        "&& cd replay && for f in swarm/round_headless.py pai/doctor.py; do cmp $f @WT@/$f; done; echo cmp-done"),
+    "hlminorrev-10-test-home": (  # "$W/test-home"
+        "W=@C@; cd $W; wc -l lane.diff; git diff --stat 2>/dev/null | tail -1; grep '^diff --git' lane.diff; "
+        "mkdir -p $W/test-home; cat lane.diff"),
+    "hlminorrev-11-apply-check": (  # "`git apply` changes the repository": --check only reads the patch
+        "cd @WT@ && git apply --check @C@/input/lane.diff && echo APPLY_OK; git diff --stat HEAD | tail -1"),
+    "hlminorrev-12-archive-tar": (  # "`git archive` changes the repository"
+        "cd @C@ && mkdir base && git -C @WT@ archive HEAD | tar -x -C base && cd base && patch -p1 --dry-run < ../input/lane.diff "
+        "| tail -9; cd ..; diff -rq base work-a | head"),
+    "hlminorrev-15-D": (  # "$D": D=... on a line of its own after a line with && and a quoted python body
+        "rm -rf pa pb && mkdir -p pa/swarm/tests pb/swarm/tests && cp work-a/swarm/round_status.py pa/swarm/ && python3 -I - <<'EOF'\n"
+        "p=W+\"round_status.py\"; s=open(p).read()\nsubprocess.run([\"git\", \"status\"])\nEOF\n"
+        'D="@H@/proposals"; mkdir -p "$D"; (diff -u pa/a pb/a | sed \'s#^--- pa/#--- a/#\') > "$D/R7-round-status.patch"; '
+        'cat "$D/R7-round-status.patch" | head -40'),
+}
+IN_WORK = {"hlminorrev-15-D"}  # this one ran in the lane's work folder, not in the worktree
+# The two refusals about `.git` stay (they are not false: the guard cannot tell the copy's .git file from the repository's).
+STILL = {
+    "hlminorrev-13-rm-dot-git": "cd @C@ && cp -a @WT@ base && rm -f base/.git base/CLAUDE.local.md && cd base && patch -p1 --dry-run < ../input/lane.diff",
+    "hlminorrev-14-tar-exclude": ("cd @C@ && mkdir base && cd @WT@ && tar --exclude=./.git -cf - . | tar -xf - -C @C@/base "
+                                  "&& cd @C@/base && patch -p1 --dry-run < ../input/lane.diff"),
+}
+
+
+class RealCommands(Lane):
+    """The ten that were refused for the four reasons above are allowed now; the two that touch .git are not."""
+
+    def test_the_real_commands_are_allowed(self):
+        for name, cmd in sorted(REAL.items()):
+            with self.subTest(name):
+                self.allowed(cmd, cwd=self.work if name in IN_WORK else None)
+
+    def test_the_refusals_about_dot_git_stay(self):
+        for name, cmd in sorted(STILL.items()):
+            with self.subTest(name):
+                self.blocked(cmd)
+
+
+class Variables(Lane):
+    """O1a: a variable that is assigned once, by a top-level statement, to a literal absolute path, is read as that path."""
+
+    def test_forms_that_are_resolved(self):
+        for cmd in ("W=@WT@/docs; echo x > $W/f", 'W=@WT@/docs; echo x > "$W/f"', "W=@WT@/docs; echo x > ${W}/f",
+                    'W="@WT@/docs"; echo x > "${W}/f"', "W='@WT@/docs'; cp a $W/x",
+                    "W=@WT@/docs\necho x > $W/f", "W=@WT@/docs && echo x > $W/f", "W=@WT@/docs || exit 1; echo x > $W/f",
+                    "export W=@WT@/docs; echo x > $W/f", "export W=@WT@/docs\nmkdir -p $W/sub",
+                    "true && false; W=@WT@/docs; echo x > $W/f",  # an && in an earlier statement does not matter
+                    "if true; then echo; fi; W=@WT@/docs; echo x > $W/f",  # a compound that is closed
+                    "W=@WT@/docs; (echo x > $W/f)", "W=@WT@/docs; echo $(echo x > $W/f)", "W=@WT@/docs; cd $W && echo x > f",
+                    "W=@WT@/docs; echo x | tee $W/f", "W=@WT@/docs; D=@WT@/pai; cp $D/a $W/x",
+                    "echo x > $PWD/docs/f", "echo x > ${PWD}/docs/f", 'echo x > "$PWD/docs/f"', "cd docs && echo x > $PWD/f",
+                    "echo x > $PWD/../lane/docs/f"):
+            with self.subTest(cmd):
+                self.allowed(cmd)
+
+    def test_a_value_with_spaces_in_double_quotes(self):
+        self.allowed('H="@H@"; echo x > "$H/evidence/f.txt"')  # the handoff folder is inside "Agent Inbox"
+        self.blocked('H="@H@"; echo x > $H/evidence/f.txt')  # unquoted, the shell splits it into words: not the same path
+
+    def test_resolved_paths_are_still_checked(self):
+        for cmd, why in (("W=@WT@/src; echo x > $W/f", "outside this task's paths"),
+                         ("W=@OUT@; echo x > $W/f", "outside the repository"),
+                         ("W=@WT@; echo x > $W/src/f", "outside this task's paths"),
+                         ("W=@WT@/docs; echo x > $W/../src/f", "outside this task's paths"),
+                         ("W=@WT@/docs; cp a $W/../.git/x", "")):
+            with self.subTest(cmd):
+                err = self.blocked(cmd)
+                self.assertNotIn("cannot tell", err)
+                self.assertIn(why, err)
+        err = self.blocked("echo x > ${PWD}/src/f")
+        self.assertIn("outside this task's paths", err)
+        self.assertNotIn("cannot tell", err)
+        self.blocked("echo x > $PWD/../../../../../../../../etc/pai-guardfp-outside/f")
+
+    def test_function_params_and_special_parameters_stay_unknown(self):
+        for cmd in ('f(){ echo a > "$2"; }; f x docs/y', "echo x > /tmp/f.$$", 'echo x > "$1"', "echo x > $@", "echo x > $?",
+                    "echo x > $UNSET/f", "echo x > $HOME/f", "echo x > ~/f", "echo x > $OLDPWD/f"):
+            with self.subTest(cmd):
+                self.assertIn("cannot tell" if "~" not in cmd else "writes to", self.blocked(cmd))
+
+    def test_the_reference_has_to_come_after_the_assignment(self):
+        self.blocked("echo x > $W/f; W=@WT@/docs")  # the variable is empty then: it writes to /f
+        self.blocked("f(){ echo x > $W/f; }; W=@WT@/docs; f")  # the body is written before the assignment
+
+    # -- the counter examples: each stays refused, because the variable is not known to hold that value when the write runs
+    def test_a_variable_that_may_not_hold_the_value_is_not_trusted(self):
+        D = "@WT@/docs"
+        for why, cmd in (
+                ("conditional: with the test false W is empty and the write goes to /f", "[ -d x ] && W=%s; echo > $W/f" % D),
+                ("conditional with ||", "[ -d x ] || W=%s; echo > $W/f" % D),
+                ("a second assignment can point it anywhere", "W=%s; W=@OUT@; echo > $W/f" % D),
+                ("the second one first: the order does not matter", "W=@OUT@; W=%s; echo > $W/f" % D),
+                ("unset empties it", "W=%s; unset W; echo > $W/f" % D),
+                ("read takes a value from the world", "W=%s; read W; echo > $W/f" % D),
+                ("a for loop assigns it", "for W in %s @OUT@; do echo > $W/f; done" % D),
+                ("a subshell's assignment is lost outside", "(W=%s); echo > $W/f" % D),
+                ("a pipeline runs the assignment in a subshell", "W=%s | true; echo > $W/f" % D),
+                ("a background assignment is lost too", "W=%s & echo > $W/f" % D),
+                ("a function may change it", "f(){ W=@OUT@; }; W=%s; f; echo > $W/f" % D),
+                ("${W:-x}: the default is used when it is empty", "echo > ${W:-@OUT@}/f"),
+                ("${W:-x} also takes the name away from the other references", "W=%s; echo > ${W:-@OUT@}/f; echo > $W/g" % D),
+                ("${W%x}", "W=%s; echo > ${W%%x}/f" % D),
+                ("${!W} is an indirection", "W=%s; echo > ${!W}/f" % D),
+                ("the value is another variable: $HOME is not known", "W=$HOME/x; echo > $W/f"),
+                ("the value is a substitution", "W=$(pwd); echo > $W/f"),
+                ("the value is a backtick substitution", "W=`pwd`; echo > $W/f"),
+                ("a glob in the value", "W=%s/*; echo > $W/f" % D),
+                ("a brace in the value", "W=%s/{a,b}; echo > $W/f" % D),
+                ("a relative value", "W=docs; echo > $W/f"),
+                ("the value has a parent segment from a variable", "W=%s/$X; echo > $W/f" % D),
+                ("an env prefix is not an assignment of the shell", "W=%s true; echo > $W/f" % D),
+                ("the assignment is the start of a command: `W=%s cp a $W/x` reads the old W" % D, "W=%s cp a $W/x" % D),
+                ("inside if: the branch may not run", "if [ -d x ]; then W=%s; fi; echo > $W/f" % D),
+                ("inside a loop body", "while false; do W=%s; done; echo > $W/f" % D),
+                ("inside a case arm", "case $X in a) W=%s;; esac; echo > $W/f" % D),
+                ("inside braces that run in a pipeline", "{ W=%s; } | cat; echo > $W/f" % D),
+                ("after a pipe", "echo | W=%s; echo > $W/f" % D),
+                ("declare -n makes W a name reference", "W=%s; declare -n W=X; echo > $W/f" % D),
+                ("printf -v assigns", "W=%s; printf -v W %%s @OUT@; echo > $W/f" % D),
+                ("-vW attached", "W=%s; printf -vW %%s @OUT@; echo > $W/f" % D),
+                ("local in a function", "W=%s; f(){ local W=@OUT@; echo > $W/f; }; f" % D),
+                ("a += append", "W=%s; W+=/x; echo > $W/f" % D),
+                ("an array element", "W=%s; W[1]=x; echo > $W/f" % D),
+                ("let", "W=%s; let W=1; echo > $W/f" % D),
+                ("eval can assign", "W=%s; eval 'W=@OUT@'; echo > $W/f" % D),
+                ("a name that is only mentioned in a string is not trusted either", "W=%s; echo 'W' ; echo > $W/f" % D),
+                ("an assignment on its own line inside if: the branch may not run", "if [ -d x ]; then\nW=%s\nfi\necho > $W/f" % D),
+                ("on its own line inside a while body", "while false; do\nW=%s\ndone\necho > $W/f" % D),
+                ("on its own line inside a for body", "for i in a b; do\nW=%s\ndone\necho > $W/f" % D),
+                ("on its own line inside a case arm", "case $X in\na)\nW=%s\n;;\nesac\necho > $W/f" % D),
+                ("on its own line inside a function body", "f() {\nW=%s\n}\necho > $W/f" % D),
+                ("on its own line inside a subshell", "(\nW=%s\n)\necho > $W/f" % D),
+                ("on its own line inside braces that are piped", "{\nW=%s\n} | cat\necho > $W/f" % D),
+                ("PWD assigned in the command", "PWD=@OUT@; echo > $PWD/f"),
+                ("PWD in the middle of a word", "echo x > docs/$PWD/f"),
+                ("an escaped dollar: the file really is named $W", "W=%s; echo > \\$W/f" % D),
+        ):
+            with self.subTest(why):
+                err = self.blocked(cmd)
+                self.assertTrue("cannot tell" in err or "writes to" in err, err)
+
+    def test_nothing_else_changes_for_the_variable_free_commands(self):
+        self.blocked("echo x > src/a")
+        self.allowed("echo x > docs/a")
+        self.blocked("echo x > @OUT@/f")
+
+    def test_the_delete_rules_still_want_literal_paths(self):
+        for cmd in ("W=@WT@/docs; rm -f $W/x", "W=@C@; rm -rf $W/x", 'W=@C@; rm -f "$W/x"', "W=@C@; rm -rf $PWD/x",
+                    "W=@C@; kill $W", "P=123; kill $P"):
+            with self.subTest(cmd):
+                self.blocked(cmd)
+        self.allowed("rm -f @C@/x")
+
+
 class GitReadOnly(Lane):
     """O1b and O1d: `git archive` and `git apply --check` are read-only; the forms that connect, run or write are not."""
 
