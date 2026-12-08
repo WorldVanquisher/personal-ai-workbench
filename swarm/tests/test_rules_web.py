@@ -22,7 +22,10 @@ import server  # noqa: E402
 import wtweb  # noqa: E402
 from test_agents_inbox import AGENTS, make_repo, write_proposal, git, rd, wr  # noqa: E402,F401
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
 
+
+@needs_git  # every class below builds a repository with a local origin in setUp
 class Base(unittest.TestCase):
     def setUp(self):
         self.t = os.path.realpath(tempfile.mkdtemp(prefix="pai-rules-web-"))

@@ -759,6 +759,7 @@ class Planner(unittest.TestCase):
             with mock.patch("builtins.open", mock.mock_open(read_data="6.6.87.2-microsoft-standard-WSL2\n")):
                 self.assertEqual(doctor.detect_platform()["system"], "wsl", "a WSL kernel is detected as such")
 
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")  # the test makes a repository first
     def test_pai_run_on_native_windows_is_refused_before_anything(self):
         tmp = os.path.realpath(__import__("tempfile").mkdtemp(prefix="pai-planner-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
