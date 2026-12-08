@@ -730,6 +730,89 @@ def _git_archive_output(words):
     return out
 
 
+TAR_NAMES = {"tar", "gtar", "gnutar", "bsdtar"}
+TAR_ARG_LETTERS = set("bCfFgHIKLNTVX")  # short options that take a value (`tar xf a.tar -C d`: f and C each take the next word)
+TAR_WRITE_MODES = {"c", "r", "u", "A"}  # create, append, update, catenate: they write the archive of -f
+
+
+def _tar_targets(words):
+    """What `tar ...` writes: with -x/--extract/--get, the folder it unpacks into (each -C/--directory, joined the way tar
+    does it; the current folder when there is none; nothing with -O), with -c/-r/-u/-A (or --delete) the file of -f.
+    A program, a --transform or a member name that climbs out is not looked at (the hook sees the command, not the tar)."""
+    args = words[1:]
+    modes, files, dirs, top, stdout = set(), [], [], [], False
+    k = 0
+    if args and not args[0].startswith("-") and re.fullmatch(r"[A-Za-z]+", args[0]):  # old style: `tar xzf a.tgz`
+        letters, k = args[0], 1
+        for ch in letters:
+            if ch in TAR_ARG_LETTERS:
+                val = args[k] if k < len(args) else ""
+                k += 1
+                (files if ch == "f" else dirs if ch == "C" else []).append(val)
+            elif ch == "O":
+                stdout = True
+            else:
+                modes.add(ch)
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if _long_prefix(name, ("--extract", "--get"), 4):
+                modes.add("x")
+            elif _long_prefix(name, ("--create",), 4):
+                modes.add("c")
+            elif _long_prefix(name, ("--append",), 4):
+                modes.add("r")
+            elif _long_prefix(name, ("--update",), 4):
+                modes.add("u")
+            elif _long_prefix(name, ("--catenate", "--concatenate"), 4):
+                modes.add("A")
+            elif _long_prefix(name, ("--delete",), 4):
+                modes.add("c")
+            elif _long_prefix(name, ("--to-stdout",), 4):
+                stdout = True
+            elif _long_prefix(name, ("--one-top-level",), 4):
+                if eq:
+                    top.append(val)
+            elif _long_prefix(name, ("--file",), 4) or _long_prefix(name, ("--directory",), 4):
+                if not eq:
+                    val = args[k] if k < len(args) else ""
+                    k += 1
+                (files if _long_prefix(name, ("--file",), 4) else dirs).append(val)
+        elif a.startswith("-") and a != "-":
+            j = 1
+            while j < len(a):
+                ch = a[j]
+                j += 1
+                if ch in TAR_ARG_LETTERS:
+                    val = a[j:]
+                    if not val:
+                        val = args[k] if k < len(args) else ""
+                        k += 1
+                    (files if ch == "f" else dirs if ch == "C" else []).append(val)
+                    break
+                if ch == "O":
+                    stdout = True
+                else:
+                    modes.add(ch)
+    out = []
+    if "x" in modes and not stdout:
+        here, chain = None, []
+        for d in dirs:
+            here = d if here is None or os.path.isabs(os.path.expanduser(d)) else os.path.join(here, d)
+            chain.append(here)
+        for t in top or [None]:
+            base = chain[-1] if chain else "."
+            out.append(base if t is None else (t if os.path.isabs(os.path.expanduser(t)) else os.path.join(base, t)))
+        out.extend(chain[:-1])
+    if modes & TAR_WRITE_MODES:
+        out.extend(f for f in files if f != "-")
+    return out
+
+
 def write_targets(command, _depth=0, _stripped=False):
     """Every path a shell command writes to, as written (relative paths unresolved), plus the
     `cd` steps in between as ("cd", DIR) tuples. None when the command cannot be parsed."""
@@ -773,6 +856,8 @@ def write_targets(command, _depth=0, _stripped=False):
             continue
         if prog == "git":
             out.extend(_git_archive_output(words))
+        elif prog in TAR_NAMES:
+            out.extend(_tar_targets(words))
         elif prog == "cd":
             out.append(("cd", words[1] if len(words) > 1 else "~"))
         elif prog in SHELLS and _depth < TEXT_LIMIT_DEPTH:

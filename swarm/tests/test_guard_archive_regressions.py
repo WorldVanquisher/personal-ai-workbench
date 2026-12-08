@@ -95,6 +95,57 @@ class A1ConfigThroughEnvironment(EnvLane):
         self.blocked("git archive --remote=x HEAD")
 
 
+class A2TarTargets(EnvLane):
+    def test_unpacking_outside_the_task_paths_is_refused(self):
+        for why, cmd in (
+                ("the pipeline of the review", "git archive HEAD | tar -x -C @OUT@"),
+                ("-C with the value attached", "git archive HEAD | tar -xC@OUT@"),
+                ("-xf - -C", "git archive HEAD | tar -xf - -C @OUT@"),
+                ("old style", "git archive HEAD | tar xf - -C @OUT@"),
+                ("old style with z", "tar xzf a.tgz -C @OUT@"),
+                ("-xzf", "tar -xzf a.tgz -C @OUT@"),
+                ("--extract and --directory=", "git archive HEAD | tar --extract --directory=@OUT@"),
+                ("--get and --directory apart", "git archive HEAD | tar --get --directory @OUT@"),
+                ("--directory abbreviated", "git archive HEAD | tar --extract --dir=@OUT@"),
+                ("--extract abbreviated", "git archive HEAD | tar --extr -C @OUT@"),
+                ("no -C: the current folder is outside the task paths", "git archive HEAD | tar -x"),
+                ("no -C, old style, in src", "tar xf a.tar"),
+                ("a repository folder that is not a task path", "git archive HEAD | tar -x -C @WT@/src"),
+                ("the .git directory", "git archive HEAD | tar -x -C @WT@/.git"),
+                ("a second -C that leaves the task paths", "tar -x -C docs -C @OUT@ -f a.tar"),
+                ("a relative second -C that climbs out", "tar -x -C docs -C ../src -f a.tar"),
+                ("-C after the member", "tar -xf a.tar x -C @OUT@"),
+                ("--one-top-level", "tar -xf a.tar --one-top-level=@OUT@"),
+                ("an unknown folder", 'tar -x -C "$X" -f a.tar'),
+                ("cd first", "cd @OUT@ && git archive HEAD | tar -x"),
+                ("through bsdtar", "git archive HEAD | bsdtar -x -C @OUT@"),
+                ("through gtar and a wrapper", "git archive HEAD | nice gtar -x -C @OUT@"),
+                ("in sh -c", "sh -c 'git archive HEAD | tar -x -C @OUT@'"),
+                ("--delete rewrites the archive", "tar --delete -f @OUT@/a.tar x")):
+            with self.subTest(why):
+                self.blocked(cmd, cwd=self.wt)
+
+    def test_the_current_folder_counts_when_there_is_no_c(self):
+        self.blocked("git archive HEAD | tar -x", cwd=self.wt + "/src")
+        self.blocked("tar xf a.tar", cwd="/etc")
+        self.allowed("tar xf a.tar", cwd=self.base)  # a temporary folder
+
+    def test_tar_create_writes_its_output_file(self):
+        for why, cmd in (("-cf OUT", "tar -cf @OUT@/a.tar docs"),
+                         ("old style", "tar cf @OUT@/a.tar docs"),
+                         ("old style, verbose, gz", "tar czvf @OUT@/a.tgz docs"),
+                         ("--create --file=", "tar --create --file=@OUT@/a.tar docs"),
+                         ("--file apart", "tar --create --file @OUT@/a.tar docs"),
+                         ("-f attached", "tar -cf@OUT@/a.tar docs"),
+                         ("into the .git directory", "tar -cf @WT@/.git/a.tar docs"),
+                         ("into src, outside the task paths", "tar -cf src/a.tar docs"),
+                         ("append", "tar -rf @OUT@/a.tar docs"),
+                         ("update", "tar -uf @OUT@/a.tar docs"),
+                         ("-f after the folder, long form", "tar -c docs --file=@OUT@/a.tar")):
+            with self.subTest(why):
+                self.blocked(cmd)
+
+
 class StillAllowed(EnvLane):
     def test_archive_and_unpacking_inside_the_task_paths(self):
         for cmd in ("git -C @WT@ archive HEAD | tar -x -C docs",

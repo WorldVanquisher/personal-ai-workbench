@@ -334,7 +334,7 @@ pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECOND
   （没有 `$`、通配符、花括号），整条命令里这个名字不出现在别处（没有第二次赋值、`unset`、`read`、`for W`、`${W:-x}`）；值里有空格时引用要在双引号里。
   `$PWD`、`${PWD}` 在词首时当作 `.`。找到的路径照常检查，所以指向 lane 之外的变量照样被拒；其余变量一律拒（"cannot tell where this command writes"）。
   `rm`、`kill`、`tmux kill-*` 仍要字面路径。`git archive` 和 `git apply --check`（或 `--stat`、`--numstat`、`--summary`，不带 `--apply`、`--index`、
-  `--cached`、`--reject`、`-3`）只读，放行；`git archive --remote`、`--exec` 和其余的 `git apply` 照拒，`git archive -o` 的文件算写目标。`git archive` 只有在没有东西能给它塞 `tar.<格式>.command` 配置（会跑一个程序）时才算只读：钩子自己的环境里没有 `GIT_CONFIG_COUNT`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG`、`GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM`，命令里任何地方没有 `GIT_*` 赋值（前缀赋值、`env X=...`、`export X=...`、单独一句赋值），没有 `git -c`；否则照拒，原因里写明是哪一项。
+  `--cached`、`--reject`、`-3`）只读，放行；`git archive --remote`、`--exec` 和其余的 `git apply` 照拒，`git archive -o` 的文件算写目标。`git archive` 只有在没有东西能给它塞 `tar.<格式>.command` 配置（会跑一个程序）时才算只读：钩子自己的环境里没有 `GIT_CONFIG_COUNT`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG`、`GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM`，命令里任何地方没有 `GIT_*` 赋值（前缀赋值、`env X=...`、`export X=...`、单独一句赋值），没有 `git -c`；否则照拒，原因里写明是哪一项。解包的 `tar`（`-x`、`--extract`、`--get`，含 `xf`、`-xzf`）写进 `-C DIR` / `--directory DIR`（没给就是当前目录；带 `-O` 不写），单独用或在管道末尾一样，`tar -cf OUT` 写 OUT；都按写目标查。`--transform`、`--to-command`、会爬出去的成员名不读。
   带引号定界符的 here-document（`python3 - <<'E'`）、接收它的程序不是 shell 时，正文是数据，不按 shell 读；无引号定界符（正文里的 `$(...)` 会执行）
   和喂给 `bash`、`sh`、`eval`、`ssh` 的正文照旧检查。
 - 在 LANES.toml 里没有定义的 lane，仍然会得到针对它的 handoff 和 work 文件夹（已存在的那些）的 `--add-dir`。
