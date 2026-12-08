@@ -388,7 +388,7 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
-pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
+pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -554,9 +554,10 @@ pai round wait [--timeout SECONDS]
 #### Refused tool calls
 
 When a headless run ends, `pai` counts the tool calls claude was refused, from the `stream-json` output (tool results marked
-`is_error`), in three kinds: **guard** (`pai-swarm guard:`), **permission** (claude's permission layer: `Permission to use ...
-has been denied`) and **classifier** (`auto mode classifier`). A foreground end, `pai round wait`, and the `headless` event in
-ROUND.json (`refused: {guard, permission, classifier, first}`) carry it; so does a partial report (section "Refused tool calls").
+`is_error`), in four kinds: **guard** (`pai-swarm guard:`), **permission** (claude's permission layer: `Permission to use ...
+has been denied`), **classifier** (`auto mode classifier`) and **builtin** (claude's own safety check: `Permission for this
+command was denied by a built-in Claude Code safety check`; the count shows `, builtin N` only when there is one). A foreground
+end, `pai round wait`, and the `headless` event in ROUND.json (`refused: {guard, permission, classifier, builtin, first, file}`) carry it; so does a partial report (section "Refused tool calls").
 
 ```
   refused  guard 2, permission 1, classifier 0
@@ -568,6 +569,22 @@ ROUND.json (`refused: {guard, permission, classifier, first}`) carry it; so does
   permission refusal names the tool only); text that looks like a credential (`sk-...`, a 32+ character token, `NAME_KEY=value`, `Authorization: Bearer ...` and other credential headers, a secret word with a value (`password=x`, JSON `"password": "x"`, `password hunter2`, `secret: x`), `--token ...` and similar options (a quoted value with spaces included), `curl -u user:pw`, `mysql -pSECRET`, `scheme://user:pw@host`) is
   replaced by `[redacted]`; a secret word with no value after it (`reading the secret store is not allowed`) is kept. The count is a reading of the stream, not a second guard: the wording of a real claude's refusals
   was not checked against a real run (stand-in only).
+- A 32+ character run of key characters is masked unless it is a path segment (a `/` next to it) or a file name (`.ext` after
+  it), or has no digit and not both cases (an identifier). `sk-`/`pk_` need their separator and are not taken inside a path.
+  A base64 secret that contains `/` and stands alone is therefore not masked by the long-string rule (known limit).
+- **`<run>.refusals.jsonl`**: beside the run's output in `<work_dir>/headless/`, written when the run ends (an empty file when
+  nothing was refused), one line per refusal: `kind`, `reason` (the whole line, masked, at most 2000 characters), `command`
+  (the tool call it answered, masked, at most 4000 characters; the file or pattern for a tool without a command), `tool`, and
+  `at` only when the stream event has a timestamp. ROUND.json's `refused.file` is its path relative to the lane's `work_dir`
+  (`null` when it could not be written).
+- **`pai round wait --refusals`**: after each lane's summary, `  refusals N` and every refusal: `    1. [kind] reason`, then
+  `       Bash: first line of the command  (K lines)` (the first line cut at 300 characters). It reads the jsonl, else the
+  output file. Without the flag the output is as before.
+- **Handoff check** (`pai round wait`): when the lane's `DONE` is there, `patches/N.patch` and `commit-messages/N.txt` must
+  pair up, and every `patches/…`, `commit-messages/…`, `proposals/…` file that `NEXT-PR.md` or `RESULTS.md` names (as
+  `$HANDOFF/…` or a relative path; a placeholder such as `patches/N.patch`, a glob, or another folder's path is not checked)
+  must exist. A gap is a line `  handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)` (at most 10, then
+  `...and N more`). It does not change the exit code unless `--strict-handoff` is given (then 1).
 - The round file is `--round-file F`, or an argument ending in `.json` or naming a round folder, else `$PAI_ROUND` / the newest
   open round, as for the other commands.
 - **Tested with a stand-in claude only**, like the rest of the headless run.
