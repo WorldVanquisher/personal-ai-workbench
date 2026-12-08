@@ -148,5 +148,70 @@ class GitReadOnly(Lane):
         self.assertIn("changes the repository", c(["commit", "-m", "x"]))
 
 
+class Heredocs(Lane):
+    """O1c: the body of a quoted here-document that goes to a program that is not a shell is data."""
+
+    def test_a_quoted_body_for_python_is_not_checked_as_shell(self):
+        body = 'import subprocess\nsubprocess.run(["git", "push"])\nprint("git commit -m x")\ngit("add", "-A")\n'
+        for head in ("python3 - <<'E'", 'python3 - <<"E"', "python3 - <<-'E'", "cd docs && python3 -I - <<'E'", "cat > docs/a.py <<'E'",
+                     "HOME=@C@ python3 - <<'E'", "python3 <<'END_OF_PYTHON'", "sudo python3 - <<'E'", "git apply --check - <<'E'"):
+            with self.subTest(head):
+                word = "END_OF_PYTHON" if "END_OF" in head else "E"
+                self.allowed(head + "\n" + body + word + "\necho done")
+
+    def test_the_command_after_the_here_document_is_still_checked(self):
+        self.blocked("python3 - <<'E'\nprint(1)\nE\ngit push")
+        self.blocked("python3 - <<'E'\nprint(1)\nE\ngit commit -m x")
+        self.blocked("python3 - <<'E' && git push\nprint(1)\nE")
+        self.blocked("python3 - <<'E'; git commit -m x\nprint(1)\nE")
+        self.blocked("python3 - <<'E'\nprint(1)\nE\necho x > src/a")
+        self.blocked("cat > src/a <<'E'\ngit status\nE")  # the write target is still checked
+
+    def test_a_body_for_a_shell_is_checked(self):
+        for head in ("bash <<'E'", "sh <<'E'", "zsh <<'E'", "dash <<'E'", "ksh <<'E'", "bash -s <<'E'", "bash - <<'E'",
+                     "sudo bash <<'E'", "env X=1 sh <<'E'", "timeout 5 bash <<'E'", "ssh host <<'E'", "ssh -T host bash <<'E'",
+                     "eval \"$(cat <<'E'", "source /dev/stdin <<'E'", ". /dev/stdin <<'E'", "bash <<-'E'", "/bin/bash <<'E'",
+                     "bash <<\"E\"", "/usr/bin/env bash <<'E'", "cat <<'E' | bash", "cat <<'E' | sh -s", "cat <<'E' |", "cat <<'E' |&",
+                     "cat <<'E' &&"):
+            for body in ("git push", "git commit -m x"):
+                with self.subTest((head, body)):
+                    tail = "E\n)\"" if "eval" in head else "E"
+                    self.blocked(head + "\n" + body + "\n" + tail + ("\nbash" if head.endswith(("|", "&", "|&")) else ""))
+
+    def test_the_git_check_on_its_own_keeps_what_a_later_line_may_run(self):
+        # check_command alone (the hook has other layers: a `bash` that reads a pipe is refused by the delete rules)
+        for head in ("cat <<'E' |", "cat <<'E' |&", "cat <<'E' &&", "cat <<'E' ||", "cat <<'E' &", "cat <<'E' ;"):
+            with self.subTest(head):
+                self.assertIsNotNone(guard.check_command(head + "\ngit push\nE\nbash"))
+        self.assertIsNotNone(guard.check_command("cat <<<'x'\ngit push\nx"))  # a here-string: the next lines are commands
+        self.assertIsNone(guard.check_command("cat <<'x'\ngit push\nx"))
+
+    def test_a_body_with_an_unquoted_delimiter_is_checked(self):
+        # the shell runs $(...) and backticks in it, whoever receives it
+        self.blocked("python3 - <<E\nx=$(git commit -m x)\nE")
+        self.blocked("python3 - <<E\necho `git push`\nE")
+        self.blocked("cat <<EOF\n$(git push)\nEOF")
+        self.blocked("cat <<-EOF\n\t$(git push)\n\tEOF")
+        self.blocked("cat > docs/a <<EOF\nuse $(git commit -m x)\nEOF")
+
+    def test_the_body_of_a_group_is_not_known_to_be_data(self):
+        self.blocked("while read l; do $l; done <<'E'\ngit push\nE")
+        self.blocked("{ read l; $l; } <<'E'\ngit push\nE")
+        self.blocked("( read l; $l ) <<'E'\ngit push\nE")
+
+    def test_only_the_here_document_that_qualifies_is_skipped(self):
+        # two here-documents on one line, one for python and one for bash: the second is checked
+        self.blocked("python3 - <<'A' && bash <<'B'\nprint(1)\nA\ngit push\nB")
+        # the same line has a shell word: all bodies of the line are checked
+        self.blocked("python3 - <<'A'; bash -c 'true'\ngit push\nA")
+
+    def test_a_here_string_is_not_a_here_document(self):
+        self.blocked("cat <<<x\ngit push\nx")  # the lines after it are commands
+        self.blocked("cat <<<'x'\ngit push\nx")
+
+    def test_write_targets_are_not_looked_for_in_the_body(self):
+        self.allowed("python3 - <<'E'\nopen('/etc/x','w').write('y')\necho x > /etc/y\nE")  # as before: not inspected
+
+
 if __name__ == "__main__":
     unittest.main()

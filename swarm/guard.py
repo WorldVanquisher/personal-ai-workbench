@@ -189,10 +189,85 @@ def _is_op(tok):
     return tok in SHELL_OPS or tok.startswith(("|", "&", ";", ">", "<"))
 
 
+def _line_heredocs(line):
+    """[(dash, delimiter, quoted)] for the here-documents that start on this line: `<<` outside quotes (not `<<<`), then the
+    delimiter word; QUOTED when it is 'E', "E" or \\E (then the body is not expanded: no $(...) or backticks run in it)."""
+    out, i, n, q = [], 0, len(line), ""
+    while i < n:
+        c = line[i]
+        if q:
+            if c == "\\" and q == '"':
+                i += 1
+            elif c == q:
+                q = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            q = c
+        elif line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
+            m = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2").match(line, i)
+            if m:
+                out.append((m.group(1), m.group(3), bool(m.group(2)) or line[m.start(3) - 1] == "\\"))
+                i = m.end() - 1
+        i += 1
+    return out
+
+
+SHELL_FED = SHELLS | {"ssh", "source", ".", "su", "busybox", "rsh", "telnet"}
+GROUP_ENDS = {"done", "fi", "esac", "}", ")"}
+
+
+def _body_is_data(line):
+    """True when the here-document bodies that start on this line go to a program that is not a shell: the line names no shell
+    (bash sh zsh dash ksh fish eval ssh source ...), is not a group redirected as a whole (`done <<'E'`, `} <<'E'`), and does
+    not continue (a pipe or && at the end: the program that reads the output is on a later line)."""
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        toks = list(lex)
+    except ValueError:
+        return False  # unbalanced quotes, a trailing backslash: cannot tell
+    if not toks or toks[-1] in ("|", "|&", "&&", "||", "&", ";", "(", "{"):
+        return False
+    for k, t in enumerate(toks):
+        if os.path.basename(_clean(t)) in SHELL_FED:
+            return False
+        if t.startswith("<<") and k and (toks[k - 1] in GROUP_ENDS or toks[k - 1].endswith(")")):
+            return False
+    return True
+
+
+def _strip_data_heredocs(command):
+    """The command without the bodies of the here-documents that are data: a QUOTED delimiter (<<'E', <<"E", <<-'E') and a
+    program that is not a shell (python3 - <<'E'). The git check reads shell words; the python in such a body has git in it
+    as text. Anything else stays: an unquoted delimiter (the body expands $(...) and backticks, which run) and a body that a
+    shell reads. The write-target check drops every body (_strip_heredocs); that is a separate, older rule."""
+    lines, out, i = command.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        docs = _line_heredocs(line)
+        data = bool(docs) and _body_is_data(line)
+        for dash, word, quoted in docs:
+            body = []
+            while i < len(lines):
+                body.append(lines[i])
+                i += 1
+                if (body[-1].lstrip("\t") if dash else body[-1]) == word:
+                    break
+            if not (data and quoted):
+                out.extend(body)
+    return "\n".join(out)
+
+
 def check_command(command, depth=0):
     """Return None if the shell command is allowed, else a reason."""
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
+    if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
+        command = _strip_data_heredocs(command)
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -208,7 +283,10 @@ def check_command(command, depth=0):
             at_start = True
             if raw.startswith(">") and idx + 1 < len(toks) and touches_dot_git(toks[idx + 1]):
                 return "commands may not write into the .git directory"
-        if base in GIT_NAMES:
+        # `grep -n "git(" f`: a word that only has git in it with a parenthesis or brace glued on is text, not the command
+        # (a real command is a separate word: `(git x)`, `$(git x)` and `{ git x; }` are split by the lexer)
+        text_word = raw.strip("`'\"")[:1] in ("(", "{") or raw.strip("`'\"")[-1:] in ("(", "{")
+        if base in GIT_NAMES and not text_word:
             args = []
             for nxt in toks[idx + 1:]:
                 if _is_op(nxt):
@@ -217,7 +295,7 @@ def check_command(command, depth=0):
             reason = check_git_args(args)
             if reason:
                 return reason
-        elif base in GH_NAMES:
+        elif base in GH_NAMES and not text_word:
             return "`%s` talks to GitHub on your behalf; workers may not use it" % base
         elif touches_dot_git(raw):
             dot_git = True
