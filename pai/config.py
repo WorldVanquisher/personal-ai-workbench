@@ -500,6 +500,10 @@ ROUND_FIELDS = {
                                 "(PFX-011; the flag wins)"),
         "allowed_tools": Field("strs", [], False, "Claude Code allow rules of every headless run, passed as "
                                "--allowedTools; permission rules are the owner's decision (manual §6)"),
+        "mcp_config": Field("path", None, False, "the one MCP config file (JSON) of headless runs, passed as --mcp-config "
+                            "(--strict-mcp-config is always on; unset: no MCP server loads)"),
+        "disallowed_tools": Field("strs", [], False, "Claude Code deny rules added to the built-in list of every headless "
+                                  "run (--disallowedTools); a built-in rule cannot be removed"),
     },
 }
 

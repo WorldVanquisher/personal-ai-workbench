@@ -1,0 +1,64 @@
+"""NIGHT-20261207 S1: `pai doctor` checks the two new [headless] fields of round.toml, mcp_config and disallowed_tools,
+with one good and one bad value each. Temporary folders only; nothing starts."""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_doctor_strict as base  # noqa: E402
+
+
+class HeadlessDoctor(base.StrictDoctor):
+    def headless(self, body):
+        with open(self.paths["round"], "a", encoding="utf-8") as f:
+            f.write("\n[headless]\n" + body)
+
+    def test_good_values(self):
+        mcp = os.path.join(self.t, "mcp.json")
+        Path(mcp).write_text(json.dumps({"mcpServers": {}}))
+        self.headless('mcp_config = "%s"\ndisallowed_tools = ["Bash(make deploy:*)"]\n' % mcp)
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 0, out)
+
+    def test_bad_disallowed_tools(self):
+        self.headless('disallowed_tools = "WebFetch"\n')
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("headless.disallowed_tools", out)
+
+    def test_bad_mcp_config_type_and_relative_path(self):
+        self.headless('mcp_config = 5\n')
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("headless.mcp_config", out)
+        self.edit(self.paths["round"], "mcp_config = 5", 'mcp_config = "mcp.json"')
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("headless.mcp_config", out)
+
+    def test_an_mcp_file_that_is_missing_or_not_json_is_a_problem(self):
+        mcp = os.path.join(self.t, "mcp.json")
+        self.headless('mcp_config = "%s"\n' % mcp)
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("mcp_config", out)
+        Path(mcp).write_text("{not json")
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("not JSON", out)
+
+    def test_there_is_no_switch_for_strict(self):
+        self.headless("strict_mcp_config = false\n")
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1, out)
+        self.assertIn("headless.strict_mcp_config: unknown field", out)
+
+
+for _name in [n for n in dir(base.StrictDoctor) if n.startswith("test_")]:
+    setattr(HeadlessDoctor, _name, getattr(HeadlessDoctor, _name)) if _name in HeadlessDoctor.__dict__ else setattr(
+        HeadlessDoctor, _name, None)  # the base class's own tests run in its module, not twice
+
+if __name__ == "__main__":
+    unittest.main()

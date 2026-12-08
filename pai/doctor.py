@@ -239,6 +239,20 @@ def check_others(r, core_path=None, only=None):
         if not report_problems(r, config.check_file("round", rpath)):
             r.ok(f"round configuration {rpath} ({rsrc})")
             round_data = _read_toml(rpath)
+            mcp = ((round_data or {}).get("headless") or {}).get("mcp_config")
+            if isinstance(mcp, str) and mcp.strip():  # S1: a headless run is refused with a file it cannot read
+                mcp_path = os.path.expanduser(mcp)
+                try:
+                    with open(mcp_path, encoding="utf-8") as f:
+                        ok = isinstance(json.load(f), dict)
+                except OSError as e:
+                    r.problem(f"[headless] mcp_config {mcp_path} cannot be read ({e.strerror})",
+                              f"fix the path in {rpath}, or remove the key (no MCP server then loads in headless runs)")
+                except ValueError:
+                    r.problem(f"[headless] mcp_config {mcp_path} is not JSON", f"fix the file, or remove the key from {rpath}")
+                else:
+                    if not ok:
+                        r.problem(f"[headless] mcp_config {mcp_path} is not a JSON object", f"fix the file ({rpath} names it)")
     else:
         r.info(f"no round configuration at {rpath} ({rsrc}): only `pai round` needs one; `pai init` writes it")
     wb_home, wsrc = config.workbench_home()

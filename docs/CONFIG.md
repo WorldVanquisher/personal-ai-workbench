@@ -179,6 +179,8 @@ both explicitly either way (F13).
 | `budget.pause_at_usd` | number, 0.01–1000000 | unset (off) | pause the round (as `pai round pause --write`) once the round's recorded spending reaches this many USD; one line fires once |
 | `headless.max_budget_usd` | number, 0.01–1000 | none: give `--max-budget-usd` | cap of one `pai round launch LANE --headless` run, in USD; the owner decides it |
 | `headless.allowed_tools` | list of strings | none | Claude Code allow rules of headless runs, for example `"Bash(go test:*)"`; the owner decides them; a rule for every command is refused |
+| `headless.mcp_config` | absolute path (or `~/…`) | none: no MCP server loads | the one JSON file of MCP servers headless runs may load (`--mcp-config`); `--strict-mcp-config` is always on and has no switch; a missing or non-JSON file refuses the run, and `pai doctor` reports it |
+| `headless.disallowed_tools` | list of strings | none | deny rules **added** to the built-in 20-rule list (the NAS runner's) that every headless run passes as `--disallowedTools`; a built-in rule cannot be removed; the window launch is not affected |
 | `run.add_round_docs` | true/false | false | give every lane `pai round launch` starts `--add-dir` for the round's state folder (INTAKE.md, DECISIONS.md, and with them every lane's handoffs and the review notes) and the prompt library; the guard's writable folders do not change |
 
 ## Workbench project file (`projects/NAME.toml`)

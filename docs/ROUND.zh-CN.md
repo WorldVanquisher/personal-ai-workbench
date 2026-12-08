@@ -386,6 +386,8 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 守卫 | 总是挂上（`--settings`，同一套 hook）；`--no-guard` 被拒绝 |
 | 预算 | 必须给：`--max-budget-usd N`，或 round.toml 的 `[headless] max_budget_usd`；传给 claude。数字由 owner 定 |
 | 权限模式 | lane 的 `permission_mode`，否则 `acceptEdits`；绝不加绕过权限的参数 |
+| MCP | 总是 `--strict-mcp-config`，**没有关掉它的开关**：不加载任何 MCP 服务器，不管用户自己的 Claude 设置里配了什么。round.toml 的 `[headless] mcp_config = "/绝对/路径.json"`（owner 写的、只列允许的服务器的文件）会加 `--mcp-config` 指向这一个文件；文件不存在、不是 JSON、不是对象，就在启动任何东西之前拒绝 |
+| deny 规则 | 总是 `--disallowedTools`，带内置的 20 条，和 NAS runner 一样：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网，这份列表管）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。**只管无头**：有窗口的 launch（owner 看着的）不变 |
 | 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
