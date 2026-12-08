@@ -256,12 +256,15 @@ def git_text(cwd, *args):
 
 
 def progress_in(text):
-    """What a (cut-off) stream-json output says claude had done: {"turns", "tool_calls", "last_tools" (the names of the
+    """What a (cut-off) stream-json output says claude had done: {"assistant_events", "tool_calls", "last_tools" (the names of the
     last LAST_TOOLS calls, oldest first; never their input), "last_text" (the first LAST_TEXT characters of the last
-    assistant text), "events", "skipped" (lines that were not JSON: a cut-off last line, noise)}. A turn is one assistant
-    message. Arguments of tool calls and results are never read into the report."""
+    assistant text), "events", "skipped" (lines that were not JSON: a cut-off last line, noise)}. `assistant_events`
+    counts `assistant` lines, not claude's num_turns: the stream splits one message into one line per content block (on
+    the NAS runner's 556 recorded runs with a result the two differed in 510; counting distinct message ids still differed
+    in 386). `text` is a string or an iterable of lines (a file read line by line, so a large output is not held in
+    memory). Arguments of tool calls and results are never read into the report."""
     turns, tools, last_text, events, skipped = 0, [], "", 0, 0
-    for line in text.splitlines():
+    for line in (text.splitlines() if isinstance(text, str) else text):
         line = line.strip()
         if not line:
             continue
@@ -286,7 +289,7 @@ def progress_in(text):
                 tools.append(str(block.get("name") or "?")[:80])
             elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
                 last_text = block["text"].strip()
-    return {"turns": turns, "tool_calls": len(tools), "last_tools": tools[-LAST_TOOLS:], "last_text": last_text[:LAST_TEXT],
+    return {"assistant_events": turns, "tool_calls": len(tools), "last_tools": tools[-LAST_TOOLS:], "last_text": last_text[:LAST_TEXT],
             "events": events, "skipped": skipped}
 
 
@@ -294,14 +297,13 @@ def progress_lines(out_path):
     """The partial report's section "what claude had done", read from the run's output file."""
     lines = ["## What claude had done (from %s)" % (os.path.basename(out_path) if out_path else "no output file"), ""]
     try:
-        with open(out_path, "rb") as f:
-            text = f.read().decode("utf-8", "replace")
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            pr = progress_in(f)
     except (OSError, TypeError) as e:
         return lines + ["(output not readable: %s)" % (getattr(e, "strerror", None) or e), ""]
-    pr = progress_in(text)
     if not pr["events"]:
         return lines + ["(no stream events in the output)", ""]
-    lines += ["- turns (assistant messages): %d" % pr["turns"], "- tool calls: %d" % pr["tool_calls"],
+    lines += ["- assistant events (not claude's turn count): %d" % pr["assistant_events"], "- tool calls: %d" % pr["tool_calls"],
               "- last %d tool call(s), oldest first: %s" % (len(pr["last_tools"]), ", ".join(pr["last_tools"]) or "none"),
               "- last assistant text (first %d characters):" % LAST_TEXT, ""]
     lines += ["  > " + x for x in (pr["last_text"].splitlines() or ["(none)"])]

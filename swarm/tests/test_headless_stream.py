@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -37,15 +38,21 @@ class Progress(unittest.TestCase):
             lines.append(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "SECRET-RESULT"}]}}))
         lines.append(assistant(text("é" * 600)))
         pr = round_headless.progress_in("\n".join(lines) + "\n")
-        self.assertEqual((pr["turns"], pr["tool_calls"]), (13, 12))
+        self.assertEqual((pr["assistant_events"], pr["tool_calls"]), (13, 12))
         self.assertEqual(pr["last_tools"], ["Tool%02d" % i for i in range(2, 12)])  # ten, oldest first
         self.assertEqual(pr["last_text"], "é" * 500)
         self.assertNotIn("SECRET", json.dumps(pr))
+        with tempfile.TemporaryDirectory() as d:  # the same from a file read line by line
+            path = os.path.join(d, "run.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(round_headless.progress_in(f), pr)
 
     def test_a_cut_off_line_and_noise_are_skipped_not_fatal(self):
         out = "\n".join(["not json", "[1, 2]", assistant(text("one"), tool("Bash")), '{"type": "assistant", "message": {"con'])
         pr = round_headless.progress_in(out)
-        self.assertEqual((pr["turns"], pr["tool_calls"], pr["last_text"], pr["skipped"]), (1, 1, "one", 3))
+        self.assertEqual((pr["assistant_events"], pr["tool_calls"], pr["last_text"], pr["skipped"]), (1, 1, "one", 3))
 
     def test_odd_shapes_do_not_raise(self):
         for ev in ({"type": "assistant"}, {"type": "assistant", "message": "x"}, {"type": "assistant", "message": {"content": "x"}},
@@ -125,7 +132,7 @@ class Run(L2Fixture):
         ev = self.lane()["events"][-1]
         body = read_text(ev["partial"])
         self.assertIn("## What claude had done", body)
-        self.assertIn("- turns (assistant messages): 12", body)
+        self.assertIn("- assistant events (not claude's turn count): 12", body)
         self.assertIn("- tool calls: 13", body)
         self.assertIn("Tool01, Tool02, Tool03, Tool04, Tool05, Tool06, Tool07, Tool08, Tool09, Bash", body)
         self.assertNotIn("Grep", body)  # older than the last ten

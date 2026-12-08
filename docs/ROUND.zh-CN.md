@@ -390,7 +390,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
 | `--timeout` | 默认 7200 秒，超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
-| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：轮数（assistant 消息数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
+| `--grace` | 默认 30 秒（0 = 不等）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
