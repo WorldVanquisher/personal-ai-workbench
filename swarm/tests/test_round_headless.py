@@ -1020,6 +1020,81 @@ class Headless(L2Fixture):
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.stray_logs(), [])
 
+    # ---- PAIR6-20261208 roundminor: a detach that gives up, a heartbeat that cannot be written, no folder left ---------------
+    def silent_argv(self, behaviour):
+        """A background command that never writes a heartbeat. `behaviour`: "term" (notes SIGTERM in a marker file and goes),
+        "stubborn" (ignores SIGTERM). Returns (a function for mock.patch, the marker file)."""
+        marker = os.path.join(self.tmp, "got-term-%s" % behaviour)
+        code = ("import os, signal, sys, time\n"
+                "if sys.argv[2] == 'term':\n"
+                "    def f(*a):\n"
+                "        open(sys.argv[1], 'w').close(); os._exit(0)\n"
+                "    signal.signal(signal.SIGTERM, f)\n"
+                "else:\n"
+                "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "time.sleep(300)\n")
+        return (lambda r, a: [sys.executable, "-c", code, marker, behaviour]), marker
+
+    def test_a_detach_that_does_not_start_in_time_ends_the_background_process_and_says_so(self):
+        import round_headless
+        argv, marker = self.silent_argv("term")
+        with mock.patch.object(round_headless, "detach_argv", argv), mock.patch.object(round_headless, "DETACH_WAIT", 1.5):
+            code, out, err, pid = self.detached()
+        self.assertEqual(code, 1, out + err)
+        self.assertIsNone(pid)
+        self.assertIn("did not start within 1.5 s; it was ended", out)
+        self.assertTrue(os.path.exists(marker), "the background process was not sent SIGTERM")  # terminate(), not only kill()
+        self.assertEqual(len(self.stray_logs()), 1)  # the log is named in the message and kept
+        self.assertEqual(self.calls(), [])
+
+    def test_a_detach_whose_background_process_ignores_sigterm_kills_it(self):
+        import round_headless
+        argv, marker = self.silent_argv("stubborn")
+        seen = []
+        real = subprocess.Popen
+
+        def spy(*a, **k):
+            p = real(*a, **k)
+            seen.append(p)
+            return p
+        with mock.patch.object(round_headless, "detach_argv", argv), mock.patch.object(round_headless, "DETACH_WAIT", 1.5), \
+                mock.patch.object(round_headless, "DETACH_KILL_AFTER", 0.5), mock.patch.object(round_headless.subprocess, "Popen", spy):
+            code, out, err, pid = self.detached()
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].returncode, -signal.SIGKILL)
+        self.assertFalse(os.path.exists("/proc/%d" % seen[0].pid))
+
+    def test_a_heartbeat_that_cannot_be_written_does_not_make_detach_end_a_run_that_has_started(self):
+        import round_headless
+        self.behave(sleep=4)
+        os.makedirs(round_headless.beat_path(self.lane()))  # write_beat cannot replace a folder: the run goes on without one
+        started = time.time()
+        with mock.patch.object(round_headless, "DETACH_WAIT", 2.0):
+            code, out, err, pid = self.detached()
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNotNone(pid, out)
+        self.assertLess(time.time() - started, 3.5)
+        self.assertTrue(round_headless.running(self.lane()))  # the run was not ended by the caller
+        self.until_over()
+        self.assertEqual(self.lane()["headless"]["last_exit"], 0)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_refused_detach_leaves_no_headless_folder_behind(self):
+        folder = os.path.join(self.lane()["work_dir"], "headless")
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        code, out, err, pid = self.detached()
+        self.assertEqual(code, 1, out + err)
+        self.assertFalse(os.path.exists(folder), os.listdir(self.lane()["work_dir"]))
+
+    def test_a_refused_detach_keeps_a_headless_folder_that_was_there(self):
+        folder = os.path.join(self.lane()["work_dir"], "headless")
+        os.makedirs(folder)
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        self.detached()
+        self.assertTrue(os.path.isdir(folder))
+
 
 if __name__ == "__main__":
     unittest.main()

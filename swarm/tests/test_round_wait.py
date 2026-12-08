@@ -134,6 +134,22 @@ class Wait(L2Fixture):
         self.assertEqual(code, 1, out + err)
         self.assertIn("UNKNOWN", out)
 
+    def test_a_run_that_timed_out_is_reported_with_its_partial_line_and_is_exit_1(self):
+        """PAIR6-20261208 roundminor (hlwait review #4): the `partial` line of the end summary, as a foreground launch prints it."""
+        self.behave(sleep=30)
+        code, launch_out, err = self.go("alpha", "--timeout", "1", "--grace", "1")
+        self.assertEqual(code, 1, launch_out + err)
+        partial = self.lane()["events"][-1]["partial"]
+        self.assertTrue(os.path.isfile(partial))
+        code, out, err = self.wait("alpha")
+        self.assertEqual((code, err), (1, ""), out)
+        self.assertIn("  partial  %s " % partial, out)
+        self.assertIn("timeout after 1s", out)
+        ends = lambda t: [x for x in t.splitlines() if x.startswith(("  ended ", "  cost ", "  reaped ", "  partial  "))]  # noqa: E731
+        self.assertEqual(ends(out), ends(launch_out))
+        self.assertEqual(len([x for x in ends(out) if x.startswith("  partial  ")]), 1)
+        self.assertIn("NOT OK", out)
+
     def test_a_run_killed_without_a_record_is_not_reported_as_the_earlier_run_that_did_have_one(self):
         self.assertEqual(self.go("alpha")[0], 0)  # an earlier run, recorded: 0.25 USD, exit 0
         pid = self.detach("alpha", sleep=4)

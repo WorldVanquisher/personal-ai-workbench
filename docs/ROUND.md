@@ -510,8 +510,12 @@ pai round wait [LANE ...] [--timeout SECONDS]
   `pai round wait` line. If the caller goes away, the run goes on: it still records its cost, reaps what it started and
   writes a partial report after a timeout or an interrupt.
 - A start that is refused before the run begins (round paused, lane lock taken, no budget, stale L2, changed prompt, ...) prints
-  the same refusal as the foreground launch, exits with the same non-zero code, leaves no background process and deletes the
-  log. A background run that has not started after 120 s is ended and refused.
+  the same refusal as the foreground launch, exits with the same non-zero code, leaves no background process, deletes the
+  log and removes the `headless/` folder when `--detach` made it for this start (a folder that was there stays). A background
+  run that has not started after 120 s is ended (SIGTERM, SIGKILL after 10 s more) and refused; its log is kept and named.
+  "Started" is the lane's lock held with the heartbeat written; when the heartbeat cannot be written (a display, which never stops
+  a run), the lock held and a new `headless-start` in ROUND.json count as started too, so a run that has begun is never ended
+  by the caller, and the output says the heartbeat was not written.
 - `pai round wait` is **read-only**: it never writes ROUND.json, a lock or the heartbeat. A run is going while its heartbeat
   has no `ended_at` and its launcher is alive, or another process holds `headless.lock` (probed with a shared flock that is
   released at once; the file is never created). It waits until every listed lane's run has ended (no lane name: every lane

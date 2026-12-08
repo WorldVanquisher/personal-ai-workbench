@@ -884,6 +884,7 @@ def launch(r, ln, a, cfg, log):
 
 DETACH_WAIT = 120.0  # seconds the caller waits for the background run to start (or be refused) before it gives up on it
 DETACH_POLL = 0.05
+DETACH_KILL_AFTER = 10.0  # seconds a background process that was sent SIGTERM (not started in time) has before it is killed
 DETACH_LOG_SUFFIX = ".detach.log"
 
 
@@ -914,6 +915,31 @@ def _beat_of(ln):
         return {}
 
 
+def _starts_of(r, ln):
+    """How many `headless-start` events the lane has in ROUND.json (read afresh: the background run writes them)."""
+    try:
+        cur = rnd.load_round(r["_path"])
+        return sum(1 for e in rnd.lane(cur, ln["name"]).get("events") or [] if isinstance(e, dict) and e.get("kind") == "headless-start")
+    except (rnd.RoundError, OSError, ValueError):
+        return 0
+
+
+def _lock_taken(ln):
+    """True when another process holds the lane's headless lock (a shared, non-blocking probe, let go at once)."""
+    import fcntl
+    try:
+        f = open(os.path.join(ln["work_dir"], "headless.lock"), "r")
+    except OSError:
+        return False
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
 def detach(r, ln, a, cfg, log):
     """`--headless --detach --write`: the same run in a session of its own (no terminal, no SIGHUP of the caller's, standard
     input /dev/null, output in <work_dir>/headless/<time>.detach.log), and return once it holds the lane's lock and has
@@ -922,7 +948,9 @@ def detach(r, ln, a, cfg, log):
     if not r.get("_path"):
         raise rnd.RoundError("--detach needs a ROUND.json on disk")
     folder = os.path.join(ln["work_dir"], "headless")
+    made = not os.path.isdir(folder)  # a refused start leaves nothing: not even the folder it made
     os.makedirs(folder, exist_ok=True)
+    starts = _starts_of(r, ln)
     import tempfile
     fd, log_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=DETACH_LOG_SUFFIX, dir=folder)
     argv = detach_argv(r, a)
@@ -932,19 +960,28 @@ def detach(r, ln, a, cfg, log):
                                  stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
     except OSError as e:
         os.unlink(log_path)
+        _drop_folder(folder, made)
         raise rnd.RoundError("cannot start the background run: %s" % (e.strerror or e))
     deadline = time.time() + DETACH_WAIT
     while True:
         code = p.poll()
         beat = _beat_of(ln)
-        if beat.get("launcher_pid") == p.pid:  # the run holds the lock and has written its heartbeat: it started
+        # Started: the run holds the lock and has written its heartbeat. A heartbeat that cannot be written (a display, which
+        # never stops a run) must not make the caller end a run that has started: the lock held and a new `headless-start`
+        # event in ROUND.json (written under the lock, before claude is spawned) say so as well. The event is looked for first,
+        # so the lock probe never takes the lock from a run that is still on its way to it.
+        started = beat.get("launcher_pid") == p.pid or (code is None and _starts_of(r, ln) > starts and _lock_taken(ln))
+        if started:
             if code is None:
                 p.returncode = 0  # not ours to wait for any more: a Popen that is dropped while running would warn (the caller
                 # normally exits now and init adopts the run; a caller that stays reaps it with waitpid)
             log("pai round launch %s --headless --detach" % ln["name"])
             log("  detached pid %d (its own session; it goes on if this terminal closes)" % p.pid)
-            log("  output   %s" % beat.get("output"))
-            log("  err      %s" % beat.get("err"))
+            if beat.get("launcher_pid") == p.pid:
+                log("  output   %s" % beat.get("output"))
+                log("  err      %s" % beat.get("err"))
+            else:
+                log("  heartbeat  not written (the run goes on; its output file is in ROUND.json events)")
             log("  log      %s" % log_path)
             log("  wait     pai round wait %s --round-file %s" % (ln["name"], r["_path"]))
             return 0
@@ -957,19 +994,29 @@ def detach(r, ln, a, cfg, log):
             for line in text.splitlines():
                 log(line)
             os.unlink(log_path)
+            _drop_folder(folder, made)
             if code == 0:  # not a refusal: nothing to report as started
                 log("  the background run ended at once without starting (exit 0)")
             return code or 1
         if time.time() >= deadline:
             p.terminate()  # not started after DETACH_WAIT: a refused start leaves nothing behind
             try:
-                p.wait(timeout=10)
+                p.wait(timeout=DETACH_KILL_AFTER)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
             log("  REFUSED: the background run did not start within %g s; it was ended (log %s)" % (DETACH_WAIT, log_path))
             return 1
         time.sleep(DETACH_POLL)
+
+
+def _drop_folder(folder, made):
+    """Remove the folder `detach` made when nothing is in it (a refusal leaves no trace); one that was there stays."""
+    if made:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
 
 
 def precheck(r, ln, a, cfg):
