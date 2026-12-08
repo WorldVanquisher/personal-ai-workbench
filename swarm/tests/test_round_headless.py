@@ -208,6 +208,17 @@ class Headless(L2Fixture):
         self.assertIn("error_max_budget_usd", out)
         self.assertEqual(self.lane()["headless"]["usd"], 1.01)
 
+    def test_a_rate_limit_that_exits_zero_is_a_failure_launch_reads_it_from_the_result(self):
+        """A real rate limit came as subtype success, is_error true, exit 0 (59 of 551 runs in the replay fixture):
+        launch must call it failed (exit 1, NOT OK) while still keeping the cost it reported."""
+        self.behave(subtype="success", is_error=True, cost=0.5, exit=0)
+        code, out, err = self.go("--max-budget-usd", "1", "--write")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT OK", out)
+        last = [e for e in self.lane()["events"] if e["kind"] == "headless"][-1]
+        self.assertTrue(last["failed"])
+        self.assertEqual(self.lane()["headless"]["usd"], 0.5)
+
     # ---- X2: the run's own processes and temp folder -------------------------------------------------------------
     def pids(self):
         return json.loads(read_text(os.path.join(self.fake, "pids.json")))
