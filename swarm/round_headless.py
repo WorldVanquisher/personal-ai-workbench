@@ -341,6 +341,7 @@ def progress_lines(out_path):
 
 REFUSE_REASONS = 3  # reasons listed at the end of a run
 REFUSE_CUT = 120  # characters of one reason
+REFUSE_HEAD = 400  # where in a result the refusal wording must start
 REFUSE_KINDS = ("guard", "permission", "classifier")
 _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+")
@@ -358,12 +359,18 @@ def _result_text(block):
 def refusal_of(text):
     """(kind, reason) for the text of a tool result that is a refusal, else None. The reason is the refusal text only, one
     line, cut at REFUSE_CUT: a permission refusal names the tool and never the command it was asked to run."""
-    if "pai-swarm guard:" in text:
+    # a refusal is the whole result, so it starts with claude's own wording; a command that failed and merely printed
+    # one of these words (a test run, a grep of the guard's source) starts with "Exit code" or its own output
+    head = text.lstrip()[:REFUSE_HEAD]
+    # claude wraps a hook refusal as `PreToolUse:Bash hook error: [<the hook's whole command line>]: pai-swarm guard: ...`
+    # on one line; that command line alone is 400-700 characters in real runs, so look on the whole first line
+    first = text.lstrip().split("\n", 1)[0]
+    if head.startswith("pai-swarm guard:") or (head.startswith("PreToolUse:") and "pai-swarm guard:" in first):
         kind, reason = "guard", text[text.index("pai-swarm guard:") + len("pai-swarm guard:"):]
-    elif "auto mode classifier" in text:
+    elif re.match(r"(?:Permission for this action was denied by|Action blocked by|Blocked by) the (?:Claude Code )?auto mode classifier", head):
         kind, reason = "classifier", text[text.index("auto mode classifier"):]
     else:
-        m = re.search(r"Permission to use (\S+)", text)
+        m = re.match(r"\s*Permission to use (\S+)", text)
         if not m or "has been denied" not in text:
             return None
         kind, reason = "permission", "Permission to use %s has been denied (command not shown)" % m.group(1)

@@ -298,6 +298,28 @@ class Batch(L2Fixture):
         self.assertEqual(ev["refused"]["guard"], 1)
         self.assertIn("refused  guard 1, permission 1, classifier 0", out)
 
+    def test_a_guard_refusal_behind_a_long_hook_command_line_is_counted(self):
+        """The shape of a real run (12-08): claude puts the hook's whole command line before the guard's words, 400-700
+        characters in; it is still one guard refusal, and a failed command that prints the same words is still none."""
+        hook = "[/usr/bin/python3 -B /home/u/pai-run/swarm/round_guard.py bash --root /home/u/workers/R/lane" + " --extra /x" * 60 + "]"
+        real = "PreToolUse:Bash hook error: %s: pai-swarm guard: `git apply` changes the working tree [Bash]" % hook
+        self.assertGreater(real.index("pai-swarm guard:"), round_headless.REFUSE_HEAD)
+        self.assertEqual(round_headless.refusal_of(real)[0], "guard")
+        self.assertIn("`git apply` changes the working tree", round_headless.refusal_of(real)[1])
+        self.assertIsNone(round_headless.refusal_of("Exit code 1\n" + real))
+        self.assertIsNone(round_headless.refusal_of("PreToolUse:Bash hook error: " + hook + "\nTraceback: pai-swarm guard: crashed"))
+
+    def test_a_failed_command_that_prints_the_refusal_words_is_not_a_refusal(self):
+        def res(text):
+            return json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True, "content": text}]}})
+        lines = [res("Exit code 1\nAssertionError: 'pai-swarm guard: `git push` is disabled' not found"),
+                 res("Exit code 1\ngrep: auto mode classifier"),
+                 res("Exit code 1\nthe docs say Permission to use X has been denied"),
+                 res(GUARD), res(PERM), res(CLASSIFIER),
+                 res("Permission for this action was denied by the Claude Code auto mode classifier. Reason: [x]")]
+        got = round_headless.refusals_in(lines)
+        self.assertEqual((got["guard"], got["permission"], got["classifier"]), (1, 1, 2), got)
+
     def test_refusal_counting_reads_only_error_results_and_survives_bad_lines(self):
         lines = ["", "not json", "[1]", '{"type": "user", "message": 5}', '{"type":"user","message":{"content":[7, {"type":"tool_result"}]}}',
                  json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True,
