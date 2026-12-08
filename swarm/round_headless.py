@@ -406,6 +406,18 @@ def result_in(text):
     return None
 
 
+def reported_cost(res):
+    """The total USD claude reported in a result, or None (a number only: an int such as 0 counts, a bool does not)."""
+    v = res.get("total_cost_usd", res.get("cost_usd"))
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def run_failed(why, code, res):
+    """A run failed when it was stopped, claude exited non-zero, there is no result line, or the result says is_error
+    (a rate limit comes as subtype "success" with is_error true)."""
+    return bool(why) or code != 0 or not res or bool(res.get("is_error"))
+
+
 def run_cost(previous, session, reported):
     """The cost of this run. claude reports a resumed session's total so far (seen in the A12 records), so the
     earlier runs of the same session are subtracted; a smaller number is taken as this run's own."""
@@ -561,9 +573,8 @@ def launch(r, ln, a, cfg, log):
             out.flush()
             out.seek(0)
             res = result_in(out.read().decode("utf-8", errors="replace")) or {}
-        reported = res.get("total_cost_usd", res.get("cost_usd"))
-        reported = float(reported) if isinstance(reported, (int, float)) and not isinstance(reported, bool) else None
-        failed = bool(why) or code != 0 or not res or bool(res.get("is_error"))
+        reported = reported_cost(res)
+        failed = run_failed(why, code, res)
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
                  "subtype": res.get("subtype"), "turns": res.get("num_turns"), "stopped": why, "failed": failed, "reaped": {k: v for k, v in reaped.items() if k != "ended"},
                  "reaped_ended": reaped["ended"][:MAX_LISTED]}
