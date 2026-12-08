@@ -99,7 +99,8 @@ def last_run(ln, output=None):
 SHOW_COMMAND = 300  # characters of a refused command in --refusals
 LISTED_GAPS = 10
 _NAMED = re.compile(r"(?:^|(?<=/))(?:patches|commit-messages|proposals)/[^/\s]")
-_DELIMS = re.compile(r"[\s*`'\"()\[\]<>,;|]+")
+# a name that goes on with `<` is a placeholder (`proposals/AGENTS-<topic>.patch`): not a name; the whole token is skipped
+_TOKENS = re.compile(r"[^\s*`'\"()\[\]<>,;|]+")
 _PLACEHOLDER = re.compile(r"^(?:N+|n|X+|x+|\d*\.\.\.|…)$")
 
 
@@ -155,7 +156,10 @@ def handoff_gaps(handoff_dir):
     def listing(sub, pat):
         try:
             return sorted(m.group(1) for x in os.listdir(os.path.join(handoff_dir, sub)) for m in [re.fullmatch(pat, x)] if m)
-        except OSError:
+        except FileNotFoundError:
+            return []
+        except OSError as e:  # there but cannot be read: the pairs were not checked, which is not "complete"
+            gaps.append("%s/ cannot be read (%s)" % (sub, e.strerror or e))
             return []
 
     patches, msgs = listing("patches", r"(\d+)\.patch"), listing("commit-messages", r"(\d+)\.txt")
@@ -167,11 +171,15 @@ def handoff_gaps(handoff_dir):
         try:
             with open(os.path.join(handoff_dir, doc), encoding="utf-8", errors="replace") as f:
                 text = f.read()
-        except OSError:
+        except FileNotFoundError:
             continue
-        for tok in _DELIMS.split(text):
+        except OSError as e:
+            gaps.append("%s cannot be read (%s)" % (doc, e.strerror or e))
+            continue
+        for t in _TOKENS.finditer(text):
+            tok = t.group(0)
             m = _NAMED.search(tok)
-            if not m:
+            if not m or text[t.end():t.end() + 1] == "<":
                 continue
             if tok[:m.start()] not in ("", "./", "$HANDOFF/", "${HANDOFF}/", handoff_dir.rstrip("/") + "/"):
                 continue  # a path of some other folder

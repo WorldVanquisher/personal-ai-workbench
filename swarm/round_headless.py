@@ -355,7 +355,9 @@ _QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
 # a key name may carry a prefix: client_secret, access_token, db_password, x-api-key
 _KEY_PREFIX = r"[A-Za-z0-9_-]{0,30}?"
 _SECRET_WORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key)"
-_KEYLIKE = re.compile(r"(?i)(?<![/.])\b(?:(?:sk|pk)[-_]|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|"
+# sk-/pk_ are left alone inside a path (`/home/u/sk-notes`), but not right after `://` (a key as the URL's user); the
+# vendor prefixes (ghp, gho, xox?, AKIA, AIza) are masked wherever they stand, a URL's user part and a path included.
+_KEYLIKE = re.compile(r"(?i)\b(?:(?:(?<![/.])|(?<=://))(?:sk|pk)[-_]|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
                       # an HTTP header that carries a credential (the whole value, a scheme word included)
                       r"\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest)\s+)?\S+|"
@@ -375,6 +377,9 @@ _KEYLIKE = re.compile(r"(?i)(?<![/.])\b(?:(?:sk|pk)[-_]|ghp|gho|xox[a-z]|AKIA|AI
                       r"\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@\S*")
 # A long run of key characters is a key, unless it is a path segment (a `/` next to it) or a file name (a `.name` after
 # it), or an identifier that cannot be one (no digit, and not both cases): a path in a refusal is not a secret.
+# A base64 secret may hold `/` (AWS secret keys do): a long run of letters and digits with `/` between, nothing that makes it a
+# path (no leading `/` or `.`, no `-` `_` `.` in it), and a digit or both cases in it. Rare relative paths of that shape lose.
+_LONG_SLASH = re.compile(r"(?<![\w/+.-])[A-Za-z0-9+]+(?:/[A-Za-z0-9+]+)+=*(?![\w/+=-]|\.\w)")
 _LONG = re.compile(r"(?<![/\w+=-])[A-Za-z0-9+_=-]{32,}(?![/\w+=-]|\.\w)")
 # mysql -pSECRET: the password stuck to -p (with a space after -p it is only a prompt); only where the line names such a client
 _PASSWORD_STUCK = re.compile(r"(?i)(\b(?:mysql|mysqldump|mysqladmin|mysqlcheck|mariadb|mariadb-dump)\b[^\n|;&]*?\s)-p(?=[^\s-])\S+")
@@ -384,6 +389,7 @@ def mask_secrets(text):
     """`text` with credentials in the shapes a command line, a header, a URL or a JSON body carries them replaced by
     [redacted]. A secret word alone (`reading the secret store is not allowed`) stays: only a key with a value-like thing."""
     text = _LONG.sub(lambda m: m.group(0) if _not_a_key(m.group(0)) else "[redacted]", text)
+    text = _LONG_SLASH.sub(lambda m: "[redacted]" if len(m.group(0)) >= 32 and not _not_a_key(m.group(0)) else m.group(0), text)
     return _PASSWORD_STUCK.sub(r"\1[redacted]", _KEYLIKE.sub("[redacted]", text))
 
 
@@ -468,7 +474,7 @@ def refusal_records(text):
             found = refusal_full(_result_text(b))
             if not found:
                 continue
-            use = uses.get(b.get("tool_use_id")) or last or {}
+            use = (uses.get(b["tool_use_id"]) if isinstance(b.get("tool_use_id"), str) else None) or last or {}
             rec = {"kind": found[0], "reason": found[1], "command": mask_secrets(_command_of(use))[:REFUSE_COMMAND],
                    "tool": use.get("name") if isinstance(use.get("name"), str) else None}
             if isinstance(ev.get("timestamp"), str):
@@ -492,7 +498,8 @@ def refusals_in(text):
 def write_refusals(path, records):
     """<run>.refusals.jsonl: one refusal per line. True when written (a folder taken away while claude worked: False)."""
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        # 0600 like the run's output: the command is masked as far as the masking goes, and no further
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             for rec in records:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         return True
