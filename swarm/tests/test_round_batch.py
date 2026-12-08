@@ -377,6 +377,29 @@ class Batch(L2Fixture):
             self.assertEqual(round_headless.refusal_of(real)[1][:len(text)], text[:round_headless.REFUSE_CUT], text)
         self.assertEqual(round_headless.mask_secrets("--token --other"), "[redacted] --other")  # the flag after it is kept
 
+    def test_a_key_with_a_prefix_is_masked_and_a_timeout_the_run_cannot_wait_for_is_refused(self):
+        """roundfixrev: {"client_secret": "x"}, access_token=..., db_password: ... behind a real-length hook command line; and
+        --timeout above what Popen.communicate takes (2**31 ms) is refused before anything starts, not after claude has."""
+        hook = "[/usr/bin/python3 -B /home/u/pai-run/swarm/round_guard.py bash --root /home/u/workers/R/lane" + " --extra /x" * 55 + "]"
+        masked = {"""curl -d '{"client_secret": "fakeCS1234"}' x""": "fakeCS1234", """echo {"access_token":"fakeAT5678"}""": "fakeAT5678",
+                  """{"db_password" : "fake db pw"}""": "fake db pw", "export OAUTH_ACCESS_TOKEN=fakeEV12": "fakeEV12",
+                  "x-api-key: fakeXK9876": "fakeXK9876", "client_secret=fakeCQ4321": "fakeCQ4321"}
+        for text, secret in masked.items():
+            real = "PreToolUse:Bash hook error: %s: pai-swarm guard: cannot tell where this command writes (%s)" % (hook, text)
+            reason = round_headless.refusal_of(real)[1]
+            self.assertIn("[redacted]", reason, text)
+            self.assertNotIn(secret, reason, text)
+        for text in ("the client secret store is not allowed", "no access token: needed here", "db password policy: strict"):
+            real = "PreToolUse:Bash hook error: %s: pai-swarm guard: %s" % (hook, text)
+            self.assertEqual(round_headless.refusal_of(real)[1], text, text)
+        for val in ("2147484", "1e7", "1e10", "1e300"):
+            code, out, err = self.batch("alpha", extra=("--timeout", val))
+            self.assertEqual(code, 2, val + out + err)
+            self.assertIn("nothing was started", err)
+            self.assertEqual(self.calls(), 0, val)
+        self.behave(sleep=0)
+        self.assertEqual(self.batch("alpha", extra=("--detach", "--timeout", "2000000", "--grace", "0"))[0], 0)
+
     def test_a_guard_refusal_behind_a_long_hook_command_line_is_counted(self):
         """The shape of a real run (12-08): claude puts the hook's whole command line before the guard's words, 400-700
         characters in; it is still one guard refusal, and a failed command that prints the same words is still none."""

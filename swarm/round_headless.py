@@ -93,6 +93,7 @@ import round_pause
 
 DEFAULT_TIMEOUT = 7200.0
 DEFAULT_GRACE = 30.0
+MAX_TIMEOUT = 2000000.0  # about 23 days; Popen.communicate raises OverflowError from 2**31 ms (2147483 s) on, after claude has started
 OUT_SUFFIX = ".jsonl"  # claude's stream-json output; runs before NIGHT-20261207 left <run name>.json (one result object)
 LAST_TOOLS = 10  # tool calls named in a partial report
 LAST_TEXT = 500  # characters of the last assistant text kept in a partial report
@@ -347,6 +348,8 @@ REFUSE_KINDS = ("guard", "permission", "classifier")
 # digit or a symbol in it. Plain words are not (`the secret store`, `password policy`, `a secret: is`).
 _VALUE = r"""(?:"[^"]*"|'[^']*'|(?=[^\s,;)}\]]*[0-9@#$%^&*!+~_])[^\s,;)}\]]+)"""
 _QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
+# a key name may carry a prefix: client_secret, access_token, db_password, x-api-key
+_KEY_PREFIX = r"[A-Za-z0-9_-]{0,30}?"
 _SECRET_WORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key)"
 _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
@@ -355,8 +358,8 @@ _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{
                       r"\b(?:x-api-key|api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*\S+|"
                       r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|"
                       # a secret word, its opening quote and its separator, and the value: `password=x`, JSON `"password": "x"`
-                      r"""["']?\b""" + _SECRET_WORD + r"""\b["']?\s*=\s*""" + _QUOTED_OR_WORD + "|"
-                      r"""["']?\b""" + _SECRET_WORD + r"""\b["']?\s*:\s*""" + _VALUE + "|"
+                      r"""["']?\b""" + _KEY_PREFIX + _SECRET_WORD + r"""\b["']?\s*=\s*""" + _QUOTED_OR_WORD + "|"
+                      r"""["']?\b""" + _KEY_PREFIX + _SECRET_WORD + r"""\b["']?\s*:\s*""" + _VALUE + "|"
                       # `password hunter2`, `secret "a b"`: only a value-like thing after it, never a word of free text
                       r"\b(?:password|passwd|passphrase|secret)\s+" + _VALUE + "|"
                       # the option forms: --token X, --password=X, --password "a b c" (a following flag is not a value)
@@ -804,11 +807,11 @@ def end_lines(entry, cost, h):
 def check_timing(a):
     """--timeout above 0 and --grace 0 or more, both finite numbers (None: the default): a RoundError, before anything is
     started, for a value that would end the run at once or never (--timeout -1, --timeout 0, --grace -5, nan, inf)."""
-    for flag, val, lo in (("--timeout", getattr(a, "timeout", None), "above 0"), ("--grace", getattr(a, "grace", None), "0 or more")):
+    for flag, val, lo in (("--timeout", getattr(a, "timeout", None), "above 0 and at most %d" % MAX_TIMEOUT), ("--grace", getattr(a, "grace", None), "0 or more")):
         if val is None:
             continue
         ok = not isinstance(val, bool) and isinstance(val, (int, float)) and val == val and abs(val) != float("inf") \
-            and (val > 0 if flag == "--timeout" else val >= 0)
+            and (0 < val <= MAX_TIMEOUT if flag == "--timeout" else val >= 0)
         if not ok:
             raise rnd.RoundError("%s %r: a number of seconds, %s; nothing was started" % (flag, val, lo))
 
