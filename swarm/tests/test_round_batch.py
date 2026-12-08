@@ -283,6 +283,14 @@ class Batch(L2Fixture):
             "tool --api-key fakekey4321 now": ("fakekey4321",),
             "git clone https://bob:fakepw1357@host.example/r.git": ("fakepw1357",),
             "fetch ssh://deploy:fakepw2468@10.0.0.1/x": ("fakepw2468",),
+            # review roundminorrev: the forms the first set did not pin (each was green with its pattern removed), and quoted values
+            "Proxy-Authorization: Digest fakedigest7788": ("fakedigest7788",),
+            "Cookie: sid=fakecookie1122": ("fakecookie1122",),
+            "Set-Cookie: sid=fakecookie3344": ("fakecookie3344",),
+            "passphrase fakephrase5566": ("fakephrase5566",),
+            "echo {\"password\": \"fakejson7788\"} x": ("fakejson7788",),
+            "login --password \"fake quoted 9900\" x": ("fake quoted 9900", "9900"),
+            "login --token='fake quoted 1100' x": ("fake quoted 1100", "1100"),
         }
         for text, secrets in cases.items():
             kind, reason = round_headless.refusal_of("pai-swarm guard: " + text)

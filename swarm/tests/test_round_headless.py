@@ -1070,15 +1070,31 @@ class Headless(L2Fixture):
         self.behave(sleep=4)
         os.makedirs(round_headless.beat_path(self.lane()))  # write_beat cannot replace a folder: the run goes on without one
         started = time.time()
-        with mock.patch.object(round_headless, "DETACH_WAIT", 2.0):
+        with mock.patch.object(round_headless, "DETACH_WAIT", 2.0), mock.patch.object(round_headless, "DETACH_BEAT_GRACE", 0.3):
             code, out, err, pid = self.detached()
         self.assertEqual(code, 0, out + err)
         self.assertIsNotNone(pid, out)
+        self.assertIn("heartbeat  not written", out)
         self.assertLess(time.time() - started, 3.5)
         self.assertTrue(round_headless.running(self.lane()))  # the run was not ended by the caller
         self.until_over()
         self.assertEqual(self.lane()["headless"]["last_exit"], 0)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_heartbeat_that_comes_a_little_after_the_start_event_is_waited_for(self):
+        """The start event (lock held) is written before claude is spawned, the heartbeat after: a healthy run is not
+        reported as "heartbeat not written" because detach looked in between (flaky before: test_round_batch two-lane test)."""
+        import round_headless
+        self.behave(sleep=4)
+        real, t0 = round_headless._beat_of, time.time()
+        late = lambda ln: real(ln) if time.time() - t0 > 1.0 else {}  # noqa: E731  the heartbeat shows only after a second
+        with mock.patch.object(round_headless, "_beat_of", late), mock.patch.object(round_headless, "DETACH_WAIT", 20.0):
+            code, out, err, pid = self.detached()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("heartbeat  not written", out)
+        self.assertIn("  output   ", out)
+        self.assertIn("  err      ", out)
+        self.assertGreater(time.time() - t0, 1.0)
 
     def test_a_refused_detach_leaves_no_headless_folder_behind(self):
         folder = os.path.join(self.lane()["work_dir"], "headless")

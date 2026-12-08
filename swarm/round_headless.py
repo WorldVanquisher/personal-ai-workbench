@@ -350,8 +350,8 @@ _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{
                       r"\b(?:x-api-key|api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*\S+|"
                       r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|"
                       # a password or a secret named in words, and the option forms (--token X, --password=X)
-                      r"\b(?:password|passwd|passphrase|secret)\b\s*[:=]?\s*\S+|"
-                      r"--(?:[a-z-]*(?:token|password|passwd|secret|api-?key)[a-z-]*)(?:[=\s]+\S+)?|"
+                      r"""\b(?:password|passwd|passphrase|secret)\b["']?\s*[:=]?\s*(?:"[^"]*"|'[^']*'|\S+)|"""
+                      r"""--(?:[a-z-]*(?:token|password|passwd|secret|api-?key)[a-z-]*)(?:[=\s]+(?:"[^"]*"|'[^']*'|\S+))?|"""
                       # a URL with a user and a password: scheme://user:pw@host
                       r"\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@\S*")
 
@@ -894,6 +894,7 @@ def launch(r, ln, a, cfg, log):
 DETACH_WAIT = 120.0  # seconds the caller waits for the background run to start (or be refused) before it gives up on it
 DETACH_POLL = 0.05
 DETACH_KILL_AFTER = 10.0  # seconds a background process that was sent SIGTERM (not started in time) has before it is killed
+DETACH_BEAT_GRACE = 3.0  # seconds the lock held and a new headless-start event must stand without a heartbeat before that counts as started
 DETACH_LOG_SUFFIX = ".detach.log"
 
 
@@ -972,6 +973,7 @@ def detach(r, ln, a, cfg, log):
         _drop_folder(folder, made)
         raise rnd.RoundError("cannot start the background run: %s" % (e.strerror or e))
     deadline = time.time() + DETACH_WAIT
+    unbeaten = None  # since when the run holds the lock and has logged its start, with no heartbeat yet
     while True:
         code = p.poll()
         beat = _beat_of(ln)
@@ -979,7 +981,14 @@ def detach(r, ln, a, cfg, log):
         # never stops a run) must not make the caller end a run that has started: the lock held and a new `headless-start`
         # event in ROUND.json (written under the lock, before claude is spawned) say so as well. The event is looked for first,
         # so the lock probe never takes the lock from a run that is still on its way to it.
-        started = beat.get("launcher_pid") == p.pid or (code is None and _starts_of(r, ln) > starts and _lock_taken(ln))
+        # The event comes before claude is spawned and the heartbeat after it, so the two are seconds apart on a loaded machine:
+        # the fallback holds only once it has stood DETACH_BEAT_GRACE without a heartbeat (else every start looks unbeaten).
+        beaten = beat.get("launcher_pid") == p.pid
+        if beaten or code is not None or not (_starts_of(r, ln) > starts and _lock_taken(ln)):
+            unbeaten = None
+        elif unbeaten is None:
+            unbeaten = time.time()
+        started = beaten or (unbeaten is not None and time.time() - unbeaten >= DETACH_BEAT_GRACE)
         if started:
             if code is None:
                 p.returncode = 0  # not ours to wait for any more: a Popen that is dropped while running would warn (the caller
