@@ -99,6 +99,147 @@ class Batch(L2Fixture):
             folder = os.path.join(ln["work_dir"], "headless")
             self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], [])  # no .detach.log, no output
 
+    # ---- O11 ---------------------------------------------------------------------------------------------------------------
+    def test_two_lanes_start_with_one_call_run_to_the_end_and_wait_waits_for_both(self):
+        self.behave(sleep=2)
+        code, out, err = self.batch("alpha", "beta")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(len(re.findall(r"detached pid \d+", out)), 2)
+        for n in ("alpha", "beta"):
+            self.assertIn("pai round launch %s --headless --detach" % n, out)
+            beat = json.loads(read_text(round_headless.beat_path(self.lane(n))))
+            self.assertIn(beat["output"], out)
+            self.assertIn(beat["err"], out)
+        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha beta --round-file %s" % self.file)
+        self.assertEqual(out.count("pai round wait"), 1)  # one hint, the last line
+        self.assertTrue(round_headless.running(self.lane("alpha")) and round_headless.running(self.lane("beta")))
+        code, wout, err = self.wait()  # no names: every lane that is going
+        self.assertEqual((code, err), (0, ""), wout)
+        self.assertIn("lane alpha", wout)
+        self.assertIn("lane beta", wout)
+        self.assertEqual(wout.count("  ended    exit 0"), 2)
+        for n in ("alpha", "beta"):
+            self.assertEqual(self.lane(n)["headless"]["runs"], 1)
+            self.assertFalse(round_headless.running(self.lane(n)))
+
+    def test_one_lane_that_would_be_refused_starts_none_for_each_of_the_four_reasons(self):
+        import round_pause
+        cases = {}
+        # paused round
+        self.assertEqual(self.run_round("pause", self.file, "--write")[0], 0)
+        cases["pause"] = self.batch("alpha", "beta")
+        self.assertEqual(self.run_round("resume", self.file, "--write")[0], 0)
+        self.nothing_started()
+        # lock of beta held by another run
+        held = round_headless.lock(self.lane("beta"))
+        try:
+            cases["lock"] = self.batch("alpha", "beta")
+        finally:
+            held.close()
+        self.nothing_started_but_lock_file()
+        # budget: none given and none in round.toml
+        code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--headless", "--detach", "--write")
+        cases["budget"] = (code, out, err)
+        self.nothing_started_but_lock_file()
+        # L2 of beta missing
+        l2 = os.path.join(self.lane("beta")["worktree"], "CLAUDE.local.md")
+        self.assertTrue(os.path.exists(l2))
+        os.remove(l2)
+        cases["l2"] = self.batch("alpha", "beta")
+        self.nothing_started_but_lock_file()
+        for k, (code, out, err) in cases.items():
+            self.assertEqual(code, 1 if k != "budget" else 1, (k, out, err))
+        self.assertIn("paused", cases["pause"][1].lower())
+        self.assertIn("already going", cases["lock"][1])
+        self.assertIn("budget", cases["budget"][1].lower())
+        self.assertIn("L2", cases["l2"][1])
+        for k, (code, out, err) in cases.items():
+            self.assertIn("nothing was started", out, k)
+            self.assertNotIn("detached pid", out, k)
+        self.assertIn("ok       alpha", cases["lock"][1])  # the lane that was fine is said to be fine
+        self.assertIn("REFUSED  beta", cases["lock"][1])
+
+    def nothing_started_but_lock_file(self):
+        """The lock probe may leave an empty headless.lock behind; nothing else may exist and nothing may run."""
+        self.assertEqual(self.calls(), 0)
+        for n in ("alpha", "beta"):
+            ln = self.lane(n)
+            self.assertFalse(os.path.exists(round_headless.beat_path(ln)))
+            self.assertEqual(ln.get("events") or [], [])
+            folder = os.path.join(ln["work_dir"], "headless")
+            self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], [])
+
+    def test_an_unknown_lane_and_a_lane_named_twice_start_nothing(self):
+        code, out, err = self.batch("alpha", "nosuch")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("nosuch", err)
+        code, out, err = self.batch("alpha", "alpha")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("twice", err)
+        self.nothing_started_but_lock_file()
+
+    def test_several_lanes_without_detach_are_refused_clearly(self):
+        for argv in ((), ("--detach",)):
+            pass
+        code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd", "1",
+                                        "--write")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("--detach", err)
+        self.assertIn("several lanes", err)
+        code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd", "1",
+                                        "--detach")  # a preview: no --write
+        self.assertEqual(code, 2, out + err)
+        code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--detach", "--write")  # not headless
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.calls(), 0)
+        self.nothing_started_but_lock_file()
+
+    def test_a_lane_that_fails_after_the_check_leaves_the_started_ones_running_and_is_named(self):
+        real = round_headless.detach
+        def flaky(r, ln, a, cfg, log):
+            if ln["name"] == "beta":
+                log("pai round launch beta --headless --detach")
+                log("  REFUSED: simulated failure after the check")
+                return 1
+            return real(r, ln, a, cfg, log)
+        self.behave(sleep=2)
+        with mock.patch.object(round_headless, "detach", flaky):
+            code, out, err = rnd.main_args(["launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd",
+                                            "1", "--write", "--detach"]) if hasattr(rnd, "main_args") else (None, "", "")
+        if code is None:  # the in-process entry point is not there: run the module's own function
+            import io
+            buf = io.StringIO()
+            a = mock.Mock(timeout=None, grace=None)
+            r = rnd.load_round(self.file)
+            with mock.patch.object(round_headless, "detach", flaky), mock.patch.object(round_headless, "precheck", lambda *x: []):
+                a = type("A", (), dict(lane="x", max_budget_usd=1.0, timeout=None, grace=None, resume=False, allow_stale_l2=False,
+                                       no_guard=False, paste_prompt=False, config=None, write=True))()
+                code = round_headless.batch(r, ["alpha", "beta"], a, {}, lambda s: buf.write(s + "\n"))
+            out = buf.getvalue()
+            for m in re.finditer(r"detached pid (\d+)", out):
+                self.pids.append(int(m.group(1)))
+        self.assertEqual(code, 1, out)
+        self.assertIn("started  alpha", out)
+        self.assertIn("NOT started  beta", out)
+        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha --round-file %s" % self.file)
+        self.assertTrue(round_headless.running(self.lane("alpha")))
+        self.assertFalse(round_headless.running(self.lane("beta")))
+
+    def test_one_lane_is_unchanged_and_a_single_launch_prints_what_the_base_printed(self):
+        self.behave(sleep=1)
+        code, out, err = self.batch("alpha")  # one lane with --detach: the single-lane path, not the batch
+        self.assertEqual((code, err), (0, ""), out)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "pai round launch alpha --headless --detach")
+        self.assertRegex(lines[1], r"^  detached pid \d+ \(its own session; it goes on if this terminal closes\)$")
+        self.assertRegex(lines[2], r"^  output   ")
+        self.assertRegex(lines[3], r"^  err      ")
+        self.assertRegex(lines[4], r"^  log      ")
+        self.assertEqual(lines[5], "  wait     pai round wait alpha --round-file %s" % self.file)
+        self.assertEqual(len(lines), 6)
+        self.assertNotIn("all or none", out)
+        self.assertEqual(self.wait("alpha")[0], 0)
+
     # ---- O12 ---------------------------------------------------------------------------------------------------------------
     def test_the_three_kinds_of_refusal_are_counted_and_reported_everywhere(self):
         self.behave(refusals=[GUARD, PERM, CLASSIFIER, GUARD], not_refused="a doc says pai-swarm guard: and has been denied")

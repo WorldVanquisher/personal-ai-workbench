@@ -319,6 +319,7 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write   # 一次开多条线，全开或全不开
 pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
 ```
 
@@ -423,6 +424,18 @@ pai round wait [LANE ...] [--timeout SECONDS]
 - `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`），再说交接目录里有没有 `DONE`。
 - `wait` 的退出码：**0** 每次运行都正常结束；**1** 有运行失败（被停、退出码非零、没有 result、`is_error`）、ROUND.json 里没有记录，或花费 `UNKNOWN`；**2** `--timeout` 到了（运行不受影响，仍在跑的线会点名）或命令写错（线名不存在、`--timeout` 不合法）。已结束的线在超时时也会打印。
 - `wait` 对每条线也打印这次运行的 `refused` 行（见下面“被拒的工具调用”）。
+
+#### 一次开多条线
+
+```
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write
+pai round wait [--timeout SECONDS]
+```
+
+- 线名写在选项前面。多条线必须带 `--headless --detach --write`（前台没法同时跑多条），否则退出码 2、什么都不起；线名重复或不存在也一样。一条线的行为和以前完全一样（批只用于两条以上）。
+- **开跑前全开或全不开。** 先按每条线自己开跑时的检查把所有线检查一遍（轮次暂停、线的锁被占、没有预算、L2 缺失或过期、提示词变了、worktree 缺失、窗口里已有 Claude）。有任何一条会被拒，就一条都不开：逐条打印原因（`REFUSED  线名: ...`，没问题的线打 `ok  线名`），最后一行 `nothing was started`，退出码 1。
+- 都通过后一条接一条地开，每条和单独 `--detach` 一样（自己的锁、预算、暂停、L2 检查在它自己的进程里再做一遍；各打印后台 pid、输出文件、`.err`、日志文件）。检查之后某条开不起来（中间有东西变了）：已开的照跑，输出点明 `started` 和 `NOT started` 的线，退出码 1。
+- 最后一行是给已开的线的一条 `pai round wait L1 L2 ... --round-file F`；不写线名的 `wait` 等全部。
 
 #### 被拒的工具调用
 

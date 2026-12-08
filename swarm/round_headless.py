@@ -64,10 +64,17 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            replaced). The same goes into the run's record ("refused" in ROUND.json events), the partial report and
            `pai round wait`. No refusal is written as 0
 
+  several  `pai round launch L1 L2 ... --headless --detach --write` starts several lanes with one call (see batch()):
+           every lane is checked first (pause, lock, budget, L2, prompt, worktree); if any would be refused, none starts and
+           each reason is printed (exit 1); otherwise they start one after the other, each as a single `--detach` does. A
+           lane that fails to start after the others did: those keep running, the output says which started and which did
+           not (exit 1). Several lanes without --detach are refused
+
 Preview unless --write. Never passes a permission bypass flag. Tested with a stand-in claude only: whether a real
 claude obeys the hooks and the cap, and what it may do in the chosen permission mode, is for the owner to try.
 """
 import contextlib
+import copy
 import json
 import os
 import re
@@ -957,3 +964,67 @@ def detach(r, ln, a, cfg, log):
             return 1
         time.sleep(DETACH_POLL)
 
+
+def precheck(r, ln, a, cfg):
+    """[] when `launch LANE --headless --write` would get past its checks now, else the reasons (lines). Starts nothing:
+    the checks are those of the preview (budget, L2, prompt, worktree, a window's Claude), plus the two a preview skips
+    (a pause, a running run of the lane)."""
+    a2 = copy.copy(a)
+    a2.lane, a2.write = ln["name"], False
+    lines = []
+    try:
+        round_pause.refuse(r, "pai round launch --headless --write")
+        code = launch(r, ln, a2, cfg, lines.append)
+    except rnd.RoundError as e:
+        return [str(e)]
+    if code:
+        why = [x.strip() for x in lines if x.strip().startswith(("REFUSED", "nothing was started"))]
+        return why or [x.strip() for x in lines[-3:]] or ["refused"]
+    if running(ln):
+        return ["REFUSED: a headless run of this lane is already going"]
+    return []
+
+
+def batch(r, names, a, cfg, log):
+    """`launch L1 L2 ... --headless --detach --write`: all or none to begin with. Every lane is checked first; one that
+    would be refused refuses the whole batch (each reason printed, nothing started, exit 1). Then the lanes start one after
+    the other, each as `--detach` of one lane does (its own lock, budget, pause and L2 check run again in its own
+    process); one that fails then does not stop the others: those that started keep running, the output says which did
+    not (exit 1). Ends with the `pai round wait` line for the lanes that started."""
+    if len(set(names)) != len(names):
+        raise rnd.RoundError("a lane is named twice (%s); nothing was started" % ", ".join(names))
+    if not r.get("_path"):
+        raise rnd.RoundError("--detach needs a ROUND.json on disk")
+    if a.timeout is None:
+        a.timeout = DEFAULT_TIMEOUT
+    if getattr(a, "grace", None) is None:
+        a.grace = DEFAULT_GRACE
+    lanes = [rnd.lane(r, n) for n in names]  # an unknown name: a RoundError that lists the lanes, nothing started
+    log("pai round launch %s --headless --detach  (%d lanes, all or none)" % (" ".join(names), len(names)))
+    bad = {}
+    for ln in lanes:
+        why = precheck(r, ln, a, cfg)
+        if why:
+            bad[ln["name"]] = why
+    if bad:
+        for n in names:
+            for i, x in enumerate(bad.get(n) or [], 1):
+                log("  REFUSED  %s: %s" % (n, x) if i == 1 else "           %s" % x)
+            if n not in bad:
+                log("  ok       %s (would have started)" % n)
+        log("  nothing was started: %d of %d lane(s) would be refused" % (len(bad), len(names)))
+        return 1
+    started, failed = [], []
+    for ln in lanes:
+        a2 = copy.copy(a)
+        a2.lane = ln["name"]
+        code = detach(r, ln, a2, cfg, lambda s: None if s.startswith("  wait ") else log(s))
+        (started if code == 0 else failed).append(ln["name"])
+        if code:
+            log("  NOT STARTED  %s (exit %s)" % (ln["name"], code))
+    if failed:
+        log("  started  %s" % (", ".join(started) or "none"))
+        log("  NOT started  %s" % ", ".join(failed))
+    if started:
+        log("  wait     pai round wait %s --round-file %s" % (" ".join(started), r["_path"]))
+    return 1 if failed else 0

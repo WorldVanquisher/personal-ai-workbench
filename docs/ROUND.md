@@ -387,6 +387,7 @@ prompt.
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
 pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
 ```
 
@@ -514,6 +515,26 @@ pai round wait [LANE ...] [--timeout SECONDS]
   record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
   named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.
 - `wait` also prints, per lane, the `refused` lines of the run (see "Refused tool calls" below).
+
+#### Several lanes with one call
+
+```
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write
+pai round wait [--timeout SECONDS]
+```
+
+- Name the lanes before the options. Several lanes need `--headless --detach --write` (the foreground cannot run more than
+  one); without them the command is refused with exit 2 and nothing is started. A lane named twice or unknown is refused the
+  same way. One lane behaves exactly as before (the batch is only for two or more).
+- **All or none to begin with.** Every lane is checked first with the checks of its own start (round paused, lane lock taken,
+  no budget, stale or missing L2, changed prompt, missing worktree, a window's Claude already running). If any lane would be
+  refused, none is started: each lane's reasons are printed (`REFUSED  LANE: ...`, and `ok  LANE` for the others), the last line
+  says `nothing was started`, and the exit code is 1.
+- When every lane passes, they start one after the other, each exactly as a single `--detach` does (its own lock, budget,
+  pause and L2 check run again in its own process; each prints its background pid, output file, `.err` and log). A lane that
+  fails to start after the check (something changed in between): the lanes already started keep running, the output names
+  `started` and `NOT started` lanes, and the exit code is 1.
+- The last line is one `pai round wait L1 L2 ... --round-file F` for the lanes that started; `wait` without names waits for all.
 
 #### Refused tool calls
 

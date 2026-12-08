@@ -6,6 +6,7 @@
     pai round prompt render LANE [--print] [--write]  a lane's worker prompt in one step, checked
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
+    pai round launch L1 L2 ... --headless --detach --write  several lanes at once, all or none
     pai round launch LANE --headless --detach --write  the same run in the background; returns once it has started
     pai round wait [LANE ...] [--timeout S]      wait for headless runs to end, print each one's summary (reads only)
     pai round next LANE [--send]               a short resume message from the lane's RESTART.md
@@ -954,6 +955,8 @@ def parser():
                    "the notes' `updated` never gets older than 5 minutes while it runs)")
     la = sub.add_parser("launch", help="start a lane's Claude Code session in tmux (preview unless --write)")
     la.add_argument("lane")
+    la.add_argument("more_lanes", nargs="*", metavar="LANE", help="more lanes, all started at once: needs --headless --detach "
+                    "--write; none starts when one would be refused (name the lanes before the options)")
     la.add_argument("--round-file")
     la.add_argument("--paste-prompt", action="store_true", help="paste the lane's prompt once the input box is ready")
     la.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the input box (with --paste-prompt)")
@@ -1161,6 +1164,13 @@ def main(argv=None):
         if a.cmd in ("pause", "resume"):
             import round_pause
             return round_pause.main(a, _round(a, cfg=cfg), out, cfg)
+        if a.cmd == "launch" and a.more_lanes:
+            if not (a.headless and a.detach and a.write):
+                raise RoundError("several lanes (%s) go with --headless --detach --write (the foreground cannot run more than "
+                                 "one); nothing was started" % " ".join([a.lane] + a.more_lanes))
+            import round_headless
+            r = load_round(find_round(a.round_file, cfg=cfg))
+            return round_headless.batch(r, [a.lane] + a.more_lanes, a, cfg, lambda s: print(s, flush=True))
         if a.cmd == "launch" and a.detach:
             if not (a.headless and a.write):
                 raise RoundError("--detach goes with --headless --write (a preview starts nothing; a window launch has no "
