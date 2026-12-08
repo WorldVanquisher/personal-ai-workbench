@@ -1,0 +1,121 @@
+"""PAIR9-20261208 launchenv: the claude that `pai round launch --headless` starts does not get the caller's PAI_*
+configuration variables (nor VAULT): a test or script run by the worker must not find the coordinator's real configuration
+and vault through them. A stand-in claude writes its own environment to a file and calls the guard hook the way claude
+does (the command in its --settings file). No model, no network."""
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_round_l2 import L2Fixture, read_text  # noqa: E402
+from test_round_new import needs_git, rnd  # noqa: E402
+import round_headless  # noqa: E402
+
+CALLER = {"PAI_ROUND_HOME": "/nonexistent/round-home", "PAI_ROUND_CONFIG": "/nonexistent/round.toml",
+          "PAI_CONFIG": "/nonexistent/pai.toml", "PAI_VAULT_DIR": "/nonexistent/vault", "PAI_SWARM_HOME": "/nonexistent/swarm",
+          "VAULT": "/nonexistent/VAULT", "PAI_FOO": "1", "PAI_ROUND": "R0", "PAI_BUILD": "b-42"}
+GONE = [k for k in CALLER if k != "PAI_BUILD"]
+
+FAKE = '''#!%s
+import json, os, subprocess, sys
+d = os.environ["FAKE_WORKER"]
+argv = sys.argv[1:]
+sys.stdin.read()
+settings = json.load(open(argv[argv.index("--settings") + 1]))
+hooks = {h["matcher"]: h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"]}
+def hook(matcher, payload):  # the hook as claude runs it: the command line through a shell, the call as JSON on stdin
+    p = subprocess.run(hooks[matcher], shell=True, input=json.dumps(payload), capture_output=True, text=True)
+    return p.returncode
+wt = os.getcwd()
+judged = {
+    "edit_inside": hook("Edit|Write|MultiEdit|NotebookEdit", {"tool_name": "Write", "cwd": wt, "tool_input": {"file_path": os.path.join(wt, "src/alpha/x.txt")}}),
+    "edit_outside": hook("Edit|Write|MultiEdit|NotebookEdit", {"tool_name": "Write", "cwd": wt, "tool_input": {"file_path": d + "/outside.txt"}}),
+    "bash_inside": hook("Bash", {"tool_name": "Bash", "cwd": wt, "tool_input": {"command": "echo x > src/alpha/x.txt"}}),
+    "bash_outside": hook("Bash", {"tool_name": "Bash", "cwd": wt, "tool_input": {"command": "echo x > " + d + "/outside.txt"}}),
+}
+with open(os.path.join(d, "seen.jsonl"), "a") as f:
+    f.write(json.dumps({"env": dict(os.environ), "judged": judged}) + "\\n")
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "s-1", "num_turns": 1,
+                  "total_cost_usd": 0.25, "result": "done"}), flush=True)
+'''
+
+
+@needs_git
+@unittest.skipIf(os.name == "nt", "headless launch uses POSIX process groups and file locks")
+class WorkerEnv(L2Fixture):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.new("--lanes", self.lanes_file())[0], 0)
+        self.file = os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json")
+        self.fake = os.path.join(self.tmp, "fake")
+        os.makedirs(self.fake)
+        prog = os.path.join(self.fake, "claude")
+        with open(prog, "w") as f:
+            f.write(FAKE % sys.executable)
+        os.chmod(prog, os.stat(prog).st_mode | stat.S_IXUSR)
+        cfg = os.path.join(self.tmp, "caller-round.toml")  # the launcher itself still needs its configuration
+        with open(cfg, "w") as f:
+            f.write("[run]\n")
+        env = mock.patch.dict(os.environ, dict(CALLER, PAI_ROUND_CONFIG=cfg, PAI_ROUND_CLAUDE=prog, FAKE_WORKER=self.fake,
+                                               PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "no-tmux.sock")))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def seen(self, timeout=60):
+        p = os.path.join(self.fake, "seen.jsonl")
+        deadline = time.time() + timeout
+        while time.time() < deadline and not os.path.exists(p):
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(p), "the stand-in claude was not run")
+        (one,) = [json.loads(x) for x in read_text(p).splitlines()]
+        return one
+
+    def check(self, seen):
+        env = seen["env"]
+        for k in GONE:
+            self.assertNotIn(k, env)
+        self.assertEqual([k for k in env if k.startswith("PAI_") and k not in ("PAI_RUN_ID", "PAI_BUILD", "PAI_ROUND_CLAUDE")], [])
+        self.assertTrue(env["PAI_RUN_ID"].startswith("alpha/"))
+        self.assertEqual(env["PAI_BUILD"], "b-42")  # the one other variable that is kept
+        # the guard hook judges as before, with none of those variables to help it
+        self.assertEqual(seen["judged"], {"edit_inside": 0, "edit_outside": 2, "bash_inside": 0, "bash_outside": 2})
+
+    def go(self, *extra):
+        return self.run_round("launch", "alpha", "--round-file", self.file, "--headless", "--max-budget-usd", "1", "--write", *extra)
+
+    def test_foreground_run_gets_no_pai_configuration_and_the_guard_still_judges(self):
+        code, out, err = self.go()
+        self.assertEqual(code, 0, out + err)
+        self.check(self.seen())
+
+    def test_detached_run_gets_none_either_and_its_accounting_and_reaping_work(self):
+        code, out, err = self.go("--detach")
+        self.assertEqual(code, 0, out + err)
+        pid = int(re.search(r"detached pid (\d+)", out).group(1))
+        self.addCleanup(lambda: os.path.exists("/proc/%d" % pid) and os.kill(pid, signal.SIGTERM))
+        self.check(self.seen())
+        lane = rnd.lane(rnd.load_round(self.file), "alpha")
+        deadline = time.time() + 60
+        while time.time() < deadline and round_headless.running(lane):
+            time.sleep(0.05)
+            lane = rnd.lane(rnd.load_round(self.file), "alpha")
+        self.assertFalse(round_headless.running(lane))
+        self.assertEqual((lane["headless"]["usd"], lane["headless"]["runs"]), (0.25, 1))  # cost recorded by the background run
+
+    def test_worker_env_keeps_only_the_listed_pai_variables(self):
+        got = round_headless.worker_env(dict(CALLER, PATH="/bin", HOME="/h", CLAUDECODE="1", TMUX="x", PAI_RUN_ID="old"))
+        self.assertEqual(sorted(got), ["HOME", "PAI_BUILD", "PAI_RUN_ID", "PATH"])
+        self.assertEqual(round_headless.WORKER_KEEP, ("PAI_RUN_ID", "PAI_BUILD"))
+
+
+if __name__ == "__main__":
+    unittest.main()

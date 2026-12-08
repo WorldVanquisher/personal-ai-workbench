@@ -104,6 +104,19 @@ AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID") 
 TMUX_VARS = ("TMUX", "TMUX_PANE")  # the caller's tmux server: with TMUX set, a tmux client ignores TMUX_TMPDIR and talks to it
 CONTINUE = "继续：先读你工作目录里的 STATUS.md 和最新 checkpoint 的 RESTART.md（有的话），从停下的地方接着做，直到每个条目都是 done、prototype、blocked 或 owner-only，然后封存 final。无人值守，不要提问，问题写进交接。"
 
+# What the claude process does not get of the caller's environment (the caller is the coordinator): every PAI_* variable
+# except WORKER_KEEP, and VAULT. A test or script run by the worker would otherwise follow PAI_ROUND_HOME, PAI_ROUND_CONFIG,
+# PAI_CONFIG ... to the coordinator's real configuration and vault. The background launcher of --detach is not cleaned: it
+# still needs them to find its configuration; only the claude it starts is.
+WORKER_KEEP = ("PAI_RUN_ID", "PAI_BUILD")
+WORKER_DROP = ("VAULT",)
+
+
+def worker_env(environ):
+    """`environ` as the claude process gets it: no session, tmux or PAI configuration variable of the caller."""
+    return {k: v for k, v in environ.items()
+            if k not in AGENT_VARS + TMUX_VARS + WORKER_DROP and (not k.startswith("PAI_") or k in WORKER_KEEP)}
+
 
 RUN_ID_VAR = "PAI_RUN_ID"
 MAX_SWEEPS = 5  # passes over /proc in reap()
@@ -949,7 +962,7 @@ def launch(r, ln, a, cfg, log):
         import tempfile
         fd, out_path = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime()), suffix=OUT_SUFFIX, dir=folder)
         err_path = out_path[:-len(OUT_SUFFIX)] + ".err"
-        env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS + TMUX_VARS}
+        env = worker_env(os.environ)
         run_name = os.path.basename(out_path)[:-len(OUT_SUFFIX)]
         run_id = "%s/%s" % (ln["name"], run_name)
         tmpdir = os.path.join(folder, run_name + ".tmp")

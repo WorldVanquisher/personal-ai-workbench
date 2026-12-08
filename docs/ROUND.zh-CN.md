@@ -409,6 +409,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | `--timeout` | 默认 7200 秒；必须是大于 0 且不超过 2000000（约 23 天；更大的值在 claude 起来之后才报错）的数（`-1`、`0`、`nan`、`inf` 在开跑前就被拒，退出码 2；一次多条时一条都不开）；超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
 | `--grace` | 默认 30 秒（0 = 不等；负数或非有限数在开跑前就被拒，退出码 2）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
+| worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
 
