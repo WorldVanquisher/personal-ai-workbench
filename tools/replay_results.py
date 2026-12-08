@@ -42,8 +42,9 @@ def load(path):
                     run = json.loads(line)
                 except ValueError as e:
                     raise ValueError("%s line %d: %s" % (path, n, e))
-                if not isinstance(run, dict):
-                    raise ValueError("%s line %d: not an object" % (path, n))
+                if not isinstance(run, dict) or not isinstance(run.get("results") or [], list) or not all(
+                        isinstance(x, dict) for x in run.get("results") or []):
+                    raise ValueError("%s line %d: not a run object (results must be a list of objects)" % (path, n))
                 runs.append(run)
     return runs
 
@@ -110,7 +111,10 @@ def card(runs, tolerance=1e-5):
     for s, ds in by_session.items():
         if len(ds) < 2:
             continue
-        final = [d["reported"] for d in ds if d["reported"] is not None][-1]
+        known = [d["reported"] for d in ds if d["reported"] is not None]
+        if not known:  # a session whose runs reported no cost: nothing to add up
+            continue
+        final = known[-1]
         total = sum(d["cost"] or 0 for d in ds)
         resumed.append(s)
         if abs(total - final) > tolerance:
