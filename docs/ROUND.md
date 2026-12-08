@@ -478,7 +478,7 @@ pai round launch LANE --headless --max-budget-usd N --detach --write
 pai round wait [LANE ...] [--timeout SECONDS]
 ```
 
-- `--detach` goes only with `--headless --write`; with anything else (a preview, a window launch, `--paste-prompt`) it is
+- `--detach` goes only with `--headless --write`; with anything else (a preview, or a window launch, `--paste-prompt` included) it is
   refused with exit 2 and nothing is started.
 - It starts the same `pai round launch LANE --headless --write` (same options, same checks) in a session of its own
   (`setsid`: no controlling terminal, so the caller's SIGHUP does not reach it), with standard input `/dev/null` and its own

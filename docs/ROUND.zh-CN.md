@@ -416,7 +416,7 @@ pai round launch LANE --headless --max-budget-usd N --detach --write
 pai round wait [LANE ...] [--timeout SECONDS]
 ```
 
-- `--detach` 只能和 `--headless --write` 一起用；别的组合（预览、窗口 launch、`--paste-prompt`）退出码 2，什么都不起。
+- `--detach` 只能和 `--headless --write` 一起用；别的组合（预览、窗口 launch，含带 `--paste-prompt` 的）退出码 2，什么都不起。
 - 它在**自己的会话**里（`setsid`：没有控制终端，调用方的 SIGHUP 到不了它）起同一个 `pai round launch LANE --headless --write`（选项、检查都一样），标准输入是 `/dev/null`，自己的输出写到 `<work_dir>/headless/<时间>.detach.log`。**等到这次运行拿到线的锁、写了 `headless-start` 和心跳后返回 0**，打印后台 pid、输出文件、`.err` 文件、日志文件和 `pai round wait` 那一行。调用方走了，运行照跑：照记花费、照回收，超时或被中断后照写部分报告。
 - 开跑前就被拒（轮次暂停、线的锁被占、没有预算、L2 过期、提示词变了……）：打印和前台一样的拒绝原因，退出码相同且非零，不留后台进程，日志删掉。120 秒内没开跑的后台进程会被结束并拒绝。
 - `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`），再说交接目录里有没有 `DONE`。

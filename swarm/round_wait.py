@@ -81,8 +81,8 @@ def split_targets(a, cfg):
 def last_run(ln, output=None):
     """The newest `headless` event of the lane in ROUND.json (the one whose output is `output` when that is known)."""
     evs = [e for e in ln.get("events") or [] if isinstance(e, dict) and e.get("kind") == "headless"]
-    if output:
-        evs = [e for e in evs if e.get("output") == output] or evs[-1:]
+    if output:  # a run that was seen going and left no record (killed): not the record of an earlier run
+        evs = [e for e in evs if e.get("output") == output]
     return evs[-1] if evs else None
 
 

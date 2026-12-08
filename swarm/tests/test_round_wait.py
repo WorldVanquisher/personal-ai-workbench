@@ -134,6 +134,18 @@ class Wait(L2Fixture):
         self.assertEqual(code, 1, out + err)
         self.assertIn("UNKNOWN", out)
 
+    def test_a_run_killed_without_a_record_is_not_reported_as_the_earlier_run_that_did_have_one(self):
+        self.assertEqual(self.go("alpha")[0], 0)  # an earlier run, recorded: 0.25 USD, exit 0
+        pid = self.detach("alpha", sleep=4)
+        os.kill(pid, signal.SIGKILL)  # the launcher dies without writing the record (claude is left to end by itself)
+        deadline = time.time() + 20
+        while time.time() < deadline and round_headless.running(self.lane()):
+            time.sleep(0.05)
+        code, out, err = self.wait("alpha")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("no run is recorded", out)
+        self.assertNotIn("0.2500 USD", out)
+
     def test_a_lane_whose_run_left_no_record_is_exit_1(self):
         code, out, err = self.wait("alpha")
         self.assertEqual(code, 1, out + err)
