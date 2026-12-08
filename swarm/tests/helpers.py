@@ -10,9 +10,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SWARM = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(SWARM), "tools"))
+from strict_unittest import CALLER_ENV  # noqa: E402  the one list of variables a test must not inherit
 CLI = os.path.join(SWARM, "pai_swarm.py")
 FAKE_RC = os.path.join(HERE, "fake_claude_rc.py")
 FAKE_HEADLESS = os.path.join(HERE, "fake_claude.py")
@@ -50,6 +53,12 @@ HOST_ONLY = ("TMUX", "TMUX_PANE", "TYPESAFE_API_KEY", "PAI_SWARM_GIT", "GIT_DIR"
              "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS")
 
 
+# The one choke point for every module that imports this file: nothing of the caller's pai configuration survives in
+# os.environ (PAI_ROUND_HOME, PAI_ROUND_CONFIG, PAI_CONFIG, PAI_HOME, PAI_VAULT_DIR, PAI_SWARM_HOME, VAULT, ... the
+# strict_unittest.CALLER_ENV list), whether or not the run went through tools/strict_unittest.py. A test that wants one sets
+# it itself. HOME is not changed here (a fixture does it, see isolated_env / isolate_environ below).
+for _k in CALLER_ENV + ("VAULT", "PAI_ROUND"):
+    os.environ.pop(_k, None)
 # In-process JEV calls in tests (mock endpoints) never append to the operator's usage log.
 os.environ.setdefault("PAI_JEV_USAGE_LOG", os.devnull)
 
@@ -103,6 +112,39 @@ def hermetic_env(base=None, **extra):
         else:
             e[k] = v
     return e
+
+
+# Also read to find a vault or a round, but not in strict_unittest.CALLER_ENV (which is the list of the runner, kept in one
+# place and not copied here): the vault variable and the current round. Nothing else is added to it.
+ALSO_ISOLATED = ("VAULT", "PAI_ROUND")
+
+
+def isolated_env(tmp, base=None, **extra):
+    """A copy of the environment for a test that resolves pai configuration, a vault or a round: every variable of
+    strict_unittest.CALLER_ENV (PAI_ROUND_HOME, PAI_ROUND_CONFIG, PAI_CONFIG, PAI_HOME, PAI_VAULT_DIR, PAI_SWARM_HOME, ...)
+    and VAULT and PAI_ROUND are removed, and HOME is TMP. A test that wants one of them passes it in `extra` (None removes).
+    A bare `python3 -m unittest` run, without tools/strict_unittest.py, must not reach the operator's vault (P8-ISO-002)."""
+    e = hermetic_env(base)
+    for k in CALLER_ENV + ALSO_ISOLATED:
+        e.pop(k, None)
+    e["HOME"] = tmp
+    return hermetic_env(e, **extra)
+
+
+def isolate_environ(case, tmp, **extra):
+    """isolated_env() applied to os.environ itself for the length of CASE (restored by a cleanup): for a fixture whose
+    code under test runs in the test process and reads os.environ. Call it first in setUp."""
+    patcher = mock.patch.dict(os.environ, {})
+    patcher.start()
+    case.addCleanup(patcher.stop)
+    for k in CALLER_ENV + ALSO_ISOLATED:
+        os.environ.pop(k, None)
+    os.environ["HOME"] = tmp
+    for k, v in extra.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
 
 
 def git(cwd, *args, check=True, env=None):

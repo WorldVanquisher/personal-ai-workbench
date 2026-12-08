@@ -53,5 +53,28 @@ class HermeticEnv(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class IsolatedEnv(unittest.TestCase):
+    """helpers.isolated_env / isolate_environ (P8-ISO-002): the list of variables is strict_unittest.CALLER_ENV."""
+
+    def test_isolated_env_drops_every_caller_variable_and_homes_in_tmp(self):
+        every = {k: "/real/" + k for k in helpers.CALLER_ENV + helpers.ALSO_ISOLATED}
+        e = helpers.isolated_env("/tmp/x", base=dict(every, HOME="/real/home", KEEP="1"))
+        for k in every:
+            self.assertNotIn(k, e)
+        self.assertEqual((e["HOME"], e["KEEP"]), ("/tmp/x", "1"))
+        self.assertEqual(helpers.isolated_env("/tmp/x", base=every, PAI_HOME="/t")["PAI_HOME"], "/t")
+
+    def test_isolate_environ_is_undone_after_the_test(self):
+        class T(unittest.TestCase):
+            def runTest(self):
+                helpers.isolate_environ(self, "/tmp/y", PAI_HOME="/t")
+                T.inside = (os.environ.get("PAI_ROUND_HOME"), os.environ["HOME"], os.environ["PAI_HOME"])
+        with mock.patch.dict(os.environ, {"PAI_ROUND_HOME": "/real/rh", "HOME": "/real/home"}):
+            with open(os.devnull, "w") as quiet:
+                unittest.TextTestRunner(stream=quiet, verbosity=0).run(T())
+            self.assertEqual((os.environ["PAI_ROUND_HOME"], os.environ["HOME"]), ("/real/rh", "/real/home"))
+        self.assertEqual(T.inside, (None, "/tmp/y", "/t"))
+
+
 if __name__ == "__main__":
     unittest.main()

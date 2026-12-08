@@ -16,7 +16,7 @@ SWARM = os.path.dirname(HERE)
 sys.path.insert(0, SWARM)
 sys.path.insert(0, os.path.dirname(SWARM))
 import round as rnd  # noqa: E402
-from helpers import GIT_ISOLATION, quiet_bare  # noqa: E402
+from helpers import GIT_ISOLATION, isolate_environ, quiet_bare  # noqa: E402
 
 URL = "https://github.com/Acme/widget.git"
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -54,6 +54,7 @@ class RoundFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai-round-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_environ(self, self.tmp)  # P8-ISO-002: also PAI_ROUND_HOME, PAI_HOME, ... (this fixture once leaked through it)
         self.env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **GIT_ISOLATION, "HOME": self.tmp,
                     "PAI_ROUND_CONFIG": "", "VAULT": "", "PAI_ROUND": "",
                     "PAI_CONFIG": os.path.join(self.tmp, "pai-core.toml"), **IDENT}  # R7-RUL-033: round new writes the core config
