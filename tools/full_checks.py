@@ -36,7 +36,7 @@ The report holds an `environment` of the run, read when it starts: the signals t
 like one under nohup (SIGHUP ignored and output not on a terminal; a guess), umask, `ulimit -n`, the git version, the load average and the CPU count. With --previous
 (an earlier report.json) a step that fails while the environment differs from that report gets one more line
 below its FAIL line, naming what differs (load average and CPU count are not compared: they always move). A previous
-report with no `environment` (any made before the fingerprint existed) or a damaged one is not compared: no line. The
+report with no `environment` (any made before the fingerprint existed), one that is not an object or is empty, or a damaged one is not compared: no line; one that holds only some fields is compared on those. The
 steps are started with HUP, INT and TERM at their default action, whatever the caller ignored, so an ignored
 SIGHUP does not reach the tests; the fingerprint still says it was ignored.
 
@@ -265,10 +265,12 @@ COMPARED = ("ignored_signals", "nohup", "umask", "ulimit_n", "git")  # load aver
 
 def differs(now, before):
     """The compared fields of two fingerprints that are not equal, as 'name: before -> now'; [] when the same,
-    and [] when BEFORE is not a fingerprint (no `environment` in an older report, or a damaged one)."""
+    and [] when BEFORE is not a fingerprint (no `environment` in an older report, or a damaged one). Only the fields
+    BEFORE holds are compared: `{}` and an object without any compared field give [], a partial one is compared on
+    what it has (a field it lacks is not "None -> something")."""
     if not isinstance(before, dict):
         return []
-    return ["%s: %s -> %s" % (k, before.get(k), now.get(k)) for k in COMPARED if now.get(k) != before.get(k)]
+    return ["%s: %s -> %s" % (k, before[k], now.get(k)) for k in COMPARED if k in before and now.get(k) != before[k]]
 
 
 def default_signals():

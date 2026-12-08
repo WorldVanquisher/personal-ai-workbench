@@ -466,6 +466,30 @@ class FullChecks(unittest.TestCase):
         self.assertNotIn("environment differs", p.stdout)
         self.assertNotIn("environment_differs", self.report()["verify"])
 
+    def test_a_previous_environment_that_is_empty_or_partial_is_compared_only_where_it_has_fields(self):
+        # fix review R7: `{}` has nothing to compare; `{"x": 1}` has no compared field; a partial one is compared on
+        # the fields it does hold and never reports "name: None -> ..." for the ones it lacks.
+        spec = importlib.util.spec_from_file_location("fc_under_test", TOOL)
+        fc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fc)
+        now = {"ignored_signals": ["SIGHUP"], "nohup": True, "umask": "0022", "ulimit_n": 1024, "git": "git version 2.0"}
+        self.assertEqual(fc.differs(now, {}), [])
+        self.assertEqual(fc.differs(now, {"x": 1}), [])
+        self.assertEqual(fc.differs(now, {"umask": "0077"}), ["umask: 0077 -> 0022"])
+        self.assertEqual(fc.differs(now, {"umask": "0022", "git": "git version 2.0"}), [])
+        self.assertEqual(fc.differs(now, dict(now)), [])
+        self.assertEqual(fc.differs(now, {"ignored_signals": [], "nohup": False, "umask": "0022", "ulimit_n": 1024,
+                                          "git": "git version 2.0"}), ["ignored_signals: [] -> ['SIGHUP']", "nohup: False -> True"])
+        self.control("verify.py", "sys.exit(1)\n")
+        for odd in ({}, {"x": 1}):
+            with self.subTest(environment=odd):
+                previous = self.previous_with(odd)
+                p = self.run_checks("--previous", previous, preexec=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+                self.assertEqual(self.results()["verify"], "FAIL")
+                self.assertNotIn("None", "".join(l for l in p.stdout.splitlines() if "environment differs" in l))
+                self.assertNotIn("environment differs", p.stdout)
+                self.assertNotIn("environment_differs", self.report()["verify"])
+
     def test_an_unreadable_previous_report_is_said_and_the_run_goes_on(self):
         self.control("verify.py", "sys.exit(1)\n")
         p = self.run_checks("--previous", os.path.join(self.tmp, "nothing.json"))
