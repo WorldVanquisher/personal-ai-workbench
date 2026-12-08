@@ -361,6 +361,15 @@ class FullChecks(unittest.TestCase):
         p, row = self.matrix()
         self.assertEqual(row["result"], "SKIPPED", p.stdout + p.stderr)
 
+    def test_a_renamed_test_module_is_run(self):
+        self.matrix_range({"README.md": "x\n"}, before={"tests/test_old.py": PROBE})
+        self.git("mv", "tests/test_old.py", "tests/test_new.py")
+        self.ref = self.commit({}, "rename a test module")
+        p, row = self.matrix()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([(e["environment"], e["modules"]) for e in row["environments"]],
+                         [("nohup", 1), ("tmpdir", 1), ("nogit", 1)])
+
     def test_a_module_that_passes_runs_in_the_three_environments_and_each_is_not_clean(self):
         self.matrix_range({"tests/test_probe.py": PROBE})
         p, row = self.matrix()
