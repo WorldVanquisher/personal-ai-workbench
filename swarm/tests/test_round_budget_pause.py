@@ -137,13 +137,23 @@ class BudgetPause(L2Fixture):
         self.assertEqual(json.loads(out)["total_usd"], 0.35)
 
     def test_a_bad_line_is_said_and_ignored(self):
-        for bad in ('"5"', "0", "-1", "true"):
+        for bad in ('"5"', "0", "-1", "true", "0.005", "5000000"):  # the last two: outside what `pai doctor` accepts
             cfg = self.config("pause_at_usd = %s" % bad)
             code, out, err = self.run_to(cfg, 5.0, resume=False)
             self.assertEqual(code, 0, out + err)
             self.assertIn("pause_at_usd", out)
             self.assertIsNone(round_pause.record(self.round()))
             self.behave(cost=5.0)
+
+    def test_the_line_pai_doctor_accepts_is_the_line_the_round_uses(self):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        from pai import config  # noqa: E402
+        import round_collect  # noqa: E402
+        for v in ("0.005", "0.01", "20", "1000000", "5000000", "0", "-1"):
+            with self.subTest(pause_at_usd=v):
+                doctor_ok = not config.check_round("[budget]\npause_at_usd = %s\n" % v)
+                runtime_ok = round_collect.pause_line({"budget": {"pause_at_usd": float(v)}})[0] is not None
+                self.assertEqual(doctor_ok, runtime_ok)
 
     def test_a_round_that_is_already_paused_is_left_alone(self):
         cfg = self.config("pause_at_usd = 0.1")
@@ -183,6 +193,25 @@ class BudgetPause(L2Fixture):
         code, out, err = self.run_round("--config", cfg, "budget", self.file)
         self.assertEqual(code, 0, out + err)
         self.assertEqual(round_pause.record(self.round())["reason"], "budget")
+
+    def test_pai_round_budget_exits_1_when_the_pause_was_due_and_not_recorded(self):
+        # a script that runs `pai round budget` must be able to see that the brake did not take hold
+        self.run_to(self.config("pause_at_usd = 0.2"), 0.25, resume=False)  # pauses in launch
+        self.assertEqual(self.run_round("resume", self.file, "--write")[0], 0)
+        for extra, line in (((), 0.3), (("--json",), 0.4)):  # a higher line each time: one line fires once
+            with self.subTest(extra=extra):
+                cfg = self.config("pause_at_usd = %s" % line)
+                self.run_round("--config", cfg, "budget", self.file, "--no-write", "--add", "alpha", "0.1", "--note", "rc")
+                with mock.patch.object(round_pause, "pause", side_effect=rnd.RoundError("REFUSED: no lock")):
+                    code, out, err = self.run_round("--config", cfg, "budget", self.file, *extra)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("NOT PAUSED", out + err)
+                if extra:
+                    self.assertIn("total_usd", json.loads(out))  # stdout is still the JSON
+                self.assertIsNone(round_pause.record(self.round()))
+                self.assertEqual(self.run_round("--config", cfg, "budget", self.file)[0], 0)  # the next look pauses
+                self.assertEqual(round_pause.record(self.round())["reason"], "budget")
+                self.assertEqual(self.run_round("resume", self.file, "--write")[0], 0)
 
     def test_a_round_that_is_not_open_is_not_paused(self):
         cfg = self.config("pause_at_usd = 0.2")

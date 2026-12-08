@@ -390,13 +390,17 @@ def lane_usage(r, ln, jev_usd_per_mtok):
     return u
 
 
+PAUSE_LINE_MIN, PAUSE_LINE_MAX = 0.01, 1000000.0  # pai/config.py: float:0.01:1000000
+
+
 def pause_line(cfg):
     """(threshold, problem) of `[budget] pause_at_usd`: None, None when it is not set (off, the default)."""
     v = (cfg.get("budget") or {}).get("pause_at_usd")
     if v is None:
         return None, None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf"):
-        return None, "[budget] pause_at_usd %r ignored: a number above 0 (USD), or leave it out" % (v,)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not PAUSE_LINE_MIN <= v <= PAUSE_LINE_MAX:  # the range `pai doctor` checks
+        return None, "[budget] pause_at_usd %r ignored: a number from %g to %g (USD), or leave it out" % (
+            v, PAUSE_LINE_MIN, PAUSE_LINE_MAX)
     return float(v), None
 
 
@@ -480,8 +484,8 @@ def budget_main(a, r, out, cfg=None):
     data["unknown_cost_runs"] = unknown
     if a.json:
         print(json.dumps(data, indent=1), file=out)
-        if not getattr(a, "no_write", False):
-            pause_if_over(r, cfg, lambda s: print(s, file=sys.stderr))
+        if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=sys.stderr)) == "failed":
+            return 1  # a pause was due and not recorded: a script must see that the brake did not take hold
         return 0
     print("pai round budget %s" % r["round"], file=out)
     for x in rows:
@@ -498,8 +502,8 @@ def budget_main(a, r, out, cfg=None):
         print("  %d headless run(s) of unknown cost (no result from claude): not in the total" % unknown, file=out)
     if suggest is not None:
         print("  remaining %.2f USD -> next batch: about %d item(s) of the %d left" % (a.remaining, suggest, todo), file=out)
-    if not getattr(a, "no_write", False):
-        pause_if_over(r, cfg, lambda s: print(s, file=out))
+    if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=out)) == "failed":
+        return 1
     return 0
 
 

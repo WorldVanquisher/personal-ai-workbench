@@ -710,9 +710,9 @@ does. When it has reached N, it does what `pai round pause --write` does (the sa
 `budget_pause.threshold_usd`; after `resume` the same line does not stop the round again, a higher line does. Nothing
 fires while the round is paused or not open (after a manual `resume` over an unfired line, the next look pauses it).
 A headless run without a result has an unknown cost and adds nothing to the total; the budget output and the launch say
-how many there are. A `pause_at_usd` that is not a number above 0 is reported and ignored. The line counts only what is
-recorded here (`usage.jsonl`, JEV); it is not the subscription's usage. A headless launch whose pause could not be
-recorded exits 1.
+how many there are. A `pause_at_usd` that is not a number from 0.01 to 1000000 (the range `pai doctor` checks) is reported and ignored. The line counts only what is
+recorded here (`usage.jsonl`, JEV); it is not the subscription's usage. A headless launch, and a `pai round budget` that writes (text or `--json`), whose pause could
+not be recorded exit 1.
 
 With `--remaining`, it suggests the next batch size: remaining ÷ cost per item, at most the
 items left. The cost per item is measured; otherwise `--per-item`, otherwise 0.5 USD. The
