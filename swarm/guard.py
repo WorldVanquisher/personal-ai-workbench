@@ -128,7 +128,7 @@ def _long_prefix(arg, names, least=3):
 GIT_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
 GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*\+?=|GIT_CONFIG)")
 GIT_HOLE_RE = re.compile(
-    r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:(?:builtin|command|time)\s+)*(?:(?:source|eval)\b(?![\"'])|\.\s+\S)"
+    r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:!\s*)?(?:(?:builtin|command|time)(?:\s+-\w+)*\s+)*(?:(?:source|eval)\b(?![\"'])|\.\s+\S)"
     r"|\benv(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*?\s+(?:-\w*S|--split-string)"
     r"|\benv(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*\s+[\"']?(?:\$[({\w]|`)"
     r"|\bxargs\b[^;&|\n]*\benv\b"
@@ -899,11 +899,16 @@ def _assigned_values(scan, text):
     return out
 
 
+IFS_SET_RE = re.compile(r"(?<![\w$-])IFS(?![A-Za-z0-9_])|\b(?:declare|typeset|local|export|readonly)\s+(?:-\w+\s+)*\$|\bprintf\s+-v\s+\$")
+
+
 def resolve_variables(command):
     """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
     there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
     text = _strip_data_heredocs_for_writes(command)
-    if "$" not in text or re.search(r"(?<![\w$-])IFS(?![A-Za-z0-9_])", text):  # IFS: an unquoted $W is split into words
+    # IFS: an unquoted $W is split into words. Looked for in the text as the shell reads it too (`declare "I""FS=/"`, `export I\FS=/`),
+    # and in the builtins that take a variable NAME from a word that is a variable (`declare $N=/`, `export $N`, `printf -v $N`).
+    if "$" not in text or any(IFS_SET_RE.search(t) for t in (text, re.sub(r"[\\'\"]", "", text))):
         return command
     scan = _VarScan(text)
     values = _assigned_values(scan, text)
