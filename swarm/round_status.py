@@ -408,6 +408,16 @@ def newest_activity(paths, folder):
     return best
 
 
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: it exists
+        return True
+    return True
+
+
 def beat_view(ln, now=None, quiet_s=QUIET_AFTER_S):
     """The heartbeat of the lane's running headless run, for pai round status (call it only while a run holds the lock):
     {"ok": True, ...} with elapsed_s, timeout_s, remaining_s (None without a timeout; negative past it), last_activity_s
@@ -428,6 +438,9 @@ def beat_view(ln, now=None, quiet_s=QUIET_AFTER_S):
         return {"ok": False, "problem": "heartbeat record %s has no usable start time or timeout" % path}
     if b.get("ended_at") is not None:
         return {"ok": True, "between": True}
+    pid = b.get("launcher_pid")
+    if _num(pid) and pid > 0 and not _pid_alive(int(pid)):  # a run whose launcher is gone while the lane's lock is held is another run's record
+        return {"ok": False, "problem": "heartbeat record %s is of an earlier run (its launcher, pid %d, is gone)" % (path, pid)}
     started = float(b["started_at"])
     elapsed = max(0.0, now - started)
     timeout = float(b["timeout_s"]) if b.get("timeout_s") is not None else None

@@ -115,6 +115,16 @@ class Folder(unittest.TestCase):
         os.mkdir(path)  # unreadable: a folder
         self.assertFalse(round_status.beat_view(self.ln, now=self.t0)["ok"])
 
+    def test_a_record_of_a_killed_run_is_not_shown_as_the_running_one(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()  # its pid is free now (reaped)
+        self.beat(launcher_pid=gone.pid)
+        v = round_status.beat_view(self.ln, now=self.t0 + 50)
+        self.assertFalse(v["ok"])
+        self.assertIn("earlier run", v["problem"])
+        self.beat(launcher_pid=os.getpid())
+        self.assertTrue(round_status.beat_view(self.ln, now=self.t0 + 50)["ok"])
+
     def test_a_record_of_a_run_that_ended_is_not_shown_as_running(self):
         self.beat(ended_at=self.t0 + 5, ended_by="exit")
         v = round_status.beat_view(self.ln, now=self.t0 + 50)
