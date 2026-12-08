@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -317,6 +318,10 @@ class Review(helpers.Fixture):
         self.assertIn("jev_intake: actionable 0.20", read(os.path.join(self.vault, "Tasks", "third.md")))
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class Template(helpers.Fixture):
     def test_init_writes_the_review_template_and_acceptance_fields(self):
         d = os.path.join(self.vault, "T")

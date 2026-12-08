@@ -2,6 +2,7 @@
 and each R7 lane makes its own pass. Standalone: temporary git repositories, no network, no agent."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,10 @@ def round_rec(wt, agent="claude", tmp=None):
                                         "def": {"agent": agent, "goal": "g", "scope": {"write": ["src/"]}}}]}
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class SplitPlan(unittest.TestCase):           # lane: agents (R7-AGT)
     def test_detect_reports_symlink_claude_md(self):
         with tempfile.TemporaryDirectory() as t:
@@ -93,6 +98,7 @@ class SplitPlan(unittest.TestCase):           # lane: agents (R7-AGT)
             self.assertGreaterEqual(len(agents_plan.skeleton_plan(wt)["segments"]), 3)
 
 
+@needs_git
 class LaneL2(unittest.TestCase):              # lane: rules (R7-RUL)
     def test_claude_target_imports_agents_when_no_claude_md(self):
         t = lane_l2.choose_target("claude", {"files": [{"path": "AGENTS.md", "form": "file"}]})
@@ -144,6 +150,7 @@ class LaneL2(unittest.TestCase):              # lane: rules (R7-RUL)
             self.assertIn("stale-l0", [p["code"] for p in lane_l2.check_l2(rr, "a")])
 
 
+@needs_git
 class RulesView(unittest.TestCase):           # lane: rules (R7-RUL)
     def test_warns_when_local_file_blocks_agents_fallback(self):
         with tempfile.TemporaryDirectory() as t:
@@ -173,6 +180,7 @@ class RulesView(unittest.TestCase):           # lane: rules (R7-RUL)
             self.assertEqual((files["AGENTS.md"]["loaded"], files["AGENTS.md"]["how"]), (True, "import"))
 
 
+@needs_git
 class Inbox(unittest.TestCase):               # lane: rules (R7-RUL) or inbox
     def _proposal(self, t):
         d = os.path.join(t, "R7-T", "a", "proposals")

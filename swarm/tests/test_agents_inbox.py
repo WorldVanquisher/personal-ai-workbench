@@ -3,6 +3,7 @@ endpoint only), approve / reject / modify / --from-vault. Temporary git reposito
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,10 @@ def write_proposal(round_dir, lane="rules", topic="readonly-git", pid="R7-RUL-P0
     return md
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class Seal(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.mkdtemp()
@@ -258,6 +263,7 @@ class MockJev(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@needs_git
 class Jev(unittest.TestCase):
     def test_scores_rank_only_and_usage_is_logged(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), MockJev)
@@ -326,6 +332,7 @@ class JevAfterText(unittest.TestCase):
         self.assertIn("contradict each other", q)
 
 
+@needs_git
 class Decide(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.mkdtemp()
@@ -395,6 +402,7 @@ class Decide(unittest.TestCase):
         self.assertIn("approved", ok.stdout)
 
 
+@needs_git
 class ModifyAndVault(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.mkdtemp()
@@ -436,6 +444,7 @@ class ModifyAndVault(unittest.TestCase):
         self.assertFalse(os.path.exists(self.md[:-3] + ".DECISION.json"))
 
 
+@needs_git
 class HandoffSealHook(unittest.TestCase):
     """R7-INB-007: `pai handoff seal` of a checkpoint also seals that lane's AGENTS proposals (pai/handoff.py, one
     call). A bad proposal is reported in the notes and does not refuse the checkpoint."""
@@ -534,6 +543,7 @@ class Round(unittest.TestCase):
         return out
 
 
+@needs_git
 class InboxList(Round):
     def test_order_status_and_counts(self):
         a, sa = self.sealed(jev=0.2)
@@ -581,6 +591,7 @@ class InboxList(Round):
         self.assertTrue(os.path.isfile(os.path.join(self.rd, "AGENTS-INBOX.md")))
 
 
+@needs_git
 class DecisionSheet(Round):
     def test_entries_parse_with_pai_decide_and_are_appended_once(self):
         import decide
@@ -612,6 +623,7 @@ class DecisionSheet(Round):
         self.assertEqual(ai.inbox(self.rd)["proposals"][0]["status"], "sealed")
 
 
+@needs_git
 class PrPlan(Round):
 
     def test_one_commit_per_approved_proposal_and_repo_untouched(self):
@@ -669,6 +681,7 @@ class PrPlan(Round):
         self.assertIn("does not apply", plan["refused"][0]["why"])
 
 
+@needs_git
 class RulesLog(Round):
     def merge(self, plan):
         """What the owner's publish + merge does, in the test repository."""

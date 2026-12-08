@@ -201,6 +201,10 @@ class ChooseTarget(unittest.TestCase):
             lane_l2.choose_target("gemini", entry())
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class PlanAndWrite(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()

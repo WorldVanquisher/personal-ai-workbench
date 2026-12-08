@@ -133,6 +133,10 @@ class Schema(unittest.TestCase):              # R7-AGT-007
         self.assertEqual(errors(p, read(os.path.join(FLH, "source", "AGENTS.md"))), [])
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class HeadingPlan(unittest.TestCase):         # R7-AGT-001
     SRC = ("# Rules\n\nIntro line.\n\n## Safety\n- never push\n\n## Extraction\n- v1 prompts\n\n"
            "### Extractor tests\n- run go test\n\n```\n## not a heading\n```\n")
@@ -261,6 +265,7 @@ class StaleText(unittest.TestCase):           # R7-AGT-002
         self.assertEqual(agents_plan.schema_problems(p), [])
 
 
+@needs_git
 class ContractCandidates(unittest.TestCase):  # R7-AGT-003
     CODE = {"api/server.py": "x", "api/routes.py": "x", "billing/invoice.py": "x", "swarm/agents_plan.py": "x",
             "tests/test_billing.py": "x", "docs/billing.md": "x", "node_modules/billing/x.js": "x"}
@@ -619,6 +624,7 @@ class ViewPage(unittest.TestCase):             # R7-AGT-005
             self.assertEqual(agents_plan.main(["--view", os.path.join(EXAMPLE, "AGENTS-SPLIT.json"), os.path.join(t, "vault")]), 1)
 
 
+@needs_git
 class WorkbenchInit(helpers.Fixture):         # R7-AGT-008 (A-1, F14: the two inits are easy to mix up)
     def pai(self, *args):
         env = dict(self.env)
