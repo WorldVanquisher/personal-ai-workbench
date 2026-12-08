@@ -8,7 +8,7 @@
     pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
     pai round launch L1 L2 ... --headless --detach --write  several lanes at once, all or none
     pai round launch LANE --headless --detach --write  the same run in the background; returns once it has started
-    pai round wait [LANE ...] [--timeout S]      wait for headless runs to end, print each one's summary (reads only)
+    pai round wait [LANE ...] [--timeout S] [--refusals] [--strict-handoff]  wait for headless runs to end, print each one's summary (reads only)
     pai round next LANE [--send]               a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
@@ -1100,6 +1100,10 @@ def parser():
                     "going); an argument ending in .json, or a round folder, is the round file")
     wt.add_argument("--round-file")
     wt.add_argument("--timeout", type=float, metavar="SECONDS", help="stop waiting after SECONDS (exit 2)")
+    wt.add_argument("--refusals", action="store_true",
+                    help="after each summary, list every tool call the run was refused: kind, whole reason, the command")
+    wt.add_argument("--strict-handoff", action="store_true",
+                    help="exit 1 when a lane's handoff folder is incomplete (default: only a line is printed)")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
     w.add_argument("round_file", nargs="?")
     w.add_argument("--port", type=int, default=0)

@@ -12,9 +12,19 @@ and has no run going is reported at once, from its last recorded run.
 Each lane gets the lines that end a foreground `pai round launch --headless` (ended, cost, reaped, partial) and whether its
 handoff folder holds a DONE file. Exit code: 0 every run ended well; 1 a run failed, ended without a record, or its cost is
 UNKNOWN; 2 the wait itself ran out (--timeout) or the command was wrong.
+
+--refusals: after each lane's summary, every refusal of that run (number, kind guard / permission / classifier / builtin, the
+whole reason, the refused command: its first line and its number of lines, at most 300 characters), read from the run's
+<run>.refusals.jsonl, or from the output file when that is gone. Without it the output is as before.
+
+When a lane's DONE is there, its handoff folder is checked: patches/N.patch and commit-messages/N.txt pair up, and every
+patches/, commit-messages/ and proposals/ file that NEXT-PR.md or RESULTS.md names is there. A gap is one line,
+`handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)`; it changes the exit code (to 1) only with
+--strict-handoff.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -86,8 +96,95 @@ def last_run(ln, output=None):
     return evs[-1] if evs else None
 
 
-def summary(r, ln, output=None):
-    """(lines, ok) for a lane whose run has ended: read from ROUND.json, the same text a foreground launch ends with."""
+SHOW_COMMAND = 300  # characters of a refused command in --refusals
+LISTED_GAPS = 10
+_NAMED = re.compile(r"(?:^|(?<=/))(?:patches|commit-messages|proposals)/[^/\s]")
+_DELIMS = re.compile(r"[\s*`'\"()\[\]<>,;|]+")
+_PLACEHOLDER = re.compile(r"^(?:N+|n|X+|x+|\d*\.\.\.|…)$")
+
+
+def _read_records(ln, ev):
+    """The refusals of a run: from its refusals.jsonl, else from its output file; None when neither can be read."""
+    ref = ev.get("refused") if isinstance(ev, dict) else None
+    rel = ref.get("file") if isinstance(ref, dict) else None
+    if rel and ln.get("work_dir"):
+        try:
+            with open(os.path.join(ln["work_dir"], rel), encoding="utf-8") as f:
+                recs = [json.loads(x) for x in f if x.strip()]
+            return [x for x in recs if isinstance(x, dict)]
+        except (OSError, ValueError):
+            pass
+    try:
+        with open(ev.get("output"), encoding="utf-8", errors="replace") as f:
+            return rh.refusal_records(f)
+    except (OSError, TypeError):
+        return None
+
+
+def command_line(cmd):
+    """`first line  (N lines)` of a refused command, at most SHOW_COMMAND characters."""
+    lines = (cmd or "").splitlines() or [""]
+    first = lines[0].strip()
+    if len(first) > SHOW_COMMAND:
+        first = first[:SHOW_COMMAND - 1] + "…"
+    return first + ("  (%d lines)" % len(lines) if len(lines) > 1 else "")
+
+
+def refusal_lines(ln, ev):
+    """The --refusals block of one lane: every refusal of the run, numbered."""
+    recs = _read_records(ln, ev) if ev is not None else []
+    if recs is None:
+        return ["  refusals (the refusals file and the output are not readable)"]
+    lines = ["  refusals %d" % len(recs)] if recs else ["  refusals none"]
+    for i, rec in enumerate(recs, 1):
+        lines.append("    %d. [%s] %s" % (i, rec.get("kind"), rec.get("reason")))
+        if rec.get("command"):
+            lines.append("       %s: %s" % (rec.get("tool") or "command", command_line(rec["command"])))
+    return lines
+
+
+def handoff_gaps(handoff_dir):
+    """["commit-messages/1.txt missing (named in NEXT-PR.md)", ...]: what the handoff folder lacks. [] when it is whole."""
+    gaps, seen = [], set()
+
+    def need(rel, why):
+        if rel not in seen and not os.path.exists(os.path.join(handoff_dir, rel)):
+            gaps.append("%s missing (%s)" % (rel, why))
+        seen.add(rel)
+
+    def listing(sub, pat):
+        try:
+            return sorted(m.group(1) for x in os.listdir(os.path.join(handoff_dir, sub)) for m in [re.fullmatch(pat, x)] if m)
+        except OSError:
+            return []
+
+    patches, msgs = listing("patches", r"(\d+)\.patch"), listing("commit-messages", r"(\d+)\.txt")
+    for n in patches:
+        need("commit-messages/%s.txt" % n, "patches/%s.patch is there" % n)
+    for n in msgs:
+        need("patches/%s.patch" % n, "commit-messages/%s.txt is there" % n)
+    for doc in ("NEXT-PR.md", "RESULTS.md"):
+        try:
+            with open(os.path.join(handoff_dir, doc), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for tok in _DELIMS.split(text):
+            m = _NAMED.search(tok)
+            if not m:
+                continue
+            if tok[:m.start()] not in ("", "./", "$HANDOFF/", "${HANDOFF}/", handoff_dir.rstrip("/") + "/"):
+                continue  # a path of some other folder
+            rel = tok[m.start():].rstrip(".:!?")
+            stem = os.path.splitext(rel.rsplit("/", 1)[-1])[0]
+            if not rel.rsplit("/", 1)[-1] or any(c in rel for c in "*{}$?") or _PLACEHOLDER.match(stem) or ".." in rel:
+                continue
+            need(rel, "named in %s" % doc)
+    return gaps
+
+
+def full_summary(r, ln, output=None, refusals=False):
+    """(lines, ok, incomplete) for a lane whose run has ended: read from ROUND.json, the same text a foreground launch ends with."""
     ev = last_run(ln, output)
     lines = ["lane %s" % ln["name"]]
     if ev is None:
@@ -104,7 +201,19 @@ def summary(r, ln, output=None):
             lines.append("  NOT OK   the cost of this run is UNKNOWN")
     done = os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
     lines.append("  handoff  DONE %s (%s)" % ("present" if done else "not there", ln.get("handoff_dir")))
-    return lines, ok
+    gaps = handoff_gaps(ln["handoff_dir"]) if done else []
+    for g in gaps[:LISTED_GAPS]:
+        lines.append("  handoff  INCOMPLETE: " + g)
+    if len(gaps) > LISTED_GAPS:
+        lines.append("  handoff  INCOMPLETE: ...and %d more" % (len(gaps) - LISTED_GAPS))
+    if refusals:
+        lines += refusal_lines(ln, ev)
+    return lines, ok, bool(gaps)
+
+
+def summary(r, ln, output=None):
+    """(lines, ok): full_summary without the --refusals block and the incomplete flag."""
+    return full_summary(r, ln, output)[:2]
 
 
 def main(a, cfg, out):
@@ -131,8 +240,8 @@ def main(a, cfg, out):
             pending.remove(n)
             r2 = rnd.load_round(path)  # the run's record is written before it lets go of the lock
             by[n] = rnd.lane(r2, n)
-            lines, ok = summary(r2, by[n], outputs[n])
-            bad = bad or not ok
+            lines, ok, gap = full_summary(r2, by[n], outputs[n], getattr(a, "refusals", False))
+            bad = bad or not ok or (gap and getattr(a, "strict_handoff", False))
             for line in lines:
                 log(line)
         if not pending:

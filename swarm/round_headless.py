@@ -344,6 +344,10 @@ REFUSE_REASONS = 3  # reasons listed at the end of a run
 REFUSE_CUT = 120  # characters of one reason
 REFUSE_HEAD = 400  # where in a result the refusal wording must start
 REFUSE_KINDS = ("guard", "permission", "classifier")
+BUILTIN_KIND = "builtin"  # claude's own safety check ("Permission for this command was denied by a built-in Claude Code safety check")
+REFUSE_FULL = 2000  # characters of one reason in refusals.jsonl (the end-of-run lines cut at REFUSE_CUT)
+REFUSE_COMMAND = 4000  # characters of one refused command in refusals.jsonl
+REFUSALS_SUFFIX = ".refusals.jsonl"
 # What counts as a value after a bare secret word (`password hunter2`, `secret: abc123`): a quoted string, or a word with a
 # digit or a symbol in it. Plain words are not (`the secret store`, `password policy`, `a secret: is`).
 _VALUE = r"""(?:"[^"]*"|'[^']*'|(?=[^\s,;)}\]]*[0-9@#$%^&*!+~_])[^\s,;)}\]]+)"""
@@ -351,7 +355,7 @@ _QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
 # a key name may carry a prefix: client_secret, access_token, db_password, x-api-key
 _KEY_PREFIX = r"[A-Za-z0-9_-]{0,30}?"
 _SECRET_WORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key)"
-_KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|\b[A-Za-z0-9+/_=-]{32,}\b|"
+_KEYLIKE = re.compile(r"(?i)(?<![/.])\b(?:(?:sk|pk)[-_]|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
                       # an HTTP header that carries a credential (the whole value, a scheme word included)
                       r"\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest)\s+)?\S+|"
@@ -369,6 +373,9 @@ _KEYLIKE = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{
                       r"""(?:(?<=\s)|^)(?:-u|--user|--proxy-user)(?:=|\s+)(?:"[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:'"]+:\S+)|"""
                       # a URL with a user and a password: scheme://user:pw@host
                       r"\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@\S*")
+# A long run of key characters is a key, unless it is a path segment (a `/` next to it) or a file name (a `.name` after
+# it), or an identifier that cannot be one (no digit, and not both cases): a path in a refusal is not a secret.
+_LONG = re.compile(r"(?<![/\w+=-])[A-Za-z0-9+_=-]{32,}(?![/\w+=-]|\.\w)")
 # mysql -pSECRET: the password stuck to -p (with a space after -p it is only a prompt); only where the line names such a client
 _PASSWORD_STUCK = re.compile(r"(?i)(\b(?:mysql|mysqldump|mysqladmin|mysqlcheck|mariadb|mariadb-dump)\b[^\n|;&]*?\s)-p(?=[^\s-])\S+")
 
@@ -376,7 +383,12 @@ _PASSWORD_STUCK = re.compile(r"(?i)(\b(?:mysql|mysqldump|mysqladmin|mysqlcheck|m
 def mask_secrets(text):
     """`text` with credentials in the shapes a command line, a header, a URL or a JSON body carries them replaced by
     [redacted]. A secret word alone (`reading the secret store is not allowed`) stays: only a key with a value-like thing."""
+    text = _LONG.sub(lambda m: m.group(0) if _not_a_key(m.group(0)) else "[redacted]", text)
     return _PASSWORD_STUCK.sub(r"\1[redacted]", _KEYLIKE.sub("[redacted]", text))
+
+
+def _not_a_key(s):
+    return not (re.search(r"[0-9]", s) or (re.search(r"[A-Z]", s) and re.search(r"[a-z]", s)))
 
 
 def _result_text(block):
@@ -388,9 +400,9 @@ def _result_text(block):
     return ""
 
 
-def refusal_of(text):
-    """(kind, reason) for the text of a tool result that is a refusal, else None. The reason is the refusal text only, one
-    line, cut at REFUSE_CUT: a permission refusal names the tool and never the command it was asked to run."""
+def refusal_full(text):
+    """(kind, reason) for the text of a tool result that is a refusal, else None. The reason is the whole refusal line, masked
+    and cut only at REFUSE_FULL: a permission refusal names the tool and never the command it was asked to run."""
     # a refusal is the whole result, so it starts with claude's own wording; a command that failed and merely printed
     # one of these words (a test run, a grep of the guard's source) starts with "Exit code" or its own output
     head = text.lstrip()[:REFUSE_HEAD]
@@ -401,20 +413,38 @@ def refusal_of(text):
         kind, reason = "guard", text[text.index("pai-swarm guard:") + len("pai-swarm guard:"):]
     elif re.match(r"(?:Permission for this action was denied by|Action blocked by|Blocked by) the (?:Claude Code )?auto mode classifier", head):
         kind, reason = "classifier", text[text.index("auto mode classifier"):]
+    elif re.match(r"Permission for this [a-z ]+ was denied by a built-in Claude Code safety check", head):
+        kind, reason = BUILTIN_KIND, text.lstrip()
     else:
         m = re.match(r"\s*Permission to use (\S+)", text)
         if not m or "has been denied" not in text:
             return None
         kind, reason = "permission", "Permission to use %s has been denied (command not shown)" % m.group(1)
     reason = mask_secrets((reason.strip().splitlines() or [""])[0].strip())
-    return kind, reason[:REFUSE_CUT]
+    return kind, reason[:REFUSE_FULL]
 
 
-def refusals_in(text):
-    """{"guard": N, "permission": N, "classifier": N, "first": ["kind: reason", ...up to REFUSE_REASONS]} from stream-json
-    (a string or an iterable of lines): the tool results marked is_error whose text is a refusal. Never raises."""
-    out = {k: 0 for k in REFUSE_KINDS}
-    out["first"] = []
+def refusal_of(text):
+    """(kind, reason) as refusal_full, the reason cut at REFUSE_CUT (the end-of-run lines)."""
+    found = refusal_full(text)
+    return None if found is None else (found[0], found[1][:REFUSE_CUT])
+
+
+def _command_of(use):
+    """The command (or the file or pattern) a tool_use block asked for, as one string; "" when it names none."""
+    inp = use.get("input") if isinstance(use, dict) else None
+    if not isinstance(inp, dict):
+        return ""
+    for k in ("command", "file_path", "path", "pattern", "url"):
+        if isinstance(inp.get(k), str):
+            return inp[k]
+    return json.dumps(inp, sort_keys=True, default=str)
+
+
+def refusal_records(text):
+    """[{"kind", "reason", "command", "tool", "at"?}, ...] from stream-json (a string or an iterable of lines): every tool
+    result marked is_error that is a refusal, with the tool call it answers. Reason and command are masked. Never raises."""
+    uses, last, out = {}, None, []
     for line in (text.splitlines() if isinstance(text, str) else text):
         line = line.strip()
         if not line.startswith("{"):
@@ -423,24 +453,60 @@ def refusals_in(text):
             ev = json.loads(line)
         except ValueError:
             continue
-        msg = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "user" else None
+        msg = ev.get("message") if isinstance(ev, dict) and ev.get("type") in ("user", "assistant") else None
         content = msg.get("content") if isinstance(msg, dict) else None
         for b in content if isinstance(content, list) else []:
-            if not (isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error")):
+            if not isinstance(b, dict):
                 continue
-            found = refusal_of(_result_text(b))
-            if found:
-                out[found[0]] += 1
-                if len(out["first"]) < REFUSE_REASONS:
-                    out["first"].append("%s: %s" % found)
+            if ev["type"] == "assistant" and b.get("type") == "tool_use":
+                last = b
+                if isinstance(b.get("id"), str):
+                    uses[b["id"]] = b
+                continue
+            if not (ev["type"] == "user" and b.get("type") == "tool_result" and b.get("is_error")):
+                continue
+            found = refusal_full(_result_text(b))
+            if not found:
+                continue
+            use = uses.get(b.get("tool_use_id")) or last or {}
+            rec = {"kind": found[0], "reason": found[1], "command": mask_secrets(_command_of(use))[:REFUSE_COMMAND],
+                   "tool": use.get("name") if isinstance(use.get("name"), str) else None}
+            if isinstance(ev.get("timestamp"), str):
+                rec["at"] = ev["timestamp"]
+            out.append(rec)
     return out
+
+
+def refusals_in(text):
+    """{"guard": N, "permission": N, "classifier": N, "builtin": N, "first": ["kind: reason", ...up to REFUSE_REASONS]} from
+    stream-json (a string or an iterable of lines): the tool results marked is_error whose text is a refusal. Never raises."""
+    out = {k: 0 for k in REFUSE_KINDS + (BUILTIN_KIND,)}
+    out["first"] = []
+    for rec in refusal_records(text):
+        out[rec["kind"]] += 1
+        if len(out["first"]) < REFUSE_REASONS:
+            out["first"].append("%s: %s" % (rec["kind"], rec["reason"][:REFUSE_CUT]))
+    return out
+
+
+def write_refusals(path, records):
+    """<run>.refusals.jsonl: one refusal per line. True when written (a folder taken away while claude worked: False)."""
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return True
+    except OSError:
+        return False
 
 
 def refused_lines(ref):
     """The end-of-run lines for a record's `refused` ([] for a record made before it was counted)."""
     if not isinstance(ref, dict):
         return []
-    lines = ["  refused  guard %d, permission %d, classifier %d" % tuple(int(ref.get(k) or 0) for k in REFUSE_KINDS)]
+    n = int(ref.get(BUILTIN_KIND) or 0)  # shown only when there is one: a record without it reads as before
+    lines = ["  refused  guard %d, permission %d, classifier %d%s" % (tuple(int(ref.get(k) or 0) for k in REFUSE_KINDS)
+                                                                 + (", builtin %d" % n if n else "",))]
     return lines + ["           %d. %s" % (i, x) for i, x in enumerate(ref.get("first") or [], 1)]
 
 
@@ -942,6 +1008,9 @@ def launch(r, ln, a, cfg, log):
             text_out = out.read().decode("utf-8", errors="replace")
             res = result_in(text_out) or {}
             refused = refusals_in(text_out)
+            refusals_path = os.path.join(folder, run_name + REFUSALS_SUFFIX)
+            written = write_refusals(refusals_path, refusal_records(text_out))
+            refused["file"] = os.path.relpath(refusals_path, ln["work_dir"]) if written else None
         reported = reported_cost(res)
         failed = run_failed(why, code, res)
         entry = {"exit": code, "budget_usd": budget, "seconds": round(time.time() - started, 1), "output": out_path,
