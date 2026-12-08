@@ -386,6 +386,8 @@ prompt.
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
+pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -447,8 +449,8 @@ Each step is recorded in `<work_dir>/round-dispatch.json`, using dispatch.py's w
 
 ### Headless: no terminal, no trust dialog
 
-`--headless` runs the lane once as `claude -p --output-format stream-json --verbose` in its worktree and waits for it (put it in the background
-yourself). It is for a machine where nobody can answer an interactive window.
+`--headless` runs the lane once as `claude -p --output-format stream-json --verbose` in its worktree and waits for it: in the foreground, or, with
+`--detach --write`, in the background (see "Headless in the background: `--detach` and `pai round wait`" below). It is for a machine where nobody can answer an interactive window.
 
 | | |
 |---|---|
@@ -465,6 +467,40 @@ yourself). It is for a machine where nobody can answer an interactive window.
 | `--timeout` | default 7200 s; the process group gets SIGTERM, then SIGKILL after `--grace`, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
 | `--grace` | default 30 s (0 = none): between SIGTERM and SIGKILL after a timeout or an interrupt; a second interrupt skips the wait. The run then writes `<time>.partial.md` (git status and diff against the base, newest checkpoint, `.err` tail, what was reaped) and a section "What claude had done": assistant events (the stream has one line per content block, so this is not claude's turn count), tool calls, the names of the last 10 tool calls (never their arguments) and the first 500 characters of the last assistant text, read from the output file |
 | private TMPDIR | each run gets `<work_dir>/headless/<time>.tmp/` and `PAI_RUN_ID`; when it ends, processes of this user that carry that `PAI_RUN_ID` are ended, tmux servers whose socket is in it are stopped with `-S`, and the folder is removed. A process that clears its environment is not found |
+
+### Headless in the background: `--detach` and `pai round wait`
+
+Without `--detach` a headless launch stays in the foreground until claude ends; a caller that has a time limit (a tool's
+background command, an ssh session) has to put it in the background itself. With `--detach` pai does it:
+
+```
+pai round launch LANE --headless --max-budget-usd N --detach --write
+pai round wait [LANE ...] [--timeout SECONDS]
+```
+
+- `--detach` goes only with `--headless --write`; with anything else (a preview, a window launch, `--paste-prompt`) it is
+  refused with exit 2 and nothing is started.
+- It starts the same `pai round launch LANE --headless --write` (same options, same checks) in a session of its own
+  (`setsid`: no controlling terminal, so the caller's SIGHUP does not reach it), with standard input `/dev/null` and its own
+  output in `<work_dir>/headless/<time>.detach.log`. It returns **0 once the run holds the lane's lock and has written
+  `headless-start` and its heartbeat**, and prints the background pid, the output file, the `.err` file, the log file and the
+  `pai round wait` line. If the caller goes away, the run goes on: it still records its cost, reaps what it started and
+  writes a partial report after a timeout or an interrupt.
+- A start that is refused before the run begins (round paused, lane lock taken, no budget, stale L2, changed prompt, ...) prints
+  the same refusal as the foreground launch, exits with the same non-zero code, leaves no background process and deletes the
+  log. A background run that has not started after 120 s is ended and refused.
+- `pai round wait` is **read-only**: it never writes ROUND.json, a lock or the heartbeat. A run is going while its heartbeat
+  has no `ended_at` and its launcher is alive, or another process holds `headless.lock` (probed with a shared flock that is
+  released at once; the file is never created). It waits until every listed lane's run has ended (no lane name: every lane
+  whose run is going now; none going: it says so and exits 0; a named lane with no run going is reported at once from its last
+  recorded run), polling every half second. For each lane it prints the lines a foreground launch ends with (`ended`, `cost`,
+  `reaped`, `partial`) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
+- Exit codes of `wait`: **0** every run ended well; **1** a run failed (stopped, non-zero exit, no result, `is_error`), has no
+  record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
+  named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.
+- The round file is `--round-file F`, or an argument ending in `.json` or naming a round folder, else `$PAI_ROUND` / the newest
+  open round, as for the other commands.
+- **Tested with a stand-in claude only**, like the rest of the headless run.
 
 `pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
 real Claude Code honours the hooks and the cap, how it reports a resumed session's cost, and which commands it may run in that

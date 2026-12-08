@@ -168,6 +168,7 @@ swarm/round_answer.py
 swarm/round_metrics.py
 swarm/round_budget.py
 swarm/round_headless.py
+swarm/round_wait.py
 swarm/round_prompt.py
 swarm/round_report.py
 docs/ROUND.zh-CN.md

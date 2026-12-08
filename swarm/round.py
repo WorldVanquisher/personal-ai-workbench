@@ -7,6 +7,7 @@
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
     pai round launch LANE --headless --detach --write  the same run in the background; returns once it has started
+    pai round wait [LANE ...] [--timeout S]      wait for headless runs to end, print each one's summary (reads only)
     pai round next LANE [--send]               a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
@@ -1091,6 +1092,11 @@ def parser():
                     "to the scratch copy (default none: nobody has approved them)")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
+    wt = sub.add_parser("wait", help="wait for headless runs to end and print each one's summary (reads only)")
+    wt.add_argument("targets", nargs="*", metavar="LANE|ROUND.json", help="lanes to wait for (default: every lane with a headless run "
+                    "going); an argument ending in .json, or a round folder, is the round file")
+    wt.add_argument("--round-file")
+    wt.add_argument("--timeout", type=float, metavar="SECONDS", help="stop waiting after SECONDS (exit 2)")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
     w.add_argument("round_file", nargs="?")
     w.add_argument("--port", type=int, default=0)
@@ -1205,6 +1211,9 @@ def main(argv=None):
         if a.cmd == "integrate":
             import round_integrate
             return round_integrate.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "wait":
+            import round_wait
+            return round_wait.main(a, cfg, out)
         if a.cmd == "web":
             import round_web
             return round_web.main(find_round(a.round_file, cfg=cfg), a.port, a.no_browser, out=out)

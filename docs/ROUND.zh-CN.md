@@ -318,6 +318,8 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
+pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
 ```
 
 - `claude --model M --effort E` 来自这条 lane 的 `model` / `effort`（LANES.toml），否则是 `[routing.lanes.<lane>]`，再否则是
@@ -386,7 +388,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 
 ### 无头运行：没有终端，也没有信任框
 
-`--headless` 在 lane 的 worktree 里用 `claude -p --output-format stream-json --verbose` 跑一次并等它结束（要放后台就自己放）。用在没人能回答交互窗口的机器上。
+`--headless` 在 lane 的 worktree 里用 `claude -p --output-format stream-json --verbose` 跑一次并等它结束：默认在前台；加 `--detach --write` 就由 pai 放到后台（见下面“无头放后台：`--detach` 和 `pai round wait`”）。用在没人能回答交互窗口的机器上。
 
 | | |
 |---|---|
@@ -404,6 +406,23 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
+
+### 无头放后台：`--detach` 和 `pai round wait`
+
+不加 `--detach` 时无头 launch 在前台一直等到 claude 结束；调用方有时间限制（工具的后台命令、ssh 会话）就得自己放后台。加 `--detach` 由 pai 来放：
+
+```
+pai round launch LANE --headless --max-budget-usd N --detach --write
+pai round wait [LANE ...] [--timeout SECONDS]
+```
+
+- `--detach` 只能和 `--headless --write` 一起用；别的组合（预览、窗口 launch、`--paste-prompt`）退出码 2，什么都不起。
+- 它在**自己的会话**里（`setsid`：没有控制终端，调用方的 SIGHUP 到不了它）起同一个 `pai round launch LANE --headless --write`（选项、检查都一样），标准输入是 `/dev/null`，自己的输出写到 `<work_dir>/headless/<时间>.detach.log`。**等到这次运行拿到线的锁、写了 `headless-start` 和心跳后返回 0**，打印后台 pid、输出文件、`.err` 文件、日志文件和 `pai round wait` 那一行。调用方走了，运行照跑：照记花费、照回收，超时或被中断后照写部分报告。
+- 开跑前就被拒（轮次暂停、线的锁被占、没有预算、L2 过期、提示词变了……）：打印和前台一样的拒绝原因，退出码相同且非零，不留后台进程，日志删掉。120 秒内没开跑的后台进程会被结束并拒绝。
+- `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`），再说交接目录里有没有 `DONE`。
+- `wait` 的退出码：**0** 每次运行都正常结束；**1** 有运行失败（被停、退出码非零、没有 result、`is_error`）、ROUND.json 里没有记录，或花费 `UNKNOWN`；**2** `--timeout` 到了（运行不受影响，仍在跑的线会点名）或命令写错（线名不存在、`--timeout` 不合法）。已结束的线在超时时也会打印。
+- 轮次文件用 `--round-file F`，或以 `.json` 结尾 / 是轮次目录的参数，否则同其他命令用 `$PAI_ROUND` / 最新的打开的轮次。
+- **只用替身 claude 测过**，和无头运行本身一样。
 
 ## pai round next
 
