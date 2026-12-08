@@ -28,7 +28,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 #  - test_hermetic_env.py reads and checks hermetic_env() itself and builds no repository;
 #  - one probe on purpose: test_init_flow's `test_no_identity_no_commit` runs `pai init`'s first commit in a git that has
 #    no identity at all, and expects it to stop BEFORE any commit (so no maintenance can start). Given by file and test.
-PROBE_FILES = {os.path.join("swarm", "tests", "test_hermetic_env.py")}
+# Files whose GIT_CONFIG_* names are only text handed to the guard as a command to judge; they never start git with them.
+PROBE_FILES = {os.path.join("swarm", "tests", "test_hermetic_env.py"),
+               os.path.join("swarm", "tests", "test_guard_archive_regressions.py")}
 PROBE_TESTS = {(os.path.join("tests", "test_init_flow.py"), "test_no_identity_no_commit")}
 SITE = re.compile(r"GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)")
 ISOLATION = re.compile(r"GIT_ISOLATION|GIT_CONFIG_COUNT|hermetic_env")
