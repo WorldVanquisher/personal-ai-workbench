@@ -1128,7 +1128,7 @@ def main(argv=None):
         if a.cmd == "status":
             import round_status
             r = _round(a, cfg=cfg)
-            rows = round_status.status(r)
+            rows = round_status.status(r, cfg=cfg)
             if a.board:
                 import round_board
                 round_board.write_board(r, rows, lambda s: None)
