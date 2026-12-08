@@ -411,18 +411,22 @@ pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS]
   another certain variable plus a literal tail (`W=/abs; S=$W/split`; `W` assigned once too, before `S`); the result is checked as the real path
   (`..` included). A `%H` in a date format is not a mention of `H`. `cd "$H"` follows the variable, but a `cd $VAR || …` is not followed (it may
   fail). `$$` and `$PPID` are only digits, so `> /tmp/log.$$` is checked by its directory like any literal path. A file descriptor in front of a
-  redirection (`2>/dev/null`) is not an operand. `rm`, `kill` and `tmux kill-*`
+  redirection (`2>/dev/null`) is not an operand.
+  Once the command sets `IFS`, no variable is replaced (an unquoted `$W` is split into words). A replaced variable whose path has a `.git`
+  segment (a nested repository) is refused like the literal path. A line that ends with a backslash is joined to the next one before any
+  check, as the shell does (here-document bodies are left alone). `rm`, `kill` and `tmux kill-*`
   still want literal paths. `git archive` and `git apply --check` (or `--stat`, `--numstat`, `--summary`, without `--apply`, `--index`,
   `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused (one exception: a plain
   `git apply` with only the usual options in a scratch copy that is in no git repository, where the cwd the guard follows and every parent are free of
   `.git`, in the task's or an extra path, in a plain `;`/`&&` sequence without `git -C`, GIT_* or `--directory`, counts as writing the cwd: the replay of a patch
-  in a `git archive | tar -x` copy), and the
-  file of `git archive -o` is a write target. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
+  in a `git archive | tar -x` copy; no command earlier in the same command may change what `cd` or `git` mean: an alias, `builtin`/`command`, `CDPATH`, a
+  link, `GIT_DIR`, `git --git-dir=...` or `git-apply` all end the trust), and the
+  file of `git archive -o` is a write target; `git apply --build-fake-ancestor FILE` writes FILE and is never read-only. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
   (a program it would run): none of `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` in the
   hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own;
   quotes and backslashes in the name do not hide it), none of the ways to get one without writing its name (a name from a variable
   `env $V=1`, `env -S`/`--split-string`, `.`/`source`/`eval`, `BASH_ENV`, `ENV=`, `--rcfile`, `--init-file`, `xargs env`), no `git -c`;
-  otherwise it is refused and the reason says which. An unpacking `tar` (`-x`, `--extract`, `--get`, also `xf`, `-xzf`) writes into
+  otherwise it is refused and the reason says which. Not holes: `source`/`eval` as a quoted argument (`grep -n 'source' f`), a variable in the arguments of a program after `env A=1 prog`, and `$x=` inside the string of `echo`, `printf`, `grep`, `python3` and the like; the write check reads the body of a here-document that a shell runs (`ssh host <<'E'`, `source /dev/stdin <<'E'`, `| sh`) like any command. An unpacking `tar` (`-x`, `--extract`, `--get`, also `xf`, `-xzf`) writes into
   `-C DIR` / `--directory DIR` (the current folder when there is none; nothing with `-O`), alone or at the end of a pipe, and `tar -cf OUT`
   writes OUT; those are checked like any write target (`bsdtar --cd DIR` and `busybox tar` count too). A tar that is told to run a
   program (`--to-command`, `-I`/`--use-compress-program`, `--checkpoint-action`, `-F`/`--info-script`, `--new-volume-script`,

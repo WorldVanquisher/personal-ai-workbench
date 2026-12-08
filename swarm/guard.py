@@ -128,13 +128,41 @@ def _long_prefix(arg, names, least=3):
 GIT_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
 GIT_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*\+?=|GIT_CONFIG)")
 GIT_HOLE_RE = re.compile(
-    r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:(?:builtin|command|time)\s+)*(?:(?:source|eval)\b|\.\s+\S)"
+    r"(?:^|[;&|(\n{'\"`]|\b(?:then|do|else)\b)\s*(?:(?:builtin|command|time)\s+)*(?:(?:source|eval)\b(?![\"'])|\.\s+\S)"
     r"|\benv(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*?\s+(?:-\w*S|--split-string)"
+    r"|\benv(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*\s+[\"']?(?:\$[({\w]|`)"
     r"|\bxargs\b[^;&|\n]*\benv\b"
-    r"|\b(?:env|export|declare|typeset|readonly|local)\s(?:[^;&|\n]*\s)?[\"']?(?:\$[({\w]|`)"
+    r"|\b(?:export|declare|typeset|readonly|local)\s(?:[^;&|\n]*\s)?[\"']?(?:\$[({\w]|`)"
     r"|\b(?:declare|typeset|local)\s+(?:\S+\s+)*?-\w*n"
     r"|BASH_ENV|--rcfile|--init-file|(?<![\w])ENV="
-    r"|\$[\w{][\w${}]*[\"']?=|(?<![^\s=;&|(<\"{])\$'")
+    r"|(?<![^\s=;&|(<\"{])\$'")
+# `$NAME=` / `${NAME}=` / `$a$b=`: a name built from a variable. Searched apart from GIT_HOLE_RE because it is the one rule that
+# fires on plain text (`echo "$a=$b"`, `python3 -c "print('$x=1')"`): such a match does not count when the simple command that
+# holds it starts with a program that only prints, tests or searches (DOLLAR_ASSIGN_TEXT_PROGS), which is not a carrier of
+# assignments. Anything else (a program the guard does not know, a wrapper, a quoted nested command) still counts.
+GIT_DOLLAR_ASSIGN_RE = re.compile(r"\$[\w{][\w${}]*[\"']?=")
+DOLLAR_ASSIGN_TEXT_PROGS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "python", "python3", "cat", "test", "[", "sed", "awk",
+                            "head", "tail", "wc", "sort", "date", "ls"}
+
+
+COMMAND_START_RE = re.compile(r"[;&|\n]|(?<![^\s;&|(){}$])[({]")  # not the parenthesis of `print(`
+
+
+def _dollar_assign_hole(text):
+    for m in GIT_DOLLAR_ASSIGN_RE.finditer(text):
+        start = max([0] + [d.end() for d in COMMAND_START_RE.finditer(text, 0, m.start())])
+        words = text[start:m.start()].split()
+        while words and VAR_ASSIGN_RE.match(words[0]):
+            words = words[1:]
+        if not words or os.path.basename(words[0]) not in DOLLAR_ASSIGN_TEXT_PROGS:
+            return True
+    return False
+
+
+def _git_env_hole(command, bare):
+    return bool(GIT_HOLE_RE.search(command) or GIT_HOLE_RE.search(bare) or _dollar_assign_hole(command) or _dollar_assign_hole(bare))
+
+
 # GIT_ASSIGN_RE is searched in the command without its quotes and backslashes (`G''IT_X=`, `env GIT_"CONFIG_COUNT"=1`): a GIT_
 # assignment, or the bare name of a config variable (`read GIT_CONFIG_COUNT`, `printf -v`, `export NAME`, a name in a variable).
 # GIT_HOLE_RE: ways to get such a variable in front of `git archive` without writing its name: a name built from a variable
@@ -443,9 +471,9 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
-        command = _strip_data_heredocs(command)
+        command = _strip_data_heredocs(_join_continuations(command))
         bare = re.sub(r"[\\'\"]", "", command)  # `sou''rce f`, `B"ASH_ENV=f"`: the keywords hide behind quotes too
-        git_env = bool(GIT_ASSIGN_RE.search(bare) or GIT_HOLE_RE.search(command) or GIT_HOLE_RE.search(bare))
+        git_env = bool(GIT_ASSIGN_RE.search(bare) or _git_env_hole(command, bare))
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -583,9 +611,59 @@ def _strip_heredocs(command):
 FD_REDIRECT_RE = re.compile(r"(?<![\w$./-])\d+(?=[<>])")
 
 
+def _strip_data_heredocs_for_writes(command):
+    """Like _strip_heredocs, but a body that a shell runs stays, so the writes in it are checked: a body that goes to a
+    shell (`ssh host <<'E'`, `source /dev/stdin <<'E'`, `cat <<'E' | sh`, see _body_is_data), and a body with an unquoted
+    delimiter that has a $(...) or a backtick in it (the shell runs those whoever reads the rest). The end marker line is
+    never kept. Fail closed: a body that is kept is parsed as commands, so a write in it that cannot be resolved is refused."""
+    lines, out, i = command.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        data = _body_is_data(line)
+        for dash, word, quoted in _line_heredocs(line):
+            body = []
+            while i < len(lines):
+                body.append(lines[i])
+                i += 1
+                if (body[-1].lstrip("\t") if dash else body[-1]) == word:
+                    break
+            if not data or (not quoted and any("$(" in b or "`" in b for b in body)):
+                out.extend(body[:-1])
+    return "\n".join(out)
+
+
+def _join_continuations(command):
+    """The command as the shell reads it: a line that ends with an ODD number of backslashes continues on the next line
+    (`true; \\<newline>git push` is `true; git push`). Here-document bodies are left alone (a quoted body keeps its backslashes,
+    and a line of it that ends with one must not swallow the end marker)."""
+    if "\\\n" not in command:
+        return command
+    lines, out, ends, buf = command.split("\n"), [], [], ""
+    for line in lines:
+        if ends:
+            out.append(line)
+            dash, word = ends[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                ends.pop(0)
+            continue
+        cur = buf + line
+        n = len(cur) - len(cur.rstrip("\\"))
+        if n % 2:
+            buf = cur[:-1]
+            continue
+        buf = ""
+        out.append(cur)
+        ends.extend((d, w) for d, w, _q in _line_heredocs(cur))
+    if buf:
+        out.append(buf)
+    return "\n".join(out)
+
+
 def _simple_commands(command, stripped=False):
     """[[token, ...], ...]: the command split at ; & && | || ( ) and newlines. STRIPPED: the here-document bodies are gone already."""
-    text = (command if stripped else _strip_heredocs(command)).replace("\n", " ; ")
+    text = (command if stripped else _strip_data_heredocs_for_writes(command)).replace("\n", " ; ")
     text = FD_REDIRECT_RE.sub(" ", text)  # `2>/dev/null`: the 2 is the file descriptor of the redirection, not a word
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -824,7 +902,7 @@ def _assigned_values(scan, text):
 def resolve_variables(command):
     """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
     there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
-    text = _strip_heredocs(command)
+    text = _strip_data_heredocs_for_writes(command)
     if "$" not in text or re.search(r"(?<![\w$-])IFS(?![A-Za-z0-9_])", text):  # IFS: an unquoted $W is split into words
         return command
     scan = _VarScan(text)
@@ -1107,6 +1185,7 @@ def write_targets(command, _depth=0, _stripped=False):
 def check_write_targets(command, root, allowed, cwd):
     """None if every write the command makes stays inside the repository (and the task's paths
     when given; temporary folders are always fine), else a reason."""
+    command = _join_continuations(command)
     resolved = resolve_variables(command)
     targets = write_targets(resolved, _stripped=resolved is not command)
     if targets is None:
@@ -1602,7 +1681,7 @@ def hook_main(mode, argv):
     cwd = data.get("cwd") or root or os.getcwd()
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
-        command = tin.get("command", "")
+        command = _join_continuations(tin.get("command", ""))  # what the shell reads: every check sees the joined lines
         reason = check_command(command, apply_ok=lambda: scratch_applies(command, root, allowed, cwd)) or check_write_targets(
             command, root, allowed, cwd)
         if not reason and "--strict-destructive" in argv:
