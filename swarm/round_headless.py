@@ -368,7 +368,7 @@ _QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
 # a key name may carry a prefix: client_secret, access_token, db_password, x-api-key
 _KEY_PREFIX = r"[A-Za-z0-9_-]{0,30}?"
 _SECRET_WORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key)"
-# sk-/pk_ are left alone inside a path (`/home/u/sk-notes`), but not right after `://` (a key as the URL's user); the
+# sk-/pk_ are left alone inside a path (`/opt/notes/sk-notes`), but not right after `://` (a key as the URL's user); the
 # vendor prefixes (ghp, gho, xox?, AKIA, AIza) are masked wherever they stand, a URL's user part and a path included.
 _KEYLIKE = re.compile(r"(?i)\b(?:(?:(?<![/.])|(?<=://))(?:sk|pk)[-_]|ghp|gho|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}|"
                       r"\b[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z_]*=\S+|"
