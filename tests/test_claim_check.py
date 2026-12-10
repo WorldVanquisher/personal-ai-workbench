@@ -428,6 +428,29 @@ class ReviewGaps(Repo):
         notes = [d for d in res[0]["details"] if "put back to the parent's version the tests fail" in d]
         self.assertTrue(notes and "an import error" in notes[0], res)  # ImportError: cannot import name 'mul'
         self.assertNotIn("ModuleNotFoundError", json.dumps(res))
+        # the file is not new, so it is not said to be; the note names what is missing instead
+        self.assertIn("an import error: cannot import name 'mul' from calc: the name is not in the parent's version",
+                      notes[0])
+        self.assertNotIn("the product file is new", json.dumps(res))
+
+    def test_the_import_error_note_names_the_kind_of_import_error(self):
+        # unittest's loader prints "ImportError: Failed to import test module" for both kinds; the last error decides
+        loader = "ImportError: Failed to import test module: test_x\nTraceback (most recent call last):\n"
+        missing = loader + "ModuleNotFoundError: No module named 'extra'\n"
+        self.assertEqual(cc.import_error_note(missing, ["extra.py"]),
+                         " (an import error: the product file is new in this commit)")
+        self.assertEqual(cc.import_error_note(loader + "ModuleNotFoundError: No module named 'pkg.extra'\n",
+                                              ["pkg/extra/__init__.py"]),
+                         " (an import error: the product file is new in this commit)")
+        # a module that is not one of the commit's new files: not said to be one
+        self.assertEqual(cc.import_error_note(missing, ["calc.py"]), " (an import error: no module named 'extra')")
+        self.assertEqual(cc.import_error_note(missing, []), " (an import error: no module named 'extra')")
+        name = loader + "ImportError: cannot import name 'mul' from 'calc' (/opt/copy/calc.py)\n"
+        self.assertEqual(cc.import_error_note(name, ["calc.py"]),
+                         " (an import error: cannot import name 'mul' from calc: the name is not in the parent's "
+                         "version)")
+        self.assertEqual(cc.import_error_note(loader + "ImportError: something else\n", []), " (an import error)")
+        self.assertEqual(cc.import_error_note("AssertionError: 1 != 2\n", ["extra.py"]), "")
 
     def test_a_root_commit_has_nothing_to_compare_with(self):  # E23
         self.commit("root", **{"calc.py": CALC, "test_calc.py": GUARD})

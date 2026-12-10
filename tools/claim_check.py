@@ -451,10 +451,12 @@ def check_commit(repo, c, opts, work):
                 if last:
                     notes.append("last line: " + last[0][:160])
             elif product:
+                new = []  # the product files the parent does not have
                 for p in product:
                     parent = git(repo, "show", "%s:%s" % (c["parent"], p), check=False)
                     target = os.path.join(copy, p)
                     if parent is None:
+                        new.append(p)
                         if os.path.exists(target):
                             os.remove(target)
                     else:
@@ -469,8 +471,7 @@ def check_commit(repo, c, opts, work):
                 elif rc2 is None:
                     notes.append("with %s put back the tests timed out (%ss)" % (names, opts["timeout"]))
                 else:
-                    kind = " (an import error: the product file is new in this commit)" if re.search(
-                        r"ImportError|ModuleNotFoundError", tail2[-600:]) else ""
+                    kind = import_error_note(tail2[-600:], new)
                     verified.append("with %s put back to the parent's version the tests fail (exit %d)%s" % (
                         names, rc2, kind))
                     touched = touched_tests(repo, c, tests)
@@ -514,6 +515,28 @@ def check_commit(repo, c, opts, work):
     res["details"] = verified + contradictions + [n for n in notes]
     res["contradictions"] = contradictions
     return res
+
+
+def import_error_note(tail, new):
+    """What the output TAIL of the tests run with the product files put back says about an import error, as a note
+    to append ('' when there is none). NEW: the product files the parent does not have. unittest's loader prints
+    "ImportError: Failed to import test module" for every kind, so the kind is read from the error under it: a module
+    that is missing is called a new product file only when it is one of NEW (pkg.mod: pkg/mod.py or
+    pkg/mod/__init__.py); a name that cannot be imported from a module that is there is said to be just that."""
+    m = re.search(r"ModuleNotFoundError: No module named '([\w.]+)'", tail)
+    if m:
+        stem = m.group(1).replace(".", "/")
+        files = (stem + ".py", stem + "/__init__.py")
+        if any(p in files or p.endswith(tuple("/" + f for f in files)) for p in new):
+            return " (an import error: the product file is new in this commit)"
+        return " (an import error: no module named '%s')" % m.group(1)
+    m = re.search(r"cannot import name '(\w+)'(?: from '([\w.]+)')?", tail)
+    if m:
+        return " (an import error: cannot import name '%s'%s: the name is not in the parent's version)" % (
+            m.group(1), " from " + m.group(2) if m.group(2) else "")
+    if re.search(r"ImportError|ModuleNotFoundError", tail):
+        return " (an import error)"
+    return ""
 
 
 def run_range(repo, rng, opts):
