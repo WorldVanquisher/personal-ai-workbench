@@ -424,7 +424,7 @@ class Live(unittest.TestCase):
 
     def rework_after_final(self, kind):
         _tp.seal_fixture(self.ln, "cp-final")
-        self.start(busy_after_submit=60)
+        self.start_held()  # busy until the test ends: no 60 s window to outlast
         self.assertEqual(self.send("rework: three review findings, one Block each", kind=kind), 0, self.lines)
         self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
         code, out, err = self.pause()
@@ -447,7 +447,7 @@ class Live(unittest.TestCase):
         d["sealed_at"] = "2099-01-01T00:00:00Z"  # sealed after the message below
         with open(seal, "w", encoding="utf-8") as f:
             json.dump(d, f)
-        self.start(busy_after_submit=60)
+        self.start_held()  # busy until the test ends: no 60 s window to outlast
         self.assertEqual(self.send("write the final checkpoint"), 0, self.lines)
         self.assertTrue(self.wait_until(lambda: self.row()["state"] == "running"), self.row())
         self.assertEqual(self.pause()[0], 0)
