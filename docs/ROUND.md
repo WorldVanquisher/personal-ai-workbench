@@ -468,6 +468,11 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   not inside a command substitution; `git archive ... | tar -x [-f -] -C LITERAL` before a scratch-copy `git apply` (a `cd` below the
   unpacked folder is not followed); in `A && W=/literal && cmd $W` the assignment holds for the rest of that `&&` chain (not after `;`,
   `||`, `&`, nor in `if` or a subshell); `W=$PWD` holds the folder the guard tracked there (literal `cd` steps; otherwise not trusted).
+  Refused since PAIR13: `cd X; W=$PWD` (after `;` or a newline the cd may have failed: `$PWD` counts only when every `cd` before it
+  is joined to it by `&&`, as in `cd X && W=$PWD && cat > $W/f`); git with `-p`/`--paginate`, or in a command that names `GIT_PAGER`
+  or `PAGER` (a pager is a program; `GIT_PAGER=cat`, an empty value and `--no-pager` are fine); the files of `sed`'s `w`/`W` and of
+  `s///w`, of `find -fprint`/`-fprint0`/`-fprintf`/`-fls`, of `diff --output=`, `sdiff -o` and git's `--output=` are write targets
+  like any other; `sed`'s `e` command and `s///e` (they run a program) are refused, `sed -f FILE` (a script the guard cannot read) when the task has paths.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the

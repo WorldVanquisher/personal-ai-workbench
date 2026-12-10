@@ -365,6 +365,10 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   的 `find`、不带 `-i` 的 `sed`），且不在命令替换里；临时副本 `git apply` 之前的 `git archive ... | tar -x [-f -] -C 字面路径`（之后 `cd`
   进解包目录的子目录就不再跟踪）；`A && W=/字面 && cmd $W` 里的赋值在这条 `&&` 链剩下的部分有效（`;`、`||`、`&` 之后，`if`、子 shell 里不算）；
   `W=$PWD` 取守卫在那一处跟踪到的目录（只认字面 `cd`，否则不信）。
+  PAIR13 起拒绝：`cd X; W=$PWD`（`;` 或换行之后 cd 可能失败了：只有它前面的每个 `cd` 都用 `&&` 连到赋值时才认 `$PWD`，比如
+  `cd X && W=$PWD && cat > $W/f`）；带 `-p`/`--paginate` 的 git，或命令里出现 `GIT_PAGER`、`PAGER` 时的 git（分页器是一个程序；
+  `GIT_PAGER=cat`、空值和 `--no-pager` 可以）；`sed` 的 `w`/`W` 和 `s///w`、`find -fprint`/`-fprint0`/`-fprintf`/`-fls`、`diff --output=`、
+  `sdiff -o`、git 的 `--output=` 写的文件照写目标规则查；`sed` 的 `e` 命令和 `s///e`（执行程序）一律拒绝，`sed -f 文件`（守卫读不到脚本）在任务有 paths 时拒绝。
 - 在 LANES.toml 里没有定义的 lane，仍然会得到针对它的 handoff 和 work 文件夹（已存在的那些）的 `--add-dir`。
 - 对于在 LANES.toml 里定义的 lane（R7）：它的 `add_dirs` 中每个存在的目录都会作为 `claude --add-dir DIR` 传入
   （默认：这条 lane 的 handoff 和 work 文件夹），这样 worker 写 handoff 时就不会遇到 "Read outside the
