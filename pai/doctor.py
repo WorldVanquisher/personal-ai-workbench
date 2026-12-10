@@ -223,8 +223,7 @@ def check_config(r, path, only=None):
 BROAD_ALLOW_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
 # O14: the read-only rules every headless run allows besides the owner's. Copied from swarm/round_headless.DEFAULT_ALLOW
 # (named in a hint only); tests/test_doctor_headless.py keeps the two equal.
-DEFAULT_ALLOW_RULES = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
-                       "Bash(git show:*)")
+DEFAULT_ALLOW_RULES = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)")
 
 
 def _rule_shape_ok(x):

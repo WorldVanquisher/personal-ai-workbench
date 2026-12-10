@@ -13,8 +13,8 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   guard    always on: the same hooks as an interactive launch (swarm/round_guard.py); --no-guard is refused
   budget   required: --max-budget-usd, or `max_budget_usd` under [headless] in round.toml; passed to claude, which
            stops the run when it is reached. A budget is the owner's decision (manual §6)
-  allow    by default only the read-only rules of DEFAULT_ALLOW (O14: git apply --check, git status, git diff, git log,
-           git show), after the owner's. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a
+  allow    by default only the read-only rules of DEFAULT_ALLOW (O14: git apply --check, git status, git log, git show;
+           not git diff, which reads any file), after the owner's. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a
            lane may be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
            [headless] allowed_tools in round.toml; a rule that allows every command is refused; a default that a deny
            rule covers is marked in the preview (deny wins)
@@ -629,8 +629,9 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
 # 12-08 runs claude's permission layer refused mostly `git apply --check`, and a lane handed in a patch that did not apply.
 # Only commands that read: nothing that writes, commits, pushes or reaches the network. The guard hooks still judge each
 # call (an allow rule only skips claude's prompt). A deny rule (built-in or round.toml) still wins; the preview marks it.
-DEFAULT_ALLOW = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
-                 "Bash(git show:*)")
+# Not `git diff`: with a path outside the repository (or --no-index) it prints any file this user can read, for example
+# a key file outside the worktree, and the guard does not judge reads (wisoallowrev F2). log and show read objects only.
+DEFAULT_ALLOW = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)")
 
 
 def headless_of(cfg):
