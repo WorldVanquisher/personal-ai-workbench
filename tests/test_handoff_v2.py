@@ -356,5 +356,86 @@ class V2(unittest.TestCase):
         self.assertIn("HANDOFF.md changed after sealing", state["problems"])
 
 
+class QueueItemFor(unittest.TestCase):
+    """_queue_item_for: which queue checkpoint a cp-<X> folder stands for (letters, numbers, cp-final)."""
+
+    DOC = {"checkpoints": ["Q-001", "Q-002", "Q-003"]}
+
+    def test_letters_count_from_a_in_either_case(self):
+        self.assertEqual(handoff._queue_item_for(self.DOC, "cp-A"), "Q-001")
+        self.assertEqual(handoff._queue_item_for(self.DOC, "cp-c"), "Q-003")
+        self.assertIsNone(handoff._queue_item_for(self.DOC, "cp-D"))
+
+    def test_numbers_count_from_one_and_zero_is_unknown(self):
+        self.assertEqual(handoff._queue_item_for(self.DOC, "cp-1"), "Q-001")
+        self.assertEqual(handoff._queue_item_for(self.DOC, "cp-3"), "Q-003")
+        self.assertIsNone(handoff._queue_item_for(self.DOC, "cp-4"))
+        self.assertIsNone(handoff._queue_item_for(self.DOC, "cp-0"))
+
+    def test_final_is_the_last_and_other_names_are_unknown(self):
+        self.assertEqual(handoff._queue_item_for(self.DOC, "cp-final"), "Q-003")
+        for name in ("cp-AB", "cp-x1", "cp-", "cp-Final"):
+            self.assertIsNone(handoff._queue_item_for(self.DOC, name), name)
+
+    def test_a_queue_without_checkpoints_tells_nothing(self):
+        for doc in ({}, {"checkpoints": []}, {"checkpoints": None}):
+            self.assertIsNone(handoff._queue_item_for(doc, "cp-final"), doc)
+            self.assertIsNone(handoff._queue_item_for(doc, "cp-A"), doc)
+
+
+class Metadata(unittest.TestCase):
+    """_metadata: the front matter rules of v1 and v2 handoffs, without going through `handoff new`."""
+
+    def fm(self, **fields):
+        return "---\n" + "".join("%s: %s\n" % kv for kv in fields.items()) + "---\n\nbody\n"
+
+    V2 = {"format": "pai-handoff/2", "status": "draft", "approved": "false", "project": "pai",
+          "round": "R9", "lane": "docs", "checkpoint": "cp-A"}
+
+    def test_v2_task_defaults_to_round_lane_checkpoint(self):
+        meta = handoff._metadata(self.fm(**self.V2))
+        self.assertEqual(meta["version"], "2")
+        self.assertEqual(meta["task"], "R9/docs/cp-A")
+        without_lane = dict(self.V2)
+        del without_lane["lane"]
+        self.assertEqual(handoff._metadata(self.fm(**without_lane))["task"], "R9/?/cp-A")
+
+    def test_v2_names_may_be_unknown_but_not_paths(self):
+        self.assertEqual(handoff._metadata(self.fm(**dict(self.V2, lane="UNKNOWN")))["lane"], "UNKNOWN")
+        for key in ("round", "lane", "checkpoint"):
+            with self.assertRaisesRegex(ValueError, "invalid %s metadata" % key):
+                handoff._metadata(self.fm(**dict(self.V2, **{key: "../x"})))
+
+    def test_v2_status_task_and_created_are_checked(self):
+        with self.assertRaisesRegex(ValueError, "invalid status"):
+            handoff._metadata(self.fm(**dict(self.V2, status="done")))
+        with self.assertRaisesRegex(ValueError, "invalid task"):
+            handoff._metadata(self.fm(**dict(self.V2, task="a/b")))
+        with self.assertRaisesRegex(ValueError, "invalid created"):
+            handoff._metadata(self.fm(**dict(self.V2, created="2026-12-10 07:00:00")))
+        with self.assertRaises(ValueError):  # the right shape but not a real time
+            handoff._metadata(self.fm(**dict(self.V2, created="2026-13-10T07:00:00Z")))
+        self.assertNotIn("created", handoff._metadata(self.fm(**self.V2)))  # optional in v2
+
+    def test_unknown_format_project_and_approved_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "unknown handoff format"):
+            handoff._metadata(self.fm(**dict(self.V2, format="pai-handoff/3")))
+        with self.assertRaisesRegex(ValueError, "invalid project"):
+            handoff._metadata(self.fm(**dict(self.V2, project="PAI")))
+        with self.assertRaisesRegex(ValueError, "invalid approved"):
+            handoff._metadata(self.fm(**dict(self.V2, approved="yes")))
+
+    def test_v1_needs_task_status_and_created(self):
+        v1 = {"project": "pai", "approved": "false", "task": "PAI-1", "status": "draft",
+              "created": "2026-12-10T12:00:00Z"}
+        self.assertEqual(handoff._metadata(self.fm(**v1))["version"], "1")
+        with self.assertRaisesRegex(ValueError, "invalid status"):
+            handoff._metadata(self.fm(**dict(v1, status="sealed")))  # a v2-only status
+        with self.assertRaisesRegex(ValueError, "invalid task"):
+            handoff._metadata(self.fm(**{k: v for k, v in v1.items() if k != "task"}))
+        with self.assertRaisesRegex(ValueError, "invalid created"):
+            handoff._metadata(self.fm(**{k: v for k, v in v1.items() if k != "created"}))
+
+
 if __name__ == "__main__":
     unittest.main()
