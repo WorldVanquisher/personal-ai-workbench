@@ -137,7 +137,7 @@ class BudgetPause(L2Fixture):
         self.assertEqual(json.loads(out)["total_usd"], 0.35)
 
     def test_a_bad_line_is_said_and_ignored(self):
-        for bad in ('"5"', "0", "-1", "true", "0.005", "5000000"):  # the last two: outside what `pai doctor` accepts
+        for bad in ('"5"', "0", "-1", "true", "nan", "inf", "0.005", "5000000"):  # the last two: outside what `pai doctor` accepts
             cfg = self.config("pause_at_usd = %s" % bad)
             code, out, err = self.run_to(cfg, 5.0, resume=False)
             self.assertEqual(code, 0, out + err)
@@ -154,6 +154,25 @@ class BudgetPause(L2Fixture):
                 doctor_ok = not config.check_round("[budget]\npause_at_usd = %s\n" % v)
                 runtime_ok = round_collect.pause_line({"budget": {"pause_at_usd": float(v)}})[0] is not None
                 self.assertEqual(doctor_ok, runtime_ok)
+
+    def test_doctor_and_the_round_agree_on_raw_toml_values_that_are_not_plain_numbers(self):
+        # the TOML text goes through the round's own loader (round.load_config), not float(): a string, a bool,
+        # nan and inf reach pause_line as TOML gives them, and both sides must say the same thing about each
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        from pai import config  # noqa: E402
+        import round_collect  # noqa: E402
+        cases = (('"5"', False), ("true", False), ("false", False), ("nan", False), ("inf", False), ("+inf", False),
+                 ("-inf", False), ("-nan", False), ('"nan"', False), ("[5]", False), ("1000000.01", False),
+                 ("0.0099", False), ("5", True), ("5.0", True), ("1e6", True), ("0.01", True), ("1_000", True))
+        for raw, accepted in cases:
+            with self.subTest(pause_at_usd=raw):
+                text = "[budget]\npause_at_usd = %s\n" % raw
+                doctor_ok = not config.check_round(text)
+                cfg, _ = rnd.load_config(self.config("pause_at_usd = %s" % raw))
+                line, problem = round_collect.pause_line(cfg)
+                self.assertEqual(doctor_ok, accepted)
+                self.assertEqual(line is not None, accepted)
+                self.assertEqual(problem is None, accepted)  # a rejected value is said, not silently dropped
 
     def test_resume_says_when_the_total_is_already_over_a_line_that_never_fired(self):
         cfg = self.config("pause_at_usd = 0.3")
