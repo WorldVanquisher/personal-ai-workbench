@@ -90,7 +90,8 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   in 200 seconds during review. <!-- b273caa a674125 -->
 - `pai next` (and `rc up`): a handed-off note whose continuation was already used by `pai run --continue` and that was
   then put back to `status: todo` by hand is no longer sent back to `pai run --continue`, which refuses it. The message
-  says the note was already continued in that run and that `handed_off_from` has to be removed to queue it again.
+  says the note was already continued in that run, and that both `handed_off_from` and the `## Continuation from`
+  section (down to its `<!-- pai-continuation` line) have to be removed from the note to queue it again.
   <!-- 745a3a4 -->
 - A task record of `pai-swarm` that does not parse is read again only while the file is younger than 2 seconds; an old
   broken record is skipped at once instead of making every listing wait about 0.8 s at that file. <!-- 4bb29c5 -->
