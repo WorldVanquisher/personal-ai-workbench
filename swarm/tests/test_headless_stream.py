@@ -169,6 +169,55 @@ class Run(L2Fixture):
         self.assertTrue(json.loads(out)["lanes"][0]["headless"]["beat"]["quiet"], out)
         p.wait(timeout=30)
 
+    def test_an_old_json_record_is_read_by_status_between_runs_and_while_one_holds_the_lane(self):
+        # a run from before stream-json left <run>.json (one result object) and its records point at it; status must
+        # still read the lane, and a heartbeat whose output is such a file is a heartbeat like any other
+        self.behave(cost=0.4)
+        code, out, err = self.go()
+        self.assertEqual(code, 0, out + err)
+        ln = self.lane()
+        new = ln["events"][-1]["output"]
+        old = new[:-len(".jsonl")] + ".json"
+        with open(old, "w", encoding="utf-8") as f:
+            json.dump({"type": "result", "subtype": "success", "is_error": False, "session_id": "s-old",
+                       "total_cost_usd": 0.4, "num_turns": 2}, f)
+        os.remove(new)
+        r = rnd.load_round(self.file)
+        r["lanes"][0]["events"][-1]["output"] = old
+        rnd.write_round(self.file, r)
+        beat = round_headless.beat_path(ln)
+        with open(beat, encoding="utf-8") as f:
+            rec = json.load(f)
+        self.assertIsNotNone(rec["ended_at"])
+        rec["output"] = old
+        with open(beat, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        for extra in ((), ("--json",)):
+            code, out, err = self.run_round("status", self.file, *extra)
+            self.assertEqual(code, 0, out + err)
+            self.assertNotIn("Traceback", out + err)
+        h = json.loads(out)["lanes"][0]["headless"]
+        self.assertEqual((h["running"], h["runs"], h["beat"]), (False, 1, None))
+        self.assertAlmostEqual(h["usd"], 0.4)
+        # the lane held (as a run holds it) with a heartbeat whose output is the old .json, written after the start
+        held = round_headless.lock(self.lane())
+        self.assertIsNotNone(held)
+        self.addCleanup(held.close)
+        started = time.time() - 30
+        with open(beat, "w", encoding="utf-8") as f:
+            json.dump(dict(rec, run_id="old-run", launcher_pid=os.getpid(), started_at=started, timeout_s=600,
+                           ended_at=None, output=old), f)
+        later = time.time() + 1  # newer than the .err and the handoff folder: what moved last is the old .json
+        os.utime(old, (later, later))
+        for extra in ((), ("--json",)):
+            code, out, err = self.run_round("status", self.file, *extra)
+            self.assertEqual(code, 0, out + err)
+            self.assertNotIn("heartbeat unknown", out)
+        b = json.loads(out)["lanes"][0]["headless"]
+        self.assertTrue(b["running"], out)
+        self.assertEqual((b["beat"]["ok"], b["beat"]["run_id"]), (True, "old-run"))
+        self.assertEqual(b["beat"]["last_activity_in"], os.path.basename(old))
+
 
 if __name__ == "__main__":
     unittest.main()
