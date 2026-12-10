@@ -328,5 +328,36 @@ class PathDiscoveryTests(DiscoveryTests):
         self.assertTrue(any("file identity unavailable" in x for x in issues), issues)
 
 
+class PrivacyFindings(unittest.TestCase):
+    """pai.privacy.findings (used by swarm/wtpr.py to refuse a PR body) reports every match of every rule by line,
+    rule order within a line (a session id inside a session link is reported by both rules, while scrub()
+    removes it once), leaves ordinary prose and public URLs alone, and scrub() leaves nothing it would find.
+    All values are synthetic."""
+
+    def test_findings_match_scrub_line_by_line(self):
+        from pai import privacy
+        session = "session_01" + "Ab" * 10
+        token = "ghp_" + "x1" * 18
+        text = "\n".join([
+            "Plain prose about git, Alice and https://example.com/docs.",
+            "see https://claude.ai/code/" + session + " then " + session,
+            "",
+            "export password=hunter22 and " + token,
+        ])
+        got = privacy.findings(text)
+        self.assertEqual([(n, kind) for n, kind, _ in got], [
+            (2, "Claude session link"), (2, "Claude session id"), (2, "Claude session id"),
+            (4, "GitHub token"), (4, "secret assignment")])
+        self.assertEqual(got[0][2], "https://claude.ai/code/" + session)
+        self.assertEqual(got[3][2], token)
+        clean, removals = privacy.scrub(text)
+        self.assertEqual(sorted({r["line"] for r in removals}), [2, 4])
+        self.assertEqual(privacy.findings(clean), [], "nothing findable is left after scrub")
+        self.assertNotIn(token, repr(removals), "a removal shows a masked sample, never the secret")
+        self.assertEqual(privacy.findings(None), [])
+        self.assertEqual(privacy.findings(text, rules=privacy.CREDENTIALS)[0][:2], (4, "GitHub token"),
+                         "a caller can narrow the rules")
+
+
 if __name__ == "__main__":
     unittest.main()
