@@ -7,17 +7,28 @@ import re
 import signal
 import stat
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_round_headless import FAKE  # noqa: E402
+from test_round_headless import FAKE as HEADLESS_FAKE  # noqa: E402
 from test_round_l2 import LANES, L2Fixture, read_text  # noqa: E402
 from test_round_new import needs_git, rnd  # noqa: E402
 import round_headless  # noqa: E402
 import round_wait  # noqa: E402
+
+# The stand-in of test_round_headless, plus {"hold": NAME}: after its sleep it keeps going until the file
+# $FAKE_HEADLESS/NAME exists (at most 300 s), so a test can make a run outlast a slow `pai round wait` however loaded the
+# machine is, instead of hoping a fixed sleep is long enough.
+_SLEEP = 'time.sleep(b.get("sleep", 0))\n'
+_HOLD = ('_until = time.time() + 300\n'
+         'while b.get("hold") and not os.path.exists(os.path.join(d, b["hold"])) and time.time() < _until:\n'
+         '    time.sleep(0.02)\n')
+assert HEADLESS_FAKE.count(_SLEEP) == 1, "test_round_headless.FAKE changed: put the hold back after its sleep"
+FAKE = HEADLESS_FAKE.replace(_SLEEP, _SLEEP + _HOLD)
 
 
 @needs_git
@@ -68,18 +79,44 @@ class Wait(L2Fixture):
         return self.run_round("wait", "--round-file", self.file, *extra)
 
     def detach(self, lane, **behavior):
-        """Start a background run (behaviour of the stand-in as given) and return once the stand-in has been called."""
+        """Start a background run (behaviour of the stand-in as given) and return once the stand-in has been called and
+        has read its behaviour (it writes pids.json after that), so the next detach cannot hand it another one."""
         before = self.calls()
+        read = os.path.join(self.fake, "pids.json")
+        if os.path.exists(read):
+            os.remove(read)
         self.behave(**behavior)
         code, out, err = self.go(lane, "--detach")
         self.assertEqual(code, 0, out + err)
         pid = int(re.search(r"detached pid (\d+)", out).group(1))
         self.pids.append(pid)
-        deadline = time.time() + 20
-        while time.time() < deadline and self.calls() == before:
+        deadline = time.time() + 60  # an upper bound only: the loop ends as soon as the stand-in has read its behaviour
+        while time.time() < deadline and (self.calls() == before or not os.path.exists(read)):
             time.sleep(0.02)
         self.assertGreater(self.calls(), before, "claude did not start")
+        self.assertTrue(os.path.exists(read), "claude did not read its behaviour")
         return pid
+
+    def release(self, hold):
+        """End the hold of every stand-in started with hold=`hold`."""
+        open(os.path.join(self.fake, hold), "w").close()
+
+    def release_once_wait_has_chosen(self, hold, after=0.0):
+        """Release `hold` only once `pai round wait` has settled which lanes it waits for (it asks for their live output
+        right after that), `after` seconds later. Until then the held runs are going, whatever the load."""
+        real, fired = round_wait.live_output, []
+
+        def spy(ln):
+            out = real(ln)
+            if not fired:
+                fired.append(1)
+                t = threading.Timer(after, self.release, (hold,))
+                t.start()
+                self.addCleanup(t.join)
+            return out
+        patcher = mock.patch.object(round_wait, "live_output", spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def end_background(self):
         """Every background run this test started ends before the test does: TERM to the launcher's pid, then wait for it."""
@@ -168,8 +205,9 @@ class Wait(L2Fixture):
         self.assertIn("no run is recorded", out)
 
     def test_it_waits_for_a_running_run_and_then_reports_it(self):
-        self.detach("alpha", sleep=2)
+        self.detach("alpha", hold="go")
         self.assertTrue(round_headless.running(self.lane()))
+        self.release_once_wait_has_chosen("go", after=1.0)  # the run goes on for 1 s after the wait has begun
         started = time.time()
         code, out, err = self.wait("alpha")
         self.assertEqual((code, err), (0, ""), out)
@@ -179,8 +217,9 @@ class Wait(L2Fixture):
         self.assertEqual(self.lane()["headless"]["runs"], 1)
 
     def test_no_name_waits_for_every_lane_that_is_going_and_several_names_for_those(self):
-        self.detach("alpha", sleep=3)
-        self.detach("beta", sleep=3, cost=0.5)
+        self.detach("alpha", hold="go")
+        self.detach("beta", hold="go", cost=0.5)
+        self.release_once_wait_has_chosen("go")  # both are going when the wait picks the lanes, however slow the start
         code, out, err = self.wait()
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn("lane alpha", out)
@@ -204,7 +243,7 @@ class Wait(L2Fixture):
         self.assertIn("exit 3", out)
 
     def test_the_wait_running_out_is_exit_2_and_leaves_the_run_going(self):
-        self.detach("alpha", sleep=30)
+        self.detach("alpha", hold="never")  # going until the test ends it
         started = time.time()
         code, out, err = self.wait("alpha", "--timeout", "1")
         self.assertEqual(code, 2, out + err)
@@ -235,7 +274,7 @@ class Wait(L2Fixture):
         return snap
 
     def test_wait_writes_nothing_while_a_run_goes_and_after_it_ended(self):
-        pid = self.detach("alpha", sleep=30)
+        pid = self.detach("alpha", hold="never")  # going until the test ends it
         before = self.snapshot()
         code, out, err = self.wait("alpha", "--timeout", "1")
         self.assertEqual(code, 2, out + err)
@@ -267,7 +306,7 @@ class Wait(L2Fixture):
     def test_going_follows_the_heartbeat_and_the_lock(self):
         ln = self.lane()
         self.assertFalse(round_wait.going(ln))
-        self.detach("alpha", sleep=30)
+        self.detach("alpha", hold="never")  # going until the test ends it
         self.assertTrue(round_wait.going(ln))
         held = round_headless.lock(self.lane("beta"))  # a run that holds the lock and has no heartbeat yet
         try:
