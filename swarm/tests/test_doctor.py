@@ -150,7 +150,7 @@ class Doctor(unittest.TestCase):
         self.assertEqual(set(rows.values()), {"ok", "info"})
         self.assertEqual(rows["platform"], "info")
         self.assertEqual(sorted(rows), ["backend claude", "claude", "claude login", "claude remote control", "gh",
-                                        "gh login", "git", "platform", "ps", "tmux"])
+                                        "gh login", "git", "jev ledger", "platform", "ps", "tmux"])
         self.assertIn("doctor changed nothing", self.run_cli("doctor").stdout)
 
     def test_missing_binaries_are_not_confused_with_missing_logins(self):

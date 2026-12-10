@@ -155,6 +155,43 @@ class ContextWorktree(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("is not a linked worktree", err)
 
+    def test_worktree_of_accepts_only_this_repos_worktrees(self):
+        """commands.worktree_of reads the `.git` file alone: the repository itself and its linked worktrees
+        (an absolute or a relative gitdir) are accepted, a gitdir under another repository, a sibling folder
+        whose name only starts like `.git/worktrees`, or a `.git` file without a gitdir line are refused."""
+        import os
+        import types
+        project = types.SimpleNamespace(repo=str(self.f.repo))
+        real = os.path.realpath
+        self.assertEqual(commands.worktree_of(project, str(self.f.repo)), real(str(self.f.repo)))
+        self.assertEqual(commands.worktree_of(project, str(self.wt)), real(str(self.wt)))
+        rel = Path(self.tmp.name) / "lane rel"
+        rel.mkdir()
+        (rel / ".git").write_text("gitdir: %s\n" % os.path.relpath(self.f.repo / ".git" / "worktrees" / "a", rel),
+                                  encoding="utf-8")
+        self.assertEqual(commands.worktree_of(project, str(rel)), real(str(rel)), "a relative gitdir is resolved")
+
+        def refused(gitfile_text, why):
+            d = Path(self.tmp.name) / ("x-%d" % refused.n)
+            refused.n += 1
+            d.mkdir()
+            (d / ".git").write_text(gitfile_text, encoding="utf-8")
+            with self.assertRaises(ValueError, msg=why) as cm:
+                commands.worktree_of(project, str(d))
+            self.assertIn("is not a worktree of", str(cm.exception), why)
+        refused.n = 0
+        other = Path(self.tmp.name) / "other repo" / ".git" / "worktrees" / "a"
+        other.mkdir(parents=True)
+        refused("gitdir: %s\n" % other, "a worktree of another repository")
+        lookalike = Path(str(self.f.repo / ".git" / "worktrees") + "-old") / "a"
+        lookalike.mkdir(parents=True)
+        refused("gitdir: %s\n" % lookalike, "a prefix match on the folder name is not enough")
+        refused("gitdir: %s\n" % (self.f.repo / ".git" / "worktrees"), "the worktrees folder itself is not a worktree")
+        refused("ref: refs/heads/main\n", "a .git file without a gitdir line")
+        with self.assertRaises(ValueError) as cm:
+            commands.worktree_of(project, str(Path(self.tmp.name) / "missing"))
+        self.assertIn("is not a linked worktree (no .git file)", str(cm.exception))
+
 
 class ClaudeMdSymlink(unittest.TestCase):
     """R6-COR-064/065: doctor warns about CLAUDE.md as a symbolic link with core.symlinks=false, or already

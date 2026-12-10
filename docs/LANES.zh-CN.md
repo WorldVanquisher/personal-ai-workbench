@@ -51,12 +51,23 @@ contracts = []                                       # empty: taken from AGENTS-
 | `git` | lane | 否 | `read-only`（默认：worker prompt 允许只读 git）或 `none`（prompt 写明任何 git、gh 都不运行） |
 | `permission_mode`, `model`, `effort` | lane | 否 | 给 `pai round launch` 用 |
 | `decisions_worker` | lane | 否 | implementation、testing、design 三类里，worker 可以自己决定哪几类；其余归 owner |
-| `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径。默认只有交接目录和工作目录：lane 读不到本轮的 INTAKE.md、DECISIONS.md、别的 lane 的交接，也读不到 prompt 库里的格式文件（`checkpoint.md`、`next-pr.md`、`decision-sheet.md`），需要的话在这里加上 `{state_dir}` 和 `{vault}/PAI/prompts`（守卫仍然拦截 lane 自己文件夹以外的写入；a12 F2） |
+| `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径。默认只有交接目录和工作目录：lane 读不到本轮的 INTAKE.md、DECISIONS.md、别的 lane 的交接，也读不到 prompt 库里的格式文件（`checkpoint.md`、`next-pr.md`、`decision-sheet.md`），需要的话在这里加上 `{state_dir}` 和 `{vault}/PAI/prompts`（守卫仍然拦截 lane 自己文件夹以外的写入；a12 F2）。round.toml 里 `[run] add_round_docs = true` 会给每条 lane 加上状态目录和 prompt 库（[ROUND.md](ROUND.md)） |
 | `overrides` | lane | 否 | owner 为这一轮定的临时规则，在 L2 里排在最后 |
 
 `pai round new` 会拒绝这个文件，并一次列出所有问题，情形包括：某个 scope 路径是绝对路径、含有 `..` 或反斜杠、指向 `.git`，或带有
 `{placeholder}`；`items` 不是这条 lane 前缀的完整 ID；两条 lane 共用同一个前缀；出现未知的 key（`scope.wirte` 这样的拼写错误是错误，不会被忽略）；
 `agent` 不是 claude 或 codex。
+
+### 写范围重叠（警告）
+
+两条 lane 可能写同一个文件时，`pai round new` 不拒绝，只给警告：预览里每一对条目打印一行 `warning     lanes: ...`，`--json`
+在 `lane_warnings` 里列出同样的文字，退出码不变；`--write` 也打印这些行，并照常创建轮次。
+
+会报：两条 lane 的 `scope.write` 里有同一路径，或一条的 `scope.write` 和另一条的 `scope.append_only` 里有同一路径；同一路径只是
+写法不同（`./`、重复斜杠）或只差大小写（在 Windows 和 macOS 上是同一个文件）；一条 lane 的文件夹包含另一条 lane 的路径。不报：两条
+lane 里都是 `append_only` 的条目，以及 `scope.read`。文件里的所有 lane 都参与比较，`--lane` 没选的也算。路径按文字比较：不展开
+`*`、`?`、`[`，也不跟随符号链接。所以只由通配符造成的重叠**不报**（一条 lane 写 `swarm/*.py`，另一条写
+`swarm/round.py`）：没有警告不等于两条 lane 不会撞，验收检查仍把匹配这种通配符的文件算在那条 lane 的范围内。
 
 ## 它会变成什么
 

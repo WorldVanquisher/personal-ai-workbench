@@ -575,6 +575,13 @@ class Runner:
         if a.only:
             wanted = set(a.only.split(","))
             tasks = [t for t in tasks if t.name in wanted]
+        import rc
+        # A handed-off note is todo again, but only `pai run --continue` may take it up: a run here
+        # would start it on a fresh base instead of the head it was handed off at (rc.assign_tasks).
+        for t in [t for t in tasks if rc.handed_off(t)]:
+            print("skipped: %s was handed off (%s); continue it with `pai run --continue %s`"
+                  % (t.name, rc.handed_off(t), t.name))
+        tasks = [t for t in tasks if not rc.handed_off(t)]
         tasks = tasks[: a.limit] if a.limit else tasks
         if not tasks:
             print("No tasks with status: todo in", self.tasks_dir)

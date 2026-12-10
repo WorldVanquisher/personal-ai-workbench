@@ -23,7 +23,7 @@ owner 真实演练笔记里的两个要求在这里汇合：
 ```
 
 - 文件夹以 `_` 开头，所以 `/api/round/decisions`、`pai handoff list` 和 lane 扫描不会把它当成 lane（它们只接受以字母或数字开头的名字）。
-- 针对整轮的批注（`<lane>` = `_round`）还没做：批注属于某条 lane 的某个封存 checkpoint。
+- 针对整轮的批注 `<lane>` = `_round`、`<checkpoint>` = `round`（`_notes/_round/round/…`）。它不属于任何封存交接，所以不带 `target_sha256`。
 - 用 `O_EXCL` 加 fsync 写入，和 `DECISION.json` 一样：同一秒两个人写，就是两个文件。
 
 ```markdown
@@ -47,16 +47,20 @@ via: web                     # web | file
 
 ### 1.2 批注怎么变成下一步的输入
 
-agent 从不自己去读批注。有两条路，都由人或 mastermind 发起：
+agent 从不自己去读批注。例外：lane 拿到了包含 `_notes/` 的目录时，也就是 round.toml 里设了 `[run] add_round_docs = true`，或某条 lane 的 `add_dirs` 里写了 `{state_dir}`、`{vault}` 或本轮状态目录的其他上级目录时，lane 能读 `_notes/`，所以可能在有人转给它之前就看到批注。把批注转给 worker 有两条路，都由人或 mastermind 发起：
 
-1. **续跑消息。** `pai queue restart`（以及 mastermind 的"继续"消息）会带上一段由这条 lane 未处理的批注拼成的内容：`Review notes since cp-B (3): N1 ... N2 ...`，每条带 id（文件名）和 `target_ref`。worker 在下一份交接里逐条回答（"Decisions within authority"里每个批注 id 一行），或者说明为什么不做。这是批注到达运行中会话的唯一途径，所以 mastermind 一定先看到。
+1. **续跑消息。** `pai queue restart`（以及 mastermind 的"继续"消息）会带上一段由这条 lane 未处理的批注拼成的内容：`Review notes since cp-B (3): N1 ... N2 ...`，每条带 id（文件名）和 `target_ref`。worker 在下一份交接里逐条回答（"Decisions within authority"里每个批注 id 一行），或者说明为什么不做。这是批注发到运行中会话的唯一途径；除上面的例外，mastermind 一定先看到。
 2. **下一个 Block。** 回答是"去做"的批注，变成下一个 Block 的一个条目（`pai queue add`），条目文字里写 `Source: note <id>`。这件事由 mastermind 做，不是 worker。
 
-某一步用掉一条批注后，会往 `USED.jsonl` 追加 `{"note": "<文件名>", "in": "cp-C", "at": "<UTC>"}`。在那里有一行之前，这条批注就是"未处理"。什么都不删除、不修改，所以页面始终能显示"写了、在 cp-C 里读了、回答了"。
+某一步用掉一条批注后，会往 `USED.jsonl` 追加 `{"note": "<文件名>", "in": "cp-C", "at": "<UTC>"}`。在那里有一行之前，这条批注就是"未处理"。什么都不删除、不修改，所以页面始终能显示"写了、在 cp-C 里读了、回答了"。这一行还记下批注所在的 `checkpoint`，因为两个 checkpoint 里可能有同名的批注文件（以前没有这个字段的行，对所有同名批注都算数）。
 
 已实现（NIGHT-20261201）：`pai agents notes add ROUND LANE/CP (--text T | --file F) [--target-ref ID] [--by owner|mastermind --quote WORDS] [--expect-sha SHA] [--write]` 在终端里写同样的批注（`via: file`）。不带 `--write` 是预览，会打印已封存交接的 sha；`--write` 必须带上它。署名规则同 `pai decide answer --by`：agent 会话里只能用 `--by mastermind` 加 owner 原话，原话记在 `quote:` 行并出现在续跑草稿里（问题 R7-INB-D2 = A，按推荐）。
 
 已实现（R7-INB-031）：`pai agents notes list ROUND [--lane L] [--all]` 列出没人用过的批注；`pai agents notes draft ROUND LANE [--write]` 打印，加 `--write` 时保存为 `_notes/<lane>/DRAFT-resume.txt` 和 `DRAFT-items.txt`：一份给 mastermind 的续跑消息，和下一个 Block 的条目行（`PREFIX-NNN. 第一行 (Source: note ID)`，编号接在这条 lane 最后一个条目之后；`pai queue add --from` 能直接读）；`pai agents notes done ROUND NOTE_ID --in cp-C` 追加 `USED.jsonl` 一行（每条批注只能标一次，第二次会被拒绝）。这里什么都不会自动发送：mastermind 读草稿，自己发。老板视角显示"N 条批注，M 条还没处理"。
+
+撤回批注（写错了或过时了）：`pai agents notes withdraw ROUND NOTE_ID [--reason T] [--by mastermind --quote WORDS] [--write]` 往 `USED.jsonl` 追加 `{"note", "checkpoint", "in": "withdrawn", "withdrawn": true, "by", ...}`。这条批注从草稿和计数里消失；文件保持原样，`list --all` 显示为 withdrawn。要改正一条，用 `pai agents notes add ... --replaces NOTE_ID`：同一条命令写新批注（front matter 里有 `replaces:`）并撤回旧的。只能撤回未处理的批注：某一步用过的已经被读过了。谁能撤回和谁能写是同一条规矩。旧版 PAI 把撤回的批注当作"已处理"，不会当作未处理。
+
+整轮批注：`pai agents notes add ROUND _round --text T [--write]`（不要 `--expect-sha`：没有可对的封存交接）。`pai agents notes draft ROUND _round` 用它们出草稿，条目行是 `PREFIX-NNN`，由 mastermind 分给某条 lane；lane 自己的草稿只说有几条，`pai round next` 在 stderr 写出来，老板视角计数。只能在终端里写，页面上没有它的输入框。
 
 ### 1.3 批注和 `sealed_sha256`
 
@@ -101,11 +105,11 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
 
 | 接口 | 形状 |
 | --- | --- |
-| `GET /api/round/boss?round=R` | `{format: "pai-round-boss", version: 1, round, lanes: [{lane, goal, state, checkpoint, items: {done, total}, accept: {state, reason}, todo: [{kind: handoff|proposal|decision|dialog, id, text, dir?, sha?, dialog?, command?}], notes: n, notes_open: n}], pending: n}` |
-| `GET /api/round/notes?round=R[&dir=lane/cp]` | `{format: "pai-round-notes", version: 1, notes: [{id, lane, checkpoint, target, target_ref, target_sha256, author, at, via, current: bool, used_in: null | "cp-C", text}]}` |
+| `GET /api/round/boss?round=R` | `{format: "pai-round-boss", version: 1, round, lanes: [{lane, goal, state, checkpoint, items: {done, total}, accept: {state, reason}, todo: [{kind: handoff|proposal|decision|dialog, id, text, dir?, sha?, dialog?, command?}], notes: n, notes_open: n}], pending: n, round_notes_open: n}`（lane 的 `notes` 不含已撤回的） |
+| `GET /api/round/notes?round=R[&dir=lane/cp]` | `{format: "pai-round-notes", version: 1, notes: [{id, lane, checkpoint, target, target_ref, target_sha256, author, at, via, current: bool, used_in: null | "cp-C" | "withdrawn", withdrawn: bool, replaces, replaced_by, text}]}` |
 | `POST /api/round/note` | `{dir: "lane/cp", expect_sha, text, target?, target_ref?}` → `{state: "written", id}`；和每个 POST 一样要登录、`X-PAI-CSRF` 请求头和 Host/Origin 检查；sha 不符返回 `409`，文字为空或太长返回 `400`，checkpoint 不是封存的返回 `404` |
 | `GET /api/round/ledger?round=R` | 见 3.1 |
-| `swarm/review_notes.py` | `boss(round_rec, pending, rows)`、`ledger(round_rec)`、`notes(state_dir, dir=None)`、`write_note(...)`、`open_notes`、`mark_used`、`drafts`、`write_drafts`；只用标准库 |
+| `swarm/review_notes.py` | `boss(round_rec, pending, rows)`、`ledger(round_rec)`、`notes(state_dir, dir=None)`、`write_note(...)`、`write_round_note(...)`、`open_notes`、`mark_used`、`withdraw`、`drafts`、`write_drafts`；只用标准库 |
 
 `lane.state` 是推导出来的，从不存储：`done`（最后一个 checkpoint 是 `cp-final`，或者 Totals 里没有未做的）、`working`（队列里还有未做的条目，且没有未批准的交接）、`waiting for you`（有封存未批的交接，或者有未决决定卡住它）、`no handoff yet`（没有封存的 checkpoint）、`unknown`（某个文件读不出来）。
 
@@ -117,9 +121,11 @@ agent 从不自己去读批注。有两条路，都由人或 mastermind 发起�
 
 ## 4. 已经做了什么，没做什么
 
-已做：`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
+已做：`pai round status` 在有未处理批注的 lane 下标出数量和草稿命令，`pai round next` 在它的消息旁边也写出来；`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
 
-没做：针对条目和提议的批注（格式允许，但页面现在只写交接批注）、批注自动附进 `pai round next` 或 `pai queue restart`（草稿由 mastermind 自己发；终端里写批注和 mastermind 途径见 1.2 的 `pai agents notes add`）、因为有未处理批注而拒绝或警告批准（R7-INB-D3 = 只警告：显示数量，不拦任何东西）、通知、编辑或删除批注。
+另外已做：撤回和替换未处理的批注、整轮批注（1.2 节），都在终端里。
+
+没做：针对条目和提议的批注（格式允许，但页面现在只写交接批注）、批注自动附进 `pai round next` 或 `pai queue restart`（草稿由 mastermind 自己发；终端里写批注和 mastermind 途径见 1.2 的 `pai agents notes add`）、因为有未处理批注而拒绝或警告批准（R7-INB-D3 = 只警告：显示数量，不拦任何东西）、通知、修改或删除批注文件（按设计：撤回或替换），以及在页面上写整轮批注、撤回或替换。
 
 ## 5. 要 owner 定的问题（决策单格式；按推荐，待确认）
 

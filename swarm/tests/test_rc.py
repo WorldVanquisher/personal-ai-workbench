@@ -165,6 +165,27 @@ class Startup(helpers.Fixture):
         rows, _ = self.status(m)
         self.assertEqual((rows["two"]["process"]["state"], rows["two"]["rc"]["state"]), ("no-claude", "not-running"))
 
+    def test_release_refuses_a_live_lane_and_frees_a_stopped_one(self):
+        m = self.manifest(lanes=("one", "two"))
+        self.assert_ok(self.rc("up", m, "--no-input", "--settle", "0.5"))
+        self.tmux("kill-window", "-t", "=t-run1:two")
+        p = self.rc("release", m)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("one            KEPT", p.stdout)
+        self.assertIn("two            lock released", p.stdout)
+        rows, _ = self.status(m)
+        self.assertEqual((rows["one"]["lock"], rows["two"]["lock"]), ("this run", "NOT HELD"))
+
+
+@helpers.needs_tmux
+class HandoffDraft(helpers.Fixture):
+    """The draft clips each line of evidence at 480 characters, and one line names the remote and
+    the worktree by their full paths: under a long TMPDIR the end of the worktree would be cut."""
+
+    def setUp(self):
+        helpers.short_tmpdir(self)
+        super().setUp()
+
     def test_rc_handoff_files_a_draft_with_remote_base_branch_and_worktree(self):
         pai = os.path.join(os.path.dirname(SWARM), "bin", "pai.py")
         cfg = os.path.join(self.tmp, "pai.toml")
@@ -190,17 +211,6 @@ class Startup(helpers.Fixture):
                        "worktree %s" % (self.origin, self.c0, os.path.join(self.root, "one")),
                        "lane two: Claude process running; Remote Control verified", "0 ahead of base"):
             self.assertIn(needle, text)
-
-    def test_release_refuses_a_live_lane_and_frees_a_stopped_one(self):
-        m = self.manifest(lanes=("one", "two"))
-        self.assert_ok(self.rc("up", m, "--no-input", "--settle", "0.5"))
-        self.tmux("kill-window", "-t", "=t-run1:two")
-        p = self.rc("release", m)
-        self.assertEqual(p.returncode, 1)
-        self.assertIn("one            KEPT", p.stdout)
-        self.assertIn("two            lock released", p.stdout)
-        rows, _ = self.status(m)
-        self.assertEqual((rows["one"]["lock"], rows["two"]["lock"]), ("this run", "NOT HELD"))
 
 
 @helpers.needs_tmux

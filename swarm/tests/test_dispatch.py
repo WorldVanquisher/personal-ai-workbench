@@ -12,6 +12,7 @@ Evidence kinds checked separately: process (pid), trust (prompt on screen), inpu
 not, and why), dispatch (pending/sent/delivered/unknown and its evidence) and rc."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from test_workbench import WB, PAI, needs_311, wrapper, lines, alive  # noqa: E402
+from test_workbench import WB, PAI, needs_311, lines, alive  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The settle window (PAI_DISPATCH_SETTLE: a lane must stay ready, with no trust prompt, this long
@@ -29,6 +30,37 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # test here uses a short test-local window, so it does not wait 3 s per dispatch for nothing.
 TEST_SETTLE = helpers.FAKE_SETTLE
 PRODUCTION_SETTLE = "3"
+# How long `pai run` and `pai resume` may take to start the lanes and hand them their tasks. It is only an upper bound:
+# both return as soon as no lane is still starting or being sent its task (rc.watch_startup), so on an idle machine a
+# test takes no longer than before. A short --wait (3-15 s) made pai give up before it had pasted anything when the
+# machine was loaded (E28: `(0, 0) != (1, 1)` in 3 of 3 runs at load 36-47), which is the machine, not dispatch.
+LONG_WAIT = "90"
+
+
+def tmux_fault_wrapper(bindir):
+    """bindir/tmux-fault. Only load-buffer, paste-buffer and send-keys are logged or faulted by
+    fake_tmux.py; it hands every other command to the real tmux unchanged. pai makes dozens of
+    those per command, so a shell passes them on without starting a Python for each."""
+    path = os.path.join(bindir, "tmux-fault")
+    with open(path, "w") as f:
+        f.write('#!/bin/sh\n'
+                # A gate for a lock test: while $FAKE_RC_DIR/hold-paste exists, a paste-buffer says it is
+                # held (paste-held) and waits for release-paste, however long the other commands take.
+                'for a in "$@"; do\n'
+                '    if [ "$a" = paste-buffer ] && [ -n "$FAKE_RC_DIR" ] && [ -e "$FAKE_RC_DIR/hold-paste" ]; then\n'
+                '        : > "$FAKE_RC_DIR/paste-held"\n'
+                '        n=0\n'
+                '        while [ ! -e "$FAKE_RC_DIR/release-paste" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done\n'
+                '    fi\n'
+                'done\n'
+                'fake() { exec %s %s "$@"; }\n'
+                '[ -n "$FAKE_TMUX_REAL" ] || fake "$@"\n'
+                'for a in "$@"; do\n'
+                '    case $a in load-buffer|paste-buffer|send-keys) fake "$@" ;; esac\n'
+                'done\n'
+                'exec "$FAKE_TMUX_REAL" "$@"\n' % (shlex.quote(sys.executable), shlex.quote(os.path.join(HERE, "fake_tmux.py"))))
+    os.chmod(path, 0o755)
+    return path
 
 
 class Base(WB):
@@ -36,7 +68,7 @@ class Base(WB):
         super().setUp()
         for n in ("a", "b", "c"):
             self.note("task-%s" % n, priority=9 - ord(n) + ord("a"))
-        wrapper(self.bin, "tmux-fault", "fake_tmux.py")
+        tmux_fault_wrapper(self.bin)
         self.env.update(PAI_SWARM_TMUX=os.path.join(self.bin, "tmux-fault"), FAKE_TMUX_REAL=shutil.which("tmux"),
                         PAI_DISPATCH_SETTLE=TEST_SETTLE)
         self.init()
@@ -80,7 +112,7 @@ class Base(WB):
         p = self.pai("status", "--json", env=env or None)
         return {l["lane"]: l for l in json.loads(p.stdout)["lanes"]}, p.returncode
 
-    def wait_rows(self, pred, timeout=20):
+    def wait_rows(self, pred, timeout=90):
         end = time.time() + timeout
         while True:
             rows, code = self.rows()
@@ -96,7 +128,7 @@ class AfterTrust(Base):
         # The live smoke: trust answered, RC verified, `pai resume` left the lane pending. Claude
         # Code shows "? for shortcuts" only while its footer has nothing else to show.
         self.behavior(trust=["a"], no_hint=["a"])
-        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", "4")
+        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         rows, _ = self.rows()
         self.assertEqual((rows["a"]["phase"], rows["a"]["dispatch"]["state"]), ("waiting-for-trust", "pending"))
@@ -104,7 +136,7 @@ class AfterTrust(Base):
         self.answer_trust("a")
         rows, _ = self.wait_rows(lambda r: r["a"]["rc"]["state"] == "verified")
         self.assertEqual(rows["a"]["rc"]["state"], "verified")
-        p = self.pai("resume", "--wait", "12")
+        p = self.pai("resume", "--wait", LONG_WAIT)
         out = p.stdout + p.stderr
         self.assertEqual(p.returncode, 0, out)
         got = self.received("a")
@@ -126,7 +158,7 @@ class AfterTrust(Base):
         # Codex drew its idle footer first and asked for trust 2 s later: the settle window catches it.
         self.production_settle()
         self.behavior(codex_trust_late={"a": 2.0})
-        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "6")
+        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", LONG_WAIT)
         out = p.stdout + p.stderr
         self.assertEqual(p.returncode, 1, out)
         rows, _ = self.rows()
@@ -136,7 +168,7 @@ class AfterTrust(Base):
         self.assertEqual((self.pastes("a"), self.enters("a")), (0, 0), "no keystroke reached the trust prompt")
         self.assertNotIn("[pai ", self.capture("a"))
         self.answer_trust("a")
-        p = self.pai("resume", "--wait", "12")
+        p = self.pai("resume", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         rows, _ = self.rows()
         self.assertEqual(rows["a"]["dispatch"]["state"], "delivered", rows["a"]["dispatch"])
@@ -146,7 +178,7 @@ class AfterTrust(Base):
     def test_a_trust_prompt_that_appears_after_the_paste_never_gets_enter(self):
         self.behavior(codex_trust_on_signal=["a"])
         self.faults(trust_after_paste=["a"])
-        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "8")
+        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual((self.pastes("a"), self.enters("a")), (1, 0), "Enter is never sent while trust is asked")
         rows, _ = self.rows()
@@ -175,14 +207,14 @@ class Submission(Base):
         env = {"PAI_DISPATCH_CONFIRM_SECONDS": "2"}
         self.env.update(env)
         self.faults(drop_enter=["a", "b"])
-        p = self.pai("run", "--workers", "2", "--agent", "claude", "--agent", "codex", "--yes", "--wait", "8")
+        p = self.pai("run", "--workers", "2", "--agent", "claude", "--agent", "codex", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         for lane in "ab":
             self.assertEqual((self.pastes(lane), self.enters(lane)), (1, 1))
             self.assertIn(self.tag(lane), self.capture(lane), "the pasted tag is on screen ...")
         self.assertEqual(self.received(), [], "... but nothing was submitted")
-        time.sleep(2.5)
-        rows, code = self.rows()
+        # The confirmation window (2 s) is over when pai says so, not after a fixed pause of the test's.
+        rows, code = self.wait_rows(lambda r: all(r[l]["dispatch"]["state"] == "unknown" for l in "ab"))
         self.assertEqual(code, 1)
         for lane in "ab":
             d = rows[lane]["dispatch"]
@@ -205,7 +237,7 @@ class Submission(Base):
 
     def test_killed_after_enter_before_recording_it_resumes_from_evidence_without_resending(self):
         self.faults(kill_parent_after={"a": "enter"})
-        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "8")
+        p = self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, -9, p.stdout + p.stderr)
         self.faults()
         self.assertEqual((self.pastes("a"), self.enters("a")), (1, 1))
@@ -219,7 +251,7 @@ class Submission(Base):
 
     def test_killed_after_paste_before_enter_is_unknown_never_resent_and_reconcilable(self):
         self.faults(kill_parent_after={"a": "paste"})
-        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", "8")
+        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, -9, p.stdout + p.stderr)
         self.faults()
         self.assertEqual((self.pastes("a"), self.enters("a")), (1, 0))
@@ -241,21 +273,28 @@ class Submission(Base):
 class Concurrency(Base):
     def test_concurrent_resume_and_resolution_wait_for_the_lane_lock(self):
         self.behavior(codex_trust=["a"])
-        self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", "3")
+        self.pai("run", "--workers", "1", "--agent", "codex", "--yes", "--wait", LONG_WAIT)
         self.answer_trust("a")
-        self.faults(slow_paste=4)
-        first = subprocess.Popen([sys.executable, "-B", PAI, "resume", "--wait", "15"], cwd=self.repo, env=self.env,
+        # Two more pai commands must run while the first resume still holds the lane: its paste is held
+        # until they have both been refused, however long that takes on a loaded machine.
+        hold, held, release = (os.path.join(self.ctl, n) for n in ("hold-paste", "paste-held", "release-paste"))
+        open(hold, "w").close()
+        first = subprocess.Popen([sys.executable, "-B", PAI, "resume", "--wait", LONG_WAIT], cwd=self.repo,
+                                 env=self.env,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
         try:
-            self.assertTrue(self.wait_for(lambda: self.pastes("a") == 1, timeout=20), "the first resume is pasting")
+            self.assertTrue(self.wait_for(lambda: os.path.exists(held), timeout=30),
+                            "the first resume never reached its paste (and so holds the lane)")
             second = self.pai("resume", "--wait", "2")
             self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
             self.assertIn("another", second.stdout + second.stderr)
             mark = self.pai("resume", "--lane", "a", "--mark-delivered")
             self.assertEqual(mark.returncode, 1, mark.stdout + mark.stderr)
             self.assertIn("another", mark.stdout + mark.stderr)
-            out, _ = first.communicate(timeout=60)
+            open(release, "w").close()
+            out, _ = first.communicate(timeout=180)
         finally:
+            open(release, "w").close()  # whatever happened above, nothing stays held
             if first.poll() is None:
                 first.kill()
                 first.communicate()
@@ -274,7 +313,7 @@ class Policy(Base):
         # Claude's record was last touched an hour ago (RC inconclusive), its footer shows no hint,
         # and its local input box is idle: the task goes through the local pane; RC stays unverified.
         self.behavior(stale_record=["a"], no_hint=["a"])
-        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", "10")
+        p = self.pai("run", "--workers", "1", "--agent", "claude", "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         rows, code = self.rows()
         self.assertEqual(code, 1, "not every lane is ready: RC is not verified")
@@ -289,7 +328,7 @@ class Policy(Base):
         self.production_settle()  # lane c's trust prompt appears 2 s after its first frame
         self.behavior(trust=["a"], codex_trust_late={"c": 2.0})
         p = self.pai("run", "--workers", "3", "--agent", "claude", "--agent", "codex", "--agent", "codex",
-                     "--yes", "--wait", "10")
+                     "--yes", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         rows, _ = self.rows()
         self.assertEqual({l: rows[l]["dispatch"]["state"] for l in "abc"},
@@ -298,7 +337,7 @@ class Policy(Base):
         self.assertEqual([r["lane"] for r in self.received()], ["b"])
         self.answer_trust("a")
         self.answer_trust("c")
-        p = self.pai("resume", "--wait", "15")
+        p = self.pai("resume", "--wait", LONG_WAIT)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(sorted(r["lane"] for r in self.received()), ["a", "b", "c"])
         self.assertEqual([self.pastes(l) for l in "abc"], [1, 1, 1])
@@ -317,7 +356,7 @@ class Legacy(Base):
 
     def test_records_from_an_earlier_pai_are_never_resent_and_need_evidence_to_count_as_delivered(self):
         self.behavior(codex_trust=["a"])
-        self.pai("run", "--workers", "2", "--agent", "codex", "--yes", "--no-dispatch", "--wait", "3")
+        self.pai("run", "--workers", "2", "--agent", "codex", "--yes", "--no-dispatch", "--wait", LONG_WAIT)
         # --no-dispatch is recorded in the manifest; an earlier run with dispatch on is the case here
         man = [os.path.join(r, f) for r, _, fs in os.walk(os.path.join(self.home, "workbench", "runs")) for f in fs
                if f == "manifest.json"][0]

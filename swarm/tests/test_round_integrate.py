@@ -355,5 +355,180 @@ class Integrate(RoundFixture):
             ri.load_resolutions(os.path.join(self.tmp, "missing.json"))
 
 
+@needs_git
+class IntegrateDeps(RoundFixture):
+    """a12 F10: the merged copy is an export of the base, so installed dependencies (node_modules) are not in it.
+    review.integrate_copy_dirs names the folders `--test` copies in from the main clone."""
+
+    CHECK = ('import sys\n'
+             'open("node_modules/dep/index.txt").read()\n'
+             'open("node_modules/dep/index.txt", "w").write("changed by the test\\n")\n')
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.new("--lane", "alpha")[0], 0)
+        self.r = rnd.load_round(os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json"))
+        home = os.path.join(self.tmp, "wb")
+        os.makedirs(os.path.join(home, "projects"))
+        old = os.environ.get("PAI_WORKBENCH_HOME")
+        os.environ["PAI_WORKBENCH_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("PAI_WORKBENCH_HOME") if old is None
+                        else os.environ.update(PAI_WORKBENCH_HOME=old))
+        self.toml = os.path.join(home, "projects", "widget.toml")
+        self.source = os.path.join(self.repo, "node_modules", "dep", "index.txt")  # installed, never committed
+        self.write(self.source, "installed\n")
+        self.lane_patch(diff_new("check.py", self.CHECK))
+        self.lines = []
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def lane_patch(self, text):
+        cp = os.path.join(rnd.lane(self.r, "alpha")["handoff_dir"], "cp-A")
+        self.write(os.path.join(cp, "cumulative.patch"), text)
+
+    def config(self, dirs=None):
+        body = '[project]\nname = "widget"\n[review]\n'
+        if dirs is not None:
+            body += "integrate_copy_dirs = %s\n" % json.dumps(dirs)
+        self.write(self.toml, body + '[review.checks]\ntest = ["python3", "-B", "check.py"]\n')
+
+    def run_it(self, test=True):
+        return ri.integrate(self.r, test=test, log=self.lines.append)
+
+    def test_declared_folder_is_copied_in_and_the_source_is_not_written(self):
+        self.config(["node_modules"])
+        rep = self.run_it()
+        self.assertEqual(rep["test"]["exit"], 0, self.lines)
+        self.assertEqual(self.read(os.path.join(rep["tree"], "node_modules", "dep", "index.txt")), "changed by the test\n")
+        self.assertEqual(self.read(self.source), "installed\n")  # a copy, not a link
+        got = rep["test"]["copied"]
+        self.assertEqual([(c["dir"], c["result"], c["files"]) for c in got], [("node_modules", "copied", 1)])
+        self.assertIn("node_modules", "\n".join(self.lines))
+        self.assertIn("node_modules", ri.render(self.r, rep))
+
+    def test_without_test_nothing_is_copied(self):
+        self.config(["node_modules"])
+        rep = self.run_it(test=False)
+        self.assertFalse(os.path.exists(os.path.join(rep["tree"], "node_modules")))
+
+    def test_not_configured_copies_nothing_and_names_the_setting(self):
+        self.config()
+        rep = self.run_it()
+        self.assertNotEqual(rep["test"]["exit"], 0)
+        self.assertFalse(os.path.exists(os.path.join(rep["tree"], "node_modules")))
+        self.assertIn("review.integrate_copy_dirs", "\n".join(self.lines))
+
+    def test_a_folder_missing_in_the_main_clone_is_an_error(self):
+        self.config(["web/node_modules"])
+        with self.assertRaises(rnd.RoundError) as cm:
+            self.run_it()
+        self.assertIn("web/node_modules", str(cm.exception))
+        self.assertIn(self.repo, str(cm.exception))
+
+    def test_a_folder_that_cannot_go_in_is_skipped(self):
+        self.write(os.path.join(self.repo, "web", "node_modules", "x"), "x\n")  # web/ is not in the base
+        self.lane_patch(diff_new("check.py", self.CHECK) + diff_new("vendor/kept.txt", "from the patch\n"))
+        self.write(os.path.join(self.repo, "vendor", "other.txt"), "x\n")
+        self.config(["node_modules", "web/node_modules", "vendor"])
+        rep = self.run_it()
+        self.assertEqual([c["result"] for c in rep["test"]["copied"]],
+                         ["copied", "skipped: its parent folder is not in the merged copy", "skipped: already in the merged copy"])
+        self.assertFalse(os.path.exists(os.path.join(rep["tree"], "web")))
+        self.assertEqual(os.listdir(os.path.join(rep["tree"], "vendor")), ["kept.txt"])
+
+    def test_paths_outside_the_copy_are_refused(self):
+        for bad in ("../x", "/etc", ".git", "a/.git/b", ".", "", "~/x"):
+            self.config([bad])
+            with self.assertRaises(rnd.RoundError, msg=repr(bad)) as cm:
+                self.run_it()
+            self.assertIn("integrate_copy_dirs", str(cm.exception))
+
+    def test_a_patched_link_cannot_move_the_copy_outside(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        self.write(os.path.join(self.repo, "web", "node_modules", "x"), "x\n")
+        link = ("diff --git a/web b/web\nnew file mode 120000\n--- /dev/null\n+++ b/web\n@@ -0,0 +1 @@\n+%s\n"
+                "\\ No newline at end of file\n" % outside)
+        self.lane_patch(diff_new("check.py", self.CHECK) + link)
+        self.config(["web/node_modules"])
+        with self.assertRaises(rnd.RoundError) as cm:
+            self.run_it()
+        self.assertIn("link", str(cm.exception))
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_a_patch_cannot_make_the_folder_itself_a_link(self):
+        link = ("diff --git a/node_modules b/node_modules\nnew file mode 120000\n--- /dev/null\n+++ b/node_modules\n"
+                "@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n" % os.path.join(self.repo, "node_modules"))
+        self.lane_patch(diff_new("check.py", self.CHECK) + link)
+        self.config(["node_modules"])
+        with self.assertRaises(rnd.RoundError) as cm:
+            self.run_it()
+        self.assertIn("link", str(cm.exception))
+        self.assertEqual(self.read(self.source), "installed\n")
+
+    def test_a_link_back_into_the_clone_and_a_changed_manifest_are_warned(self):
+        os.symlink(os.path.join(self.repo, "README.md"), os.path.join(self.repo, "node_modules", "back"))
+        os.symlink("dep/index.txt", os.path.join(self.repo, "node_modules", "inside"))
+        self.lane_patch(diff_new("check.py", self.CHECK) + diff_new("package.json", "{}\n"))
+        self.config(["node_modules"])
+        rep = self.run_it()
+        item = rep["test"]["copied"][0]
+        self.assertEqual(item["links_outside"], ["node_modules/back"])
+        warned = "\n".join(rep["test"]["warnings"])
+        self.assertIn("node_modules/back", warned)
+        self.assertIn("package.json", warned)
+        self.assertNotIn("node_modules/inside", warned)
+        self.assertTrue(os.path.islink(os.path.join(rep["tree"], "node_modules", "inside")))
+
+    def check_outside_warning(self, rel, outside):
+        rep = self.run_it()
+        self.assertEqual(rep["test"]["exit"], 0, self.lines)
+        self.assertEqual([c["result"] for c in rep["test"]["copied"] if c["dir"] == rel], ["copied"])  # copied all the same
+        self.assertEqual(self.read(os.path.join(rep["tree"], rel, "private.txt")), "elsewhere\n")
+        warned = rep["test"]["warnings"]
+        self.assertEqual(len(warned), 1, warned)
+        self.assertTrue(warned[0].startswith(rel + " in the main clone "), warned[0])
+        self.assertIn("outside the repository", warned[0])
+        self.assertIn(os.path.realpath(outside), warned[0])
+        self.assertEqual([x for x in self.lines if "outside the repository" in x], ["  WARNING   " + warned[0]])
+        self.assertIn("outside the repository", ri.render(self.r, rep))
+
+    def test_a_folder_that_is_a_link_to_outside_the_repository_is_warned(self):
+        outside = os.path.join(self.tmp, "elsewhere")
+        self.write(os.path.join(outside, "private.txt"), "elsewhere\n")
+        os.symlink(outside, os.path.join(self.repo, "deps"))
+        self.config(["node_modules", "deps"])
+        self.check_outside_warning("deps", outside)
+
+    def test_a_link_on_the_way_to_the_folder_that_leaves_the_repository_is_warned(self):
+        outside = os.path.join(self.tmp, "elsewhere")
+        self.write(os.path.join(outside, "sub", "private.txt"), "elsewhere\n")
+        os.makedirs(os.path.join(self.repo, "web2"))
+        os.symlink(outside, os.path.join(self.repo, "web2", "l"))
+        self.lane_patch(diff_new("check.py", self.CHECK) + diff_new("web2/l/keep", "x\n"))
+        self.config(["node_modules", "web2/l/sub"])
+        self.check_outside_warning("web2/l/sub", os.path.join(outside, "sub"))
+
+    def test_a_link_that_stays_in_the_repository_is_not_warned(self):
+        self.write(os.path.join(self.repo, "store", "private.txt"), "inside\n")
+        os.symlink("store", os.path.join(self.repo, "deps"))
+        self.config(["node_modules", "deps"])
+        rep = self.run_it()
+        self.assertEqual([c["result"] for c in rep["test"]["copied"]], ["copied", "copied"])
+        self.assertEqual(rep["test"]["warnings"], [])
+
+    def test_the_setting_is_known_to_the_project_schema(self):
+        import wbconfig
+        self.assertEqual(wbconfig.validate({"review": {"integrate_copy_dirs": ["node_modules"]}}), [])
+        self.assertTrue(wbconfig.validate({"review": {"integrate_copy_dirs": "node_modules"}}))
+
+
 if __name__ == "__main__":
     unittest.main()

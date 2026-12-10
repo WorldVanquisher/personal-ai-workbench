@@ -13,7 +13,9 @@ TOOLS = os.path.join(ROOT, "docs", "research", "tools")
 
 
 def run(script, *args):
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    # the tool makes repositories and commits in them: git's own maintenance is off (as GIT_ISOLATION in swarm/tests/helpers.py)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
+               GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false", GIT_CONFIG_KEY_1="gc.auto", GIT_CONFIG_VALUE_1="0")
     return subprocess.run([sys.executable, "-B", os.path.join(TOOLS, script), *args], capture_output=True, text=True,
                           env=env, timeout=300)
 

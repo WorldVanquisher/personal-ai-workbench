@@ -17,11 +17,15 @@ SWARM = os.path.dirname(HERE)
 for d in (SWARM, os.path.join(SWARM, "mdserver"), HERE):
     if d not in sys.path:
         sys.path.insert(0, d)
+import helpers  # noqa: E402
 import server  # noqa: E402
 import wtweb  # noqa: E402
 from test_agents_inbox import AGENTS, make_repo, write_proposal, git, rd, wr  # noqa: E402,F401
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
 
+
+@needs_git  # every class below builds a repository with a local origin in setUp
 class Base(unittest.TestCase):
     def setUp(self):
         self.t = os.path.realpath(tempfile.mkdtemp(prefix="pai-rules-web-"))
@@ -29,6 +33,7 @@ class Base(unittest.TestCase):
         self.repo, self.base = make_repo(self.t)
         origin = os.path.join(self.t, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, capture_output=True)
+        helpers.quiet_bare(origin)
         git(self.repo, "remote", "add", "origin", origin)
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "fetch", "-q", "origin")

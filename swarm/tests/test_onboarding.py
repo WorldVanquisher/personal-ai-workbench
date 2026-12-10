@@ -3,6 +3,8 @@
 The acceptance harness (tools/onboarding_acceptance.py) builds the archives and goes from a
 verified download to a first delivered task in a fresh HOME; here it runs in a temporary
 folder. `pai task new --from` imports are checked on their own."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -80,6 +82,48 @@ class MissingPai(unittest.TestCase):
         rc, _, err = self.plain_bash(hook)
         self.assertEqual(rc, 127, "exit %s; %s" % (rc, err))
         self.assertNotIn("did you mean", err)
+
+
+class SocketPath(unittest.TestCase):
+    """The acceptance run's tmux socket lives in its work folder, unless that path is too long for
+    a Unix socket: with a long TMPDIR the checks that need the tmux session (`pai run`, `pai paste`, `pai web`)
+    failed ("File name too long"); the checks that do not start tmux still passed."""
+
+    def test_a_short_work_folder_keeps_its_socket(self):
+        self.assertEqual(oa.socket_path("/tmp/w"), "/tmp/w/tmux.sock")
+
+    def test_the_run_takes_its_socket_from_socket_path(self):
+        class Asked(Exception):
+            pass
+
+        def asked(work):
+            raise Asked(work)
+
+        self.addCleanup(setattr, oa, "socket_path", oa.socket_path)
+        oa.socket_path = asked
+        with tempfile.TemporaryDirectory() as t:
+            work = os.path.join(t, "w")
+            with self.assertRaises(Asked):
+                oa.main(["--work", work])
+
+    @helpers.needs_tmux
+    def test_a_long_work_folder_gets_a_socket_tmux_can_open(self):
+        with tempfile.TemporaryDirectory() as t:
+            work = os.path.join(t, "d" * 120)
+            os.makedirs(work)
+            sock = oa.socket_path(work)
+            folder = os.path.dirname(sock)
+            self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+            self.assertLessEqual(len(os.fsencode(sock)), 100)
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700, "private")
+            env = helpers.hermetic_env()
+            self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True, env=env)
+            p = subprocess.run(["tmux", "-S", sock, "-f", os.devnull, "new-session", "-d", "sleep 30"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with contextlib.redirect_stdout(io.StringIO()):
+                oa.finish(work, sock, env, "0.0.0")
+            self.assertFalse(os.path.exists(folder), "finish() stops the server and removes the folder")
 
 
 @helpers.needs_tmux

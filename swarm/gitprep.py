@@ -26,6 +26,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 
 import wtlock
@@ -123,7 +124,7 @@ def now():
 
 
 def redact_url(url):
-    return re.sub(r"(://)[^/@\s]+@", r"\1", url or "")
+    return re.sub(r"(://)[^/?#\s]*@", r"\1", url or "")
 
 
 def canon(path):
@@ -447,10 +448,32 @@ def record_path(cdir, task_id):
                         "%s-%s.json" % (hashlib.sha256(cdir.encode()).hexdigest()[:12], task_id))
 
 
+READ_WAITS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4)  # between tries at a record that does not parse: under a second
+FRESH_FOR = 2.0  # seconds: a record file older than this that does not parse is broken, not being written
+
+
+def _now():
+    return time.time()
+
+
+def _read_json(path):
+    """The JSON of a record file. Where the disk cannot hard link, a new record is written in place
+    (_create_record), so a reader can find it empty or half written: look again a few times first, but only
+    while the file is young (FRESH_FOR): a record cut off long ago stays broken, and waiting at it would slow every
+    caller of all_records() down by the whole schedule for as long as the file lies there."""
+    for wait in READ_WAITS + (None,):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except ValueError:
+            if wait is None or _now() - os.stat(path).st_mtime > FRESH_FOR:
+                raise
+            time.sleep(wait)
+
+
 def load_record(cdir, task_id):
     try:
-        with open(record_path(cdir, task_id), encoding="utf-8") as f:
-            rec = json.load(f)
+        rec = _read_json(record_path(cdir, task_id))
     except FileNotFoundError:
         return None
     if rec.get("schema") != SCHEMA or rec.get("task_id") != task_id:
@@ -458,14 +481,34 @@ def load_record(cdir, task_id):
     return rec
 
 
+def _create_record(path, data):
+    """Create the record at path, FileExistsError if there is one. It appears complete: it is written to
+    a temporary file beside it and hard linked to its name, which never replaces a file. Where linking
+    fails (a disk without hard links) it is created and then written in place."""
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        try:
+            os.link(tmp, path)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            pass  # whatever else is wrong with the folder, the plain create below reports it
+    finally:
+        os.unlink(tmp)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(data)
+
+
 def save_record(rec, create=False):
     p = record_path(rec["repo"]["common_dir"], rec["task_id"])
     os.makedirs(os.path.dirname(p), exist_ok=True)
     data = json.dumps(rec, indent=1, sort_keys=True) + "\n"
     if create:
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(data)
+        _create_record(p, data)
         return
     tmp = "%s.%d.tmp" % (p, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
@@ -478,8 +521,7 @@ def all_records():
     for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         if fn.endswith(".json"):
             try:
-                with open(os.path.join(d, fn), encoding="utf-8") as f:
-                    rec = json.load(f)
+                rec = _read_json(os.path.join(d, fn))
                 if rec.get("schema") == SCHEMA:
                     res.append(rec)
             except (OSError, ValueError):

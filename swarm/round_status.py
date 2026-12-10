@@ -18,6 +18,11 @@ For each lane of ROUND.json:
   worktree  clean | N changed | missing
   checkpoint  the newest cp-* folder in the lane's handoff folder, and whether RESTART.md is there
   queue     the Totals of the lane's work queue (<work_dir>/queue), when there is one
+  headless  for a lane with a headless run: runs, cost, last exit; while a run goes, its heartbeat (beat_view): how long
+            it has run, how long is left of its --timeout, how long ago anything moved (the run's output and .err files,
+            the handoff folder and what lies directly in it: not the worktree), and "QUIET N min" ("QUIET N s" under a minute) when that is
+            `[headless] quiet_after_s` (default 900) or more. Read from <work_dir>/headless.beat.json, which the run
+            writes; a record that is missing or unreadable is said so. Display only: nothing is killed or stopped
 
 The trust dialog is recognised by its own wording (TRUST_MARKERS, every Claude Code version seen
 so far) together with its "No, exit" option, and only while Claude's normal input footer is NOT
@@ -27,6 +32,7 @@ instructions do) is not a trust dialog.
 import json
 import os
 import re
+import shlex
 import time
 
 import gitprep
@@ -43,6 +49,8 @@ MAIN_UI = ("esc to interrupt", "? for shortcuts", "shift+tab to cycle", "auto mo
            "bypass permissions on", "plan mode on")
 RUNNING = ("esc to interrupt",)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-_]")
+QUIET_AFTER_S = 900  # [headless] quiet_after_s in round.toml
+BEAT_SCAN_MAX = 2000  # entries of the handoff folder looked at
 CHECKPOINT_EVERY = 10  # the worker prompts seal a checkpoint about every 10 items
 STATES = ("running", "idle", "blocked-on-dialog", "owner-draft", "queued", "exited", "no-window")
 
@@ -355,7 +363,126 @@ def needs_owner(ln, kind, window):
     return {"kind": kind, "what": "a Claude Code dialog (%s): pai answers only the folder-trust dialog" % kind, "commands": [], "attach": attach}
 
 
-def lane_status(ln, tmux, procs):
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and abs(x) != float("inf")
+
+
+def quiet_after(cfg=None):
+    """(seconds, None) from `[headless] quiet_after_s` of round.toml (cfg, else the default configuration file), or
+    (900, why the setting is not used)."""
+    if cfg is None:
+        try:
+            import round as rnd
+            cfg = rnd.load_config()[0]
+        except Exception as e:  # noqa: BLE001  a status must not fail on its configuration
+            return QUIET_AFTER_S, "round.toml not read: %s" % e
+    table = (cfg or {}).get("headless")
+    if table is not None and not isinstance(table, dict):  # `headless = 5`: launch refuses it; a status must not crash on it
+        return QUIET_AFTER_S, "[headless] in round.toml is not a table: %d used" % QUIET_AFTER_S
+    v = (table or {}).get("quiet_after_s")
+    if v is None:
+        return QUIET_AFTER_S, None
+    if not _num(v) or v <= 0:
+        return QUIET_AFTER_S, "[headless] quiet_after_s %r is not a number of seconds above 0: %d used" % (v, QUIET_AFTER_S)
+    return float(v), None
+
+
+def newest_activity(paths, folder):
+    """(mtime, name) of the newest of these files and of the folder with what lies directly in it, or (None, None).
+    One level only: the lane's worktree is never walked."""
+    best = (None, None)
+    cands = [(p, os.path.basename(p)) for p in paths if p]
+    try:
+        with os.scandir(folder) as it:
+            for i, e in enumerate(it):
+                if i >= BEAT_SCAN_MAX:
+                    break
+                cands.append((e.path, e.name))
+        cands.append((folder, os.path.basename(folder.rstrip(os.sep)) or folder))  # last: a file that moved with it is named
+    except OSError:
+        pass
+    for path, name in cands:
+        try:
+            m = os.stat(path).st_mtime
+        except OSError:
+            continue
+        if best[0] is None or m > best[0]:
+            best = (m, name)
+    return best
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: it exists
+        return True
+    return True
+
+
+def beat_view(ln, now=None, quiet_s=QUIET_AFTER_S):
+    """The heartbeat of the lane's running headless run, for pai round status (call it only while a run holds the lock):
+    {"ok": True, ...} with elapsed_s, timeout_s, remaining_s (None without a timeout; negative past it), last_activity_s
+    (seconds since anything moved, counted from the start when nothing has), last_activity_in (what moved) and quiet,
+    or {"ok": False, "problem": why}. A record that says its run ended belongs to the run before: {"ok": True,
+    "between": True}."""
+    import round_headless
+    now = time.time() if now is None else now
+    path = round_headless.beat_path(ln)
+    try:
+        with open(path, encoding="utf-8") as f:
+            b = json.load(f)
+    except FileNotFoundError:
+        return {"ok": False, "problem": "no heartbeat record (%s): a run started by another pai, or before heartbeats" % path}
+    except (OSError, ValueError) as e:
+        return {"ok": False, "problem": "heartbeat record %s cannot be read: %s" % (path, e)}
+    if not isinstance(b, dict) or not _num(b.get("started_at")) or not (b.get("timeout_s") is None or _num(b.get("timeout_s"))):
+        return {"ok": False, "problem": "heartbeat record %s has no usable start time or timeout" % path}
+    if b.get("ended_at") is not None:
+        return {"ok": True, "between": True}
+    pid = b.get("launcher_pid")
+    if _num(pid) and pid > 0 and not _pid_alive(int(pid)):  # a run whose launcher is gone while the lane's lock is held is another run's record
+        return {"ok": False, "problem": "heartbeat record %s is of an earlier run (its launcher, pid %d, is gone)" % (path, pid)}
+    started = float(b["started_at"])
+    elapsed = max(0.0, now - started)
+    timeout = float(b["timeout_s"]) if b.get("timeout_s") is not None else None
+    mt, name = newest_activity([b.get("output") if isinstance(b.get("output"), str) else None,
+                                b.get("err") if isinstance(b.get("err"), str) else None], ln.get("handoff_dir") or "")
+    moved = mt is not None and mt > started
+    last = max(0.0, now - (mt if moved else started))
+    return {"ok": True, "run_id": b.get("run_id"), "elapsed_s": round(elapsed, 1), "timeout_s": timeout,
+            "grace_s": b.get("grace_s") if _num(b.get("grace_s")) else None,
+            "remaining_s": round(timeout - elapsed, 1) if timeout is not None else None,
+            "last_activity_s": round(last, 1), "last_activity_in": name if moved else None,
+            "quiet": last >= quiet_s, "quiet_after_s": quiet_s}
+
+
+def _span(sec):
+    sec = int(abs(sec))
+    return "%dh%02dm" % (sec // 3600, sec % 3600 // 60) if sec >= 3600 else "%dm%02ds" % (sec // 60, sec % 60)
+
+
+def beat_text(b):
+    """One line for status: what beat_view found."""
+    if not b.get("ok"):
+        return "heartbeat unknown: %s" % b["problem"]
+    if b.get("between"):
+        return "heartbeat: the run is starting or ending (the record is of the run before)"
+    t = "running %s" % _span(b["elapsed_s"])
+    if b["remaining_s"] is None:
+        t += ", no timeout"
+    elif b["remaining_s"] >= 0:
+        t += ", %s of --timeout left" % _span(b["remaining_s"])
+    else:
+        t += ", PAST --timeout by %s (ending: grace %s)" % (_span(b["remaining_s"]), "%gs" % b["grace_s"] if b["grace_s"] is not None else "?")
+    t += "; last activity %s ago" % _span(b["last_activity_s"]) + (" (%s)" % b["last_activity_in"] if b["last_activity_in"] else " (none since the start)")
+    if b["quiet"]:
+        t += "; QUIET %d min" % (b["last_activity_s"] // 60) if b["last_activity_s"] >= 60 else "; QUIET %d s" % b["last_activity_s"]
+    return t
+
+
+def lane_status(ln, tmux, procs, quiet_s=QUIET_AFTER_S):
     row = {"lane": ln["name"], "target": ln.get("tmux_target"), "session_name": ln.get("session_name"),
            "window": None, "state": "no-window", "why": "no tmux window %s" % ln.get("tmux_target"),
            "agent_pid": None, "agent_name": None, "name_ok": None, "guard": "-", "needs_owner": None}
@@ -400,25 +527,73 @@ def lane_status(ln, tmux, procs):
         h = ln.get("headless") or {}
         row["headless"] = {"running": round_headless.running(ln), "runs": h.get("runs", 0), "usd": h.get("usd", 0.0),
                            "unknown_cost_runs": h.get("unknown_cost_runs", 0), "last_exit": h.get("last_exit")}
+        row["headless"]["beat"] = beat_view(ln, quiet_s=quiet_s) if row["headless"]["running"] else None
     return row
 
 
-def status(r, tmux=None, proc="/proc"):
+def _scan_notes(r):
+    """({lane: open notes}, None), or ({}, why the folder could not be read). The notes are looked for where they are
+    written, the state folder (as `pai agents notes` does), not beside ROUND.json, which a copy or a moved vault changes."""
+    path = r.get("_path")
+    if not path:
+        return {}, None
+    try:
+        import review_notes
+        out = {}
+        for n in review_notes.open_notes(r.get("state_dir") or os.path.dirname(path)):
+            out[n["lane"]] = out.get(n["lane"], 0) + 1
+        return out, None
+    except Exception as e:  # noqa: BLE001  status must not break on notes, but it must not say "none" either
+        return {}, "%s: %s" % (type(e).__name__, e)
+
+
+def notes_open(r):
+    """{lane: number of open review notes} (A7, docs/REVIEW-NOTES.md): the notes nobody has marked as used. {} without a
+    state folder, and {} when it cannot be read: notes_problem(r) says which, and status prints it (pai-101 review R4)."""
+    return _scan_notes(r)[0]
+
+
+def notes_problem(r):
+    """None, or why the review notes could not be read, so that "no open notes" is not shown for "could not look"."""
+    return _scan_notes(r)[1]
+
+
+def notes_command(r, lane):
+    """The command that turns a lane's open notes into a draft: the round's folder, not its id, because
+    `pai agents notes` takes a folder or a ROUND.json."""
+    return "pai agents notes draft %s %s" % (shlex.quote(os.path.dirname(r["_path"])), lane)
+
+
+def status(r, tmux=None, proc="/proc", cfg=None):
     if tmux is None:
         import rc
         tmux = rc.Tmux(os.environ.get("PAI_ROUND_TMUX_SOCKET") or None)
     procs = processes(proc)
     import lane_l2  # R7-RUL-012: the l2 column
-    return [dict(lane_status(ln, tmux, procs), **lane_l2.status_of(r, ln)) for ln in r["lanes"]]
+    open_notes = notes_open(r)
+    quiet_s, quiet_problem = quiet_after(cfg)
+    return [dict(lane_status(ln, tmux, procs, quiet_s), quiet_problem=quiet_problem, notes_open=open_notes.get(ln["name"], 0), **lane_l2.status_of(r, ln))
+            for ln in r["lanes"]]
 
 
 def as_json(r, rows):
-    return {"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
-            "base_sha": r["base_sha"], "lanes": rows}
+    import round_pause  # A18: paused, paused_at, pending, done, resume_plan
+    return dict({"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
+                 "base_sha": r["base_sha"], "lanes": rows, "round_notes_open": notes_open(r).get("_round", 0),
+                 "review_notes_error": notes_problem(r)},
+                **round_pause.status_fields(r, rows))
 
 
 def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
+    import round_pause
+    out += round_pause.status_lines(r, rows)
+    problem = notes_problem(r)
+    if problem:
+        out.append("  review notes cannot be read, so none are counted: %s" % problem)
+    n = notes_open(r).get("_round", 0)
+    if n:
+        out.append("  %d open note(s) on the whole round: %s" % (n, notes_command(r, "_round")))
     for x in rows:
         cp = x["checkpoint"]
         out.append("  %-10s %-13s %-16s %-11s l2 %-7s guard %-3s cp %-8s queue %s" % (
@@ -430,6 +605,8 @@ def render(r, rows):
                                  ("RC on", (x.get("record") or {}).get("rc"))) if on]
         if x.get("record") and x["record"].get("status") and x["record"]["status"] != {"running": "busy"}.get(x["state"], x["state"]):
             flags.append("Claude's record: %s" % x["record"]["status"])
+        if x.get("notes_open"):
+            flags.append("%d open review note(s): %s" % (x["notes_open"], notes_command(r, x["lane"])))
         h = x.get("headless")
         if h:
             flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (
@@ -444,6 +621,10 @@ def render(r, rows):
             flags.append("no screen change for %d min" % (x["quiet_seconds"] // 60))
         if flags:
             out.append("             " + "; ".join(flags))
+        if (h or {}).get("beat"):
+            out.append("             " + beat_text(h["beat"]))
+        if h and h.get("running") and x.get("quiet_problem"):
+            out.append("             " + x["quiet_problem"])
         if x["agent_name"] and x["name_ok"] is False:
             out.append("             session name %r, expected %r" % (x["agent_name"], x["session_name"]))
         if x["state"] == "blocked-on-dialog":

@@ -152,6 +152,20 @@ class Workflow(unittest.TestCase):
         self.assertEqual(step["if"], "runner.os == 'Linux'")
         self.assertIn("python -B tools/doc_check.py --schema docs/frontmatter.schema.json", step["run"])  # R6-COR-079
 
+    def test_userspace_runs_the_git_tests_on_one_image_only(self):
+        job = self.doc["jobs"]["userspace"]
+        setups = {m["image"]: m["setup"] for m in job["strategy"]["matrix"]["include"]}
+        # one container installs git, so the tests marked "git is not installed" really run once as uid 65534 ...
+        self.assertEqual([i for i, s in setups.items() if re.search(r"\bgit\b", s)], ["debian:stable-slim"])
+        # ... and the others install python3 only: they keep showing that python3 alone is enough
+        for image in ("ubuntu:24.04", "fedora:latest", "alpine:latest"):
+            with self.subTest(image=image):
+                self.assertRegex(setups[image], r"(install|add)( -\S+| --\S+)* python3( > /dev/null)?$")
+        self.assertEqual(len(setups), 4)
+        script = (CI.parents[2] / "tools" / "ci_userspace.sh").read_text(encoding="utf-8")
+        self.assertIn("os.setuid(65534)", script)
+        self.assertIn('shutil.which("git")', script)  # the log says whether this container had git
+
     def test_the_parser_rejects_broken_yaml(self):
         for bad in ("a: 1\n\tb: 2\n", "a: 1\na: 2\n", "a:\n  b: 1\n   c: 2\n", "jobs:\n  x:\n    - a\n   - b\n"):
             with self.subTest(bad=bad), self.assertRaises(YamlError):

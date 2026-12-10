@@ -24,7 +24,7 @@ pai 的设置放在三个文件里。`pai init` 一次把三个都写好，项�
 | 2 | `$PAI_CONFIG` | `$PAI_ROUND_CONFIG`，否则 `$PAI_ROUND_HOME/round.toml` | `$PAI_WORKBENCH_HOME` |
 | 3 | `$PAI_HOME/config.toml` | `$PAI_HOME/round.toml` | `$PAI_HOME/workbench` |
 | 4 | 仓库 Git 配置里的 `pai.config` | 同处的 `pai.roundconfig` | 同处的 `pai.workbenchhome` |
-| 5 | pai checkout 旁边的 `pai.local.toml`（没有它时用 `~/.config/pai/config.toml`）；安装成包的 pai 用 `~/.config/pai/config.toml` | `~/.config/pai/round.toml` | `~/.config/pai-workbench` |
+| 5 | pai checkout 旁边的 `pai.local.toml`（没有它时用 `~/.config/pai/config.toml`）；安装成包的 pai 用 `~/.config/pai/config.toml` | `~/.config/pai/round.toml`（设了 `XDG_CONFIG_HOME` 时是 `$XDG_CONFIG_HOME/pai/round.toml`） | `~/.config/pai-workbench` |
 
 第 3、4 行是 R7 新加的：`pai init` 把第 4 行的几个 key 写进仓库自己的 Git 配置，这个仓库的每个 worktree 都共用它，所以 lane 里的 worker 不用设任何变量，就能找到同样的文件。core 命令自己就按这几行找；运行 `pai round` 或工作台命令之前，`pai` 启动器按第 3、4 行把没设的环境变量设好。`pai init --where` 打印三个文件的路径，以及每个是由哪一行决定的。
 
@@ -145,7 +145,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 
 设了 `$PAI_ROUND_HOME` 时，`trusted_root` 和 `work_root` 的默认值是 `$PAI_ROUND_HOME/workers/{round}` 和 `$PAI_ROUND_HOME/cache/{project}-{round}`。无论哪种情况，`pai init` 都会把两者明确写出来（F13）。
 
-### `[routing]`、`[routing.kinds.KIND]`、`[routing.lanes.LANE]`、`[budget]`、`[headless]`
+### `[routing]`、`[routing.kinds.KIND]`、`[routing.lanes.LANE]`、`[budget]`、`[headless]`、`[run]`
 
 | 字段 | 类型 | 默认值 | 是什么 |
 |---|---|---|---|
@@ -157,8 +157,12 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `routing.lanes.LANE.model` | 模型名 | `routing.default_model` | 这条 lane 的模型（以 LANES.toml 为准） |
 | `routing.lanes.LANE.effort` | 强度 | `routing.default_effort` | 这条 lane 的强度（以 LANES.toml 为准） |
 | `budget.jev_usd_per_mtok` | 数字，0–1000 | 0.042 | JEV 每百万 token 的价格，美元 |
+| `budget.pause_at_usd` | 数字，0.01–1000000 | 不设（关） | 本轮记下的花费到这个数（美元）就自动暂停（同 `pai round pause --write`）；同一个门槛只触发一次 |
 | `headless.max_budget_usd` | 数字，0.01–1000 | 没有：要给 `--max-budget-usd` | 一次 `pai round launch LANE --headless` 的花费上限（美元）；由 owner 定 |
-| `headless.allowed_tools` | 字符串列表 | 没有 | 无头运行的 Claude Code 放行规则，例如 `"Bash(go test:*)"`；由 owner 定；放行任意命令的规则会被拒 |
+| `headless.allowed_tools` | 字符串列表 | 没有（四条只读默认规则照样生效） | 无头运行的 Claude Code 放行规则，例如 `"Bash(go test:*)"`；由 owner 定；排在内置只读默认规则前面传（O14：`Bash(git apply --check:*)`、`Bash(git status:*)`、`Bash(git log:*)`、`Bash(git show:*)`；这里也写了的默认规则只传一次；要停掉某条默认规则就把它加进 `disallowed_tools`，预览标 `(default; also denied: no effect)`）；放行任意命令的规则会被拒；空规则、以 `-` 开头的规则也会被拒（`pai doctor` 同样报出）；同时在 deny 里、或比 deny 的 `Tool(prefix:*)` 更窄的规则不起作用（deny 优先），launch 预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)` |
+| `headless.mcp_config` | 绝对路径（或 `~/…`） | 没有：不加载任何 MCP 服务器 | 无头运行允许加载的 MCP 服务器文件（JSON，传给 `--mcp-config`）；`--strict-mcp-config` 总是开着，没有开关；文件不存在或不是 JSON 就拒绝开跑，`pai doctor` 也会报 |
+| `headless.disallowed_tools` | 字符串列表 | 没有 | **追加**到内置 20 条（和 NAS runner 相同）上的 deny 规则，每次无头运行都以 `--disallowedTools` 传；不能去掉内置的；有窗口的 launch 不受影响；不是沙箱：放行的解释器（`Bash(python3:*)`）、`git fetch`、`gh` 仍能联网 |
+| `run.add_round_docs` | true/false | false | 给 `pai round launch` 起的每条 lane 加上本轮状态目录（INTAKE.md、DECISIONS.md，连带所有 lane 的交接和批注）和 prompt 库的 `--add-dir`；守卫允许写的目录不变 |
 
 ## 工作台项目文件（`projects/NAME.toml`）
 
@@ -184,6 +188,7 @@ NAME：字母、数字、`.`、`_`、`-`；和 core、工作台用同一个项�
 | `review.checks` | 表 `NAME = [command]` | 无 | 批准过的检查；只有这些会被运行 |
 | `review.required_checks` | 列表 | 无 | `pr open` 之前总要跑的检查 |
 | `review.check_timeout_min` | 整数 | 45 | 检查运行多少分钟后被停掉 |
+| `review.integrate_copy_dirs` | 相对仓库的目录列表 | 无 | `pai round integrate --test` 从主 clone 复制进合并副本的已安装依赖（比如 `node_modules`） |
 | `review.strip_trailers` | 列表 | 无 | 从 PR 文字里去掉的 trailer key |
 | `logs.tail` | 整数 | 60 | `pai logs --tail` |
 | `agents.AGENT.mode` | 该 agent 支持的模式 | agent 的默认值 | 启动模式 |

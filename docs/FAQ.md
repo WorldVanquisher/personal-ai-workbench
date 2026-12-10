@@ -156,6 +156,10 @@ status` prints a `guard` line per lane, read from the running process, so a lane
 it says `off` and why. `pai run --no-guard` turns it off for one run; the project setting
 `run.guard = false` does so for all.
 
+When `paths:` is set, a write target has to be a literal path, except a variable that is assigned once, on a
+line of its own, to a literal absolute path (`W=/abs/dir; cp a $W/x`) and `$PWD`; `git archive` and `git apply
+--check` count as reads. The full rules are in the Guard paragraph of [ROUND.md](ROUND.md).
+
 ## 21. Which folders can a Claude lane use besides its worktree?
 
 The task notes folder (the lane reads its note there) is added with `--add-dir` for every Claude

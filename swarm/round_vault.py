@@ -33,6 +33,7 @@ import time
 
 import decide
 import round as rnd
+import round_pause
 
 BEGIN, END = "<!-- pai:managed:begin pai-vault/1 -->", "<!-- pai:managed:end -->"
 OWNER_FIELDS = {"decision/1": ("choice", "choice_note")}
@@ -222,9 +223,16 @@ def lane_facts(row, col):
             "totals": totals, "blockers": blockers, "needs_owner": bool(why), "needs_owner_why": why}
 
 
+def paused_text(rec):
+    return "**已暂停**（%s，pai round pause）：继续用 pai round resume --write。" % rec.get("paused_at")
+
+
 def lane_note(r, ln, row, col):
     f = lane_facts(row, col)
     fm = dict(f, round=r["round"], project=r["project"], branch=ln.get("branch"), worktree_state=row.get("worktree"))
+    paused = round_pause.record(r)  # A18: these keys and the line exist only while paused
+    if paused:
+        fm.update(paused=True, paused_at=paused.get("paused_at"))
     q = row.get("queue") or {}
     rows = [("状态", "%s（%s）" % (row["state"], row.get("why") or "")), ("需要 owner", "是：" + "；".join(f["needs_owner_why"])
             if f["needs_owner"] else "否"), ("当前条目", f["current_id"]), ("最近 checkpoint", f["last_cp"]),
@@ -237,8 +245,10 @@ def lane_note(r, ln, row, col):
     if col:
         rows.append(("交接核对", "sums %s · items %s · JEV %s" % (col.get("sums"), col.get("items"), col.get("jev_verdict"))))
     body = ["", BEGIN, "# %s · %s" % (r["round"], ln["name"]), "",
-            "PAI 生成（`pai round status --write-vault`）。状态在上面的 front matter 里；改了这一页，PAI 就不再覆盖它。", "",
-            "| 项 | 值 |", "|---|---|"] + ["| %s | %s |" % (k, cell(v)) for k, v in rows]
+            "PAI 生成（`pai round status --write-vault`）。状态在上面的 front matter 里；改了这一页，PAI 就不再覆盖它。", ""]
+    if paused:
+        body += [paused_text(paused), ""]
+    body += ["| 项 | 值 |", "|---|---|"] + ["| %s | %s |" % (k, cell(v)) for k, v in rows]
     if f["blockers"]:
         body += ["", "## Blockers", ""] + ["- %s" % b for b in f["blockers"]]
     body += [END, ""]
@@ -249,9 +259,15 @@ def round_note(r, facts):
     fm = {"round": r["round"], "project": r["project"], "status": r.get("status", "open"), "base": r["base_sha"],
           "lanes": len(r["lanes"]), "needs_owner": sum(1 for f in facts if f["needs_owner"]),
           "round_json": r.get("_path")}
+    paused = round_pause.record(r)  # A18: these keys and the line exist only while paused
+    if paused:
+        fm.update(paused=True, paused_at=paused.get("paused_at"))
     body = ["", BEGIN, "# %s %s" % (r["project"].upper(), r["round"]), "",
             "base `%s` · ROUND.json `%s`" % (r["base_sha"][:12], r.get("_path")), "",
-            "| lane | 状态 | 当前条目 | checkpoint | done / todo | 需要 owner |", "|---|---|---|---|---|---|"]
+            ]
+    if paused:
+        body += [paused_text(paused), ""]
+    body += ["| lane | 状态 | 当前条目 | checkpoint | done / todo | 需要 owner |", "|---|---|---|---|---|---|"]
     for f in facts:
         t = f["totals"]
         body.append("| %s | %s | %s | %s | %s | %s |" % (
@@ -354,7 +370,8 @@ def home_note(r, log):
             "## 进行中的轮次", "", "```dataview",
             'TABLE project, base, lanes, needs_owner AS "需要 owner" FROM "PAI/rounds" WHERE pai_managed = "round/1" AND status = "open"',
             "```", "", "| 轮次 | 项目 | lane | 需要 owner |", "|---|---|---|---|"]
-    body += ["| %s | %s | %s | %s |" % (L(p, fm["round"]), fm.get("project"), fm.get("lanes"), fm.get("needs_owner"))
+    body += ["| %s%s | %s | %s | %s |" % (L(p, fm["round"]), "（已暂停）" if fm.get("paused") is True else "",
+                                           fm.get("project"), fm.get("lanes"), fm.get("needs_owner"))
              for p, fm in rounds if fm.get("status") == "open"] or ["| （没有） | | | |"]
     body += ["", "## 需要 owner 处理的 lane", "", "```dataview",
              'TABLE round, status, current_id, needs_owner_why AS "原因" FROM "PAI/rounds" WHERE pai_managed = "lane/1" AND needs_owner = true',

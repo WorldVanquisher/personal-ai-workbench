@@ -412,6 +412,17 @@ def handed_off(t):
     return str(t.meta.get("handed_off_from") or "").strip()
 
 
+def continue_hint(t):
+    """What to do with a handed-off note. `pai run --continue` refuses a note whose continuation was already
+    used (`continued_marker` equals `handed_off_from`), so that note must not be sent there."""
+    mk = handed_off(t)
+    if mk and str(t.meta.get("continued_marker") or "").strip() == mk:
+        return ("it was already continued in %s; to queue it again, remove handed_off_from and the "
+                "`## Continuation from` section (down to its `<!-- pai-continuation` line) from the note" % (
+                    t.meta.get("continued_in") or "an earlier run"))
+    return "continue it with `pai run --continue %s`" % t.name
+
+
 def assign_tasks(m):
     """Bind task notes to workers: named assignments first, then the queue (todo, by
     priority) for workers without one. Returns problems."""
@@ -434,9 +445,8 @@ def assign_tasks(m):
         elif t.status != "todo":
             problems.append("lane %s: task %s has status %s, not todo" % (w.lane, w.task, t.status))
         elif handed_off(t) and not continuing:
-            problems.append("lane %s: task %s was handed off (%s); continue it from the handed-off head with "
-                            "`pai run --continue %s`, not as a new start" % (w.lane, w.task, handed_off(t),
-                                                                            handed_off(t)))
+            problems.append("lane %s: task %s was handed off (%s); %s, from the handed-off head, not as a new start"
+                            % (w.lane, w.task, handed_off(t), continue_hint(t)))
         else:
             w.note = t
             taken.add(w.task)
@@ -1364,6 +1374,25 @@ def leftover_processes(m, w):
     return found
 
 
+def read_proc_stat(pid):
+    with open("/proc/%d/stat" % int(pid)) as f:
+        return f.read()
+
+
+def exiting_or_gone(pid, start=None, read_stat=read_proc_stat):
+    """True when the recorded process is gone, a zombie, or (Linux) already inside exit: PF_EXITING is set
+    before the kernel closes its files, so tmux can see the pane's terminal close while it is still there.
+    READ_STAT(pid) gives the text of /proc/PID/stat (a test passes its own)."""
+    if not wtlock.pid_alive(pid, start):
+        return True
+    try:
+        s = read_stat(pid)
+        fields = s[s.rindex(")") + 2:].split()
+        return fields[0] in ("Z", "X") or bool(int(fields[6]) & 0x4)  # 0x4: PF_EXITING
+    except (OSError, ValueError, IndexError):
+        return not wtlock.pid_alive(pid, start)
+
+
 def cleanup_target(m, tmux, w, own, panes, table):
     """What cleanup may do for one lane, from the run's ownership record and the live tmux
     state. kind: exited | live | gone | closed | mismatched | no-record."""
@@ -1399,6 +1428,10 @@ def cleanup_target(m, tmux, w, own, panes, table):
         now = wtlock.proc_start(pid)
         if pid == rec.get("pane_pid") and now is None:  # gone, and tmux has not marked the pane dead yet
             return dict(t, kind="exiting", detail="pid %s is exiting" % pid)
+        # Between the exit and the dead mark tmux can also give no pid at all. That is the worker exiting only
+        # when the recorded process is exiting or gone; while it still runs, pid 0 is a mismatch like any other.
+        if pid == 0 and rec.get("pane_pid") and exiting_or_gone(rec["pane_pid"], rec.get("pane_start")):
+            return dict(t, kind="exiting", detail="pid %s is exiting" % rec["pane_pid"])
         if pid != rec.get("pane_pid") or (rec.get("pane_start") and str(now) != str(rec["pane_start"])):
             bad.append("the pane runs pid %s, not the recorded worker pid %s" % (pid, rec.get("pane_pid")))
     if bad:
@@ -1600,9 +1633,16 @@ def cmd_next(m, a, input_fn=input):
         for line in bad:
             log(line)
         return 1
-    queue = []
+    todo = []
     if m.tasks_dir and os.path.isdir(m.tasks_dir):
-        queue = sorted((t for t in notes.load_tasks(m.tasks_dir) if t.status == "todo"), key=lambda t: (-t.priority, t.name))
+        todo = sorted((t for t in notes.load_tasks(m.tasks_dir) if t.status == "todo"), key=lambda t: (-t.priority, t.name))
+    # A handed-off note is todo again, but a rollover starts from the base branch, not from the
+    # head it was handed off at: only `pai run --continue` may take it up (see assign_tasks).
+    queue = [t for t in todo if not handed_off(t)]
+    held = {t.name: t for t in todo if handed_off(t)}
+    for t in held.values():
+        if not a.task:
+            log("%-14s %s was handed off (%s): not taken here; %s" % ("skipped", t.name, handed_off(t), continue_hint(t)))
     taken = {rl["branch"] for rec in gitprep.all_records() for rl in rec["lanes"].values()}
     ask = sys.stdin.isatty() and not a.no_input and not a.plan  # like `rc plan`, --plan never asks
     code, chosen, rolled = 0, [], []
@@ -1612,6 +1652,10 @@ def cmd_next(m, a, input_fn=input):
         if (a.lane and w.lane not in a.lane) or w.lane not in cur:
             continue
         rec, rl = cur[w.lane]
+        if rl.get("handed_off"):  # its worktree stays on the handed-off head for the session that continues it
+            log("%-14s NOT ROLLED OVER: %s" % (w.lane, describe_handoff(rl["handed_off"])))
+            code = 1
+            continue
         mismatch = agent_mismatch(w, rl)
         if mismatch:
             log("%-14s NOT ROLLED OVER: %s" % (w.lane, mismatch[0]))
@@ -1632,7 +1676,10 @@ def cmd_next(m, a, input_fn=input):
         if a.task:
             note = next((t for t in queue if t.name == a.task), None)
             if note is None:
-                log("%-14s NOT ROLLED OVER: task %s is not a todo note in %s" % (w.lane, a.task, m.tasks_dir))
+                why_not = ("task %s was handed off (%s); %s, from the handed-off head, not as a new task"
+                           % (a.task, handed_off(held[a.task]), continue_hint(held[a.task])) if a.task in held
+                           else "task %s is not a todo note in %s" % (a.task, m.tasks_dir))
+                log("%-14s NOT ROLLED OVER: %s" % (w.lane, why_not))
                 code = 1
                 continue
         elif queue:

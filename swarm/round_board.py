@@ -48,6 +48,8 @@ def board_block(r, rows):
     out = [BEGIN, "", "生成于 %s（`pai round status --board` 或 `pai round collect --write` 会刷新这一块；块外的内容不会被改）。"
            % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "",
            "| lane | 会话名 | tmux | 状态 | worktree | checkpoint | queue | 交接目录 |", "|---|---|---|---|---|---|---|---|"]
+    if paused_lines(r):  # A18: above the table, only while paused
+        out[-2:-2] = paused_lines(r)[1:] + [""]
     for ln in r["lanes"]:
         x = rows_by.get(ln["name"])
         cp = (x or {}).get("checkpoint")
@@ -236,6 +238,15 @@ def next_steps(rows, dec):
     return steps
 
 
+def paused_lines(r):
+    """A18: what a fresh mastermind must read first while the round is paused."""
+    import round_pause
+    rec = round_pause.record(r)
+    if not rec:
+        return []
+    return ["", "**PAUSED since %s**（`pai round pause`）：owner 说继续之前不开任何新 job；继续用 `pai round resume --write`。" % rec.get("paused_at")]
+
+
 def brief(r, max_tokens=2000, rows=None):
     """(text, estimated tokens). Shrinks (fewer log lines, shorter decisions) to fit max_tokens."""
     rows = round_status.status(r) if rows is None else rows
@@ -245,7 +256,7 @@ def brief(r, max_tokens=2000, rows=None):
                "base `%s`，vault `%s`，ROUND.json `%s`，生成于 %s。" % (
                    r["base_sha"][:12], r["vault"], r.get("_path") or rnd.round_path(r["vault"], r["round"]),
                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
-               "", "## 状态（tmux + /proc + 文件，real run）", "",
+               ] + paused_lines(r) + ["", "## 状态（tmux + /proc + 文件，real run）", "",
                "| lane | 状态 | worktree | checkpoint | queue 下一条 / Totals |", "|---|---|---|---|---|"]
         for x in rows:
             cp = x.get("checkpoint")
@@ -265,7 +276,11 @@ def brief(r, max_tokens=2000, rows=None):
             out += ["", "## 集成预演（INTEGRATION.md）", ""] + integ
         logs = recent_log(r, 2, n_log) if n_log else []
         out += ["", "## 最近两天的日志（PAI/log，最后 %d 条）" % len(logs), ""] + (logs or ["（没有）"])
-        out += ["", "## 下一步", ""] + ["%d. %s" % (i, s) for i, s in enumerate(next_steps(rows, dec), 1)]
+        steps = next_steps(rows, dec)
+        if paused_lines(r):  # no launch or next suggestions while paused
+            steps = ["暂停中：等 owner 说继续，再跑 `pai round resume`（预览）和 `--write`，它按记录的顺序列出命令",
+                     "已经在跑的 lane 照常收尾：`pai round status`、`pai round collect` 核对交接"]
+        out += ["", "## 下一步", ""] + ["%d. %s" % (i, s) for i, s in enumerate(steps, 1)]
         text = "\n".join(out) + "\n"
         n = tokens(text)
         if n <= max_tokens:

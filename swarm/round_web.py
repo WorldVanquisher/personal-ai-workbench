@@ -28,6 +28,7 @@ for d in (HERE, MD_DIR):
         sys.path.insert(0, d)
 import round as rnd  # noqa: E402
 import round_board  # noqa: E402
+import round_pause  # noqa: E402
 import round_status  # noqa: E402
 import server  # noqa: E402
 
@@ -37,6 +38,15 @@ STATIC = {"/static/round.js": ("round.js", "text/javascript; charset=utf-8"),
 OPEN_GET = {"/", "/open", "/healthz", "/api/session"}
 SAFE_ROUND_FIELDS = ("round", "project", "github", "base_branch", "base_sha", "base_source", "vault_source", "trusted_root",
                      "tmux_session", "created", "status", "closed")
+
+
+def pause_of(r):
+    """What the page shows of a pause, or None while the round is not paused."""
+    rec = round_pause.record(r)
+    if not rec:
+        return None
+    return {"paused_at": rec.get("paused_at"), "mode": rec.get("mode"),
+            "resume_order": ["%s %s" % (s.get("action"), s.get("lane")) for s in rec.get("resume_plan") or []]}
 
 
 class Board:
@@ -67,13 +77,13 @@ class Board:
         return {"round": {k: r.get(k) for k in SAFE_ROUND_FIELDS}, "lanes": lanes,
                 "decisions": [{"id": d["id"], "title": d["title"], "text": d["text"], "sha": d["sha"][:12],
                                "fields": d["fields"], "sheet": os.path.relpath(d["sheet"], r["vault"])} for d in dec],
-                "collect": collect, "read_only": True}
+                "collect": collect, "pause": pause_of(r), "read_only": True}
 
     def status(self, q, sid):
         r = self.load()
         rows = round_status.status(r, tmux=self.tmux)
         keep = ("lane", "state", "why", "dialog", "draft_chars", "window", "target", "worktree", "agent_name", "name_ok", "queue")
-        return {"lanes": [dict({k: x.get(k) for k in keep},
+        return {"pause": pause_of(r), "lanes": [dict({k: x.get(k) for k in keep},
                                checkpoint=(x.get("checkpoint") or {}).get("name"),
                                restart=bool((x.get("checkpoint") or {}).get("restart"))) for x in rows]}
 

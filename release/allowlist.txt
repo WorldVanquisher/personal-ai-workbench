@@ -56,6 +56,7 @@ swarm/agents.py
 swarm/cards.py
 swarm/console.py
 swarm/continuation.py
+swarm/squash_base.py
 swarm/transfer.py
 swarm/dispatch.py
 swarm/doctor.py
@@ -157,6 +158,8 @@ docs/AGENTS-PLAN.zh-CN.md
 docs/agents-split.schema.json
 # R7 rules lane (RUL) Block C: pai round stop.
 swarm/round_stop.py
+# A18: pai round pause / resume.
+swarm/round_pause.py
 swarm/review_notes.py
 # R7 agents lane, Block B: the mastermind manual in the main clone CLAUDE.local.md (P-D4 = A; pai init calls it).
 pai/mastermind_local.py
@@ -165,6 +168,7 @@ swarm/round_answer.py
 swarm/round_metrics.py
 swarm/round_budget.py
 swarm/round_headless.py
+swarm/round_wait.py
 swarm/round_prompt.py
 swarm/round_report.py
 docs/ROUND.zh-CN.md

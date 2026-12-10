@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -178,6 +179,58 @@ class DefaultPlace(unittest.TestCase):
         with self.env(HOME=home, PAI_JEV_USAGE_LOG=os.path.join(self.tmp, "only.jsonl")):
             self.assertEqual(jev.usage_summary()["requests"], 0)
 
+
+class RouteLedger(Base):
+    """pai-101 (F15, F28): `pai round route --jev` writes the one ledger only, under the isolated home, as kind route;
+    the older file in the home folder is never written, so a request is not summed twice."""
+
+    def route(self, **extra):
+        import io
+        import round_collect
+        home = os.path.join(self.tmp, "h")
+        env = dict({k: os.environ[k] for k in ("TYPESAFE_API_KEY", "TYPESAFE_BASE_URL", "PAI_JEV_CREDENTIAL_STORE")},
+                   HOME=home, **extra)
+        ns = type("A", (), {"kind": "design", "jev": True, "text": "Rename a helper in one file"})()
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(round_collect.route_main(ns, {}, io.StringIO()), 0)
+            return os.path.join(home, ".cache", "pai-round-jev-usage.jsonl"), jev.usage_summary()
+
+    def test_at_the_default_place_one_request_is_counted_once(self):
+        old, s = self.route()
+        self.assertEqual((s["requests"], s["input_tokens"], list(s["by_kind"])), (1, 100, ["route"]))
+        self.assertFalse(os.path.exists(old), "the old file is read only")
+
+    def test_an_isolated_home_keeps_every_line_inside_it(self):
+        old, s = self.route(PAI_SWARM_HOME=os.path.join(self.tmp, "swarm"))
+        self.assertFalse(os.path.exists(os.path.dirname(old)), "nothing written under the home folder")
+        self.assertEqual(s["requests"], 1)
+
+    def test_an_explicit_round_usage_file_is_still_written(self):
+        path = os.path.join(self.tmp, "u.jsonl")
+        old, s = self.route(PAI_ROUND_JEV_USAGE=path)
+        self.assertIn('"what": "route design"', slurp(path))
+        self.assertFalse(os.path.exists(old))
+
+
+class SuiteLeavesTheLedgerAlone(unittest.TestCase):
+    """PT-JEV: the tests that call a mock JEV must name their own ledger, also under plain `python -m unittest`, where no
+    runner does it for them. HOME is a temporary folder: the real default ledger is neither read nor written."""
+
+    def test_round_collect_jev_cases_write_nothing_in_home(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory(prefix="pai-led-") as home:
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("PAI_SWARM_HOME", "PAI_JEV_USAGE_LOG", "PAI_ROUND_JEV_USAGE")}
+            env.update(HOME=home, USERPROFILE=home)
+            p = subprocess.run([sys.executable, "-B", "-m", "unittest",
+                                "test_round_collect.Collect.test_jev_flags_claims_without_evidence",
+                                "test_round_collect.Route.test_jev_tier_is_only_a_suggestion"],
+                               cwd=here, env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("Ran 2 tests", p.stderr)
+            written = [os.path.relpath(os.path.join(d, n), home) for d, _, names in os.walk(home) for n in names
+                       if "jev" in n]
+            self.assertEqual(written, [])
 
 if __name__ == "__main__":
     unittest.main()

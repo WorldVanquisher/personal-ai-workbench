@@ -16,6 +16,7 @@ SWARM = os.path.dirname(HERE)
 sys.path.insert(0, SWARM)
 sys.path.insert(0, os.path.dirname(SWARM))
 import round as rnd  # noqa: E402
+from helpers import GIT_ISOLATION, isolate_environ, quiet_bare  # noqa: E402
 
 URL = "https://github.com/Acme/widget.git"
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -42,7 +43,7 @@ beta 的条目。
 
 
 def git(cwd, *args):
-    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **IDENT)
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **GIT_ISOLATION, **IDENT)
     p = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, env=env)
     if p.returncode != 0:
         raise AssertionError("git %s: %s" % (" ".join(args), p.stderr))
@@ -53,7 +54,8 @@ class RoundFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai-round-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": self.tmp,
+        isolate_environ(self, self.tmp)  # P8-ISO-002: also PAI_ROUND_HOME, PAI_HOME, ... (this fixture once leaked through it)
+        self.env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **GIT_ISOLATION, "HOME": self.tmp,
                     "PAI_ROUND_CONFIG": "", "VAULT": "", "PAI_ROUND": "",
                     "PAI_CONFIG": os.path.join(self.tmp, "pai-core.toml"), **IDENT}  # R7-RUL-033: round new writes the core config
         self._old = {k: os.environ.get(k) for k in self.env}
@@ -61,6 +63,7 @@ class RoundFixture(unittest.TestCase):
         self.addCleanup(self._restore)
         self.bare = os.path.join(self.tmp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True)
+        quiet_bare(self.bare)
         seed = os.path.join(self.tmp, "seed")
         subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
         with open(os.path.join(seed, "README.md"), "w") as f:

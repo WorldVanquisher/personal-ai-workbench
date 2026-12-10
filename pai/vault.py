@@ -68,7 +68,7 @@ SCHEMA = {
                        "queued": {"enum": ["true", "false"]}},
             "owner_fields": [],
             "optional": ["project", "lane", "dialog", "queued", "current_id", "last_cp", "totals", "blockers",
-                         "needs_owner", "needs_owner_why", "branch", "worktree_state", "updated"],
+                         "needs_owner", "needs_owner_why", "branch", "worktree_state", "paused", "paused_at", "updated"],
             "written_by": "pai round (round lane, swarm/round_vault.py: PAI/rounds/<ROUND>/<lane>.md)",
         },
         # R6-COR-078: the other notes the round and prompts lanes write (F3 of the 2026-11-22 acceptance)
@@ -77,7 +77,7 @@ SCHEMA = {
             "required": ["pai_managed", "round", "status", "pai_sha256"],
             "fields": {"status": {"enum": ["open", "closed"]}, "pai_sha256": {"pattern": HEX["sha256"]}},
             "owner_fields": [],
-            "optional": ["project", "base", "lanes", "needs_owner", "round_json", "updated"],
+            "optional": ["project", "base", "lanes", "needs_owner", "round_json", "paused", "paused_at", "updated"],
             "written_by": "pai round (round lane, swarm/round_vault.py: PAI/rounds/<ROUND>/ROUND.md)",
         },
         "home": {

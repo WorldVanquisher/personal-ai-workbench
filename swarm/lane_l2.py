@@ -3,6 +3,7 @@
 Interface: Agent Inbox/R7-prep/design/B2-L2-GENERATION.md; the lane definitions: docs/LANES.md (pai-lanes/1).
 
     load_lanes(path)                  LANES.toml -> {"round", "defaults", "lanes": {name: def}}, validated
+    scope_overlaps(lanes)             [warning] two lanes may write one file; load_lanes returns them as "warnings"
     choose_target(agent, entry)       which file the lane's agent reads (CLAUDE.local.md / AGENTS.override.md)
     plan_l2(round_rec, lane)          the L2 text and everything write_l2 needs; writes nothing
     write_l2(plan)                    exclude first, atomic write, porcelain check (rollback), work_dir/L2.md + L2.json
@@ -188,9 +189,45 @@ def merge_defaults(defaults, lane):
     return out
 
 
+def _scope_entries(d):
+    """{path segments: (path as written, scope key)} a lane definition may write; scope.write wins over append_only."""
+    out = {}
+    for key in ("write", "append_only"):
+        for p in (d.get("scope") or {}).get(key) or []:
+            out.setdefault(tuple(x for x in p.split("/") if x not in ("", ".")), (p, key))
+    return out
+
+
+def scope_overlaps(lanes):
+    """[warning text]: every pair of scope entries, from two of the LANES ({name: def}), that lets both lanes write one
+    file: the same path (also spelled with ./ or repeated slashes, or differing only in case) or a folder holding the
+    other's path. Two append_only entries are shared on purpose and not listed. Paths are compared as text: no file
+    system is read and * ? [ are not expanded. A warning only; nothing is refused."""
+    out = []
+    names = list(lanes)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            for sa, (pa, ka) in _scope_entries(lanes[a]).items():
+                for sb, (pb, kb) in _scope_entries(lanes[b]).items():
+                    n = min(len(sa), len(sb))
+                    if ka == kb == "append_only" or [x.casefold() for x in sa[:n]] != [x.casefold() for x in sb[:n]]:
+                        continue
+                    case = sa[:n] != sb[:n]
+                    if len(sa) == len(sb):
+                        what = "the same path" if pa == pb else "the same path, spelled differently"
+                    else:
+                        what = "%r holds %r" % ((pa, pb) if len(sa) < len(sb) else (pb, pa))
+                    if case:
+                        what += ", differing only in case (one file on Windows and macOS)"
+                    out.append("lanes.%s scope.%s %r and lanes.%s scope.%s %r: %s; two lanes may write one file "
+                               "(a warning, not refused)" % (a, ka, pa, b, kb, pb, what))
+    return out
+
+
 def load_lanes(path):
-    """LANES.toml -> {"round", "defaults", "lanes": {name: def}, "path", "sha256"}; each def has the defaults merged
-    in and its `name`; every problem in the file is reported at once (L2Error), nothing is guessed."""
+    """LANES.toml -> {"round", "defaults", "lanes": {name: def}, "path", "sha256", "warnings"}; each def has the
+    defaults merged in and its `name`; every problem in the file is reported at once (L2Error), nothing is guessed.
+    "warnings" is scope_overlaps() of all the file's lanes."""
     if tomllib is None:  # pragma: no cover
         raise L2Error("reading %s needs Python 3.11 or later (tomllib)" % path)
     try:
@@ -238,7 +275,7 @@ def load_lanes(path):
     if problems:
         raise L2Error("%s: %d problem(s); nothing was read:\n  %s" % (path, len(problems), "\n  ".join(problems)))
     return {"round": d["round"], "defaults": base, "lanes": lanes, "path": os.path.abspath(path),
-            "sha256": hashlib.sha256(raw).hexdigest()}
+            "sha256": hashlib.sha256(raw).hexdigest(), "warnings": scope_overlaps(lanes)}
 
 
 def find_lanes_file(state_dir, explicit=None):

@@ -21,6 +21,12 @@
     if (q.error) return q.error;
     return "done " + (q.done || 0) + " / todo " + (q.todo || 0) + (q.next ? " · next " + q.next : "");
   }
+  function renderPause(p) {
+    const e = $("paused");
+    e.hidden = !p;
+    e.textContent = p ? "已暂停（" + p.paused_at + (p.mode === "now" ? "，--now" : "") + "，pai round pause）。恢复顺序（暂停时记下）：" +
+      (p.resume_order.map((s, i) => (i + 1) + ". " + s).join("；") || "（没有 lane）") + "。继续在终端里：pai round resume --write" : "";
+  }
   let lanes = [];
   function renderLanes(rows) {
     const by = {};
@@ -47,6 +53,7 @@
       $("state").textContent = "loading…";
       const b = await get("/api/round/board");
       lanes = b.lanes;
+      renderPause(b.pause);
       const dl = $("round");
       dl.textContent = "";
       Object.entries(b.round).forEach(([k, v]) => {
@@ -82,6 +89,7 @@
     try {
       $("state").textContent = "reading tmux…";
       const s = await get("/api/round/status");
+      renderPause(s.pause);
       renderLanes(s.lanes);
       $("state").textContent = "updated " + new Date().toLocaleTimeString();
     } catch (e) { show(String(e.message || e)); $("state").textContent = ""; }

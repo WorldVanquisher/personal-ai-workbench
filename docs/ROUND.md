@@ -21,6 +21,23 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+Every command that reads a round takes its ROUND.json (or the round's state folder) both ways: as a positional
+argument, or as `--round-file`. Without either, the round is `$PAI_ROUND`, else the newest open round in the vault.
+Both given and naming different rounds is a usage error (exit 2); naming the same round twice is fine. For a command
+that also takes a lane, the round file may come before or after the lane; in the lane lists of `launch` and `wait`,
+an argument ending in `.json`, or a folder holding a ROUND.json, is the round file. Only `new`, `receipt` and `route`
+take no round file.
+
+```
+pai round status ROUND.json
+pai round status --round-file ROUND.json
+pai round next LANE ROUND.json
+pai round next ROUND.json LANE
+pai round next LANE --round-file ROUND.json
+pai round launch LANE ROUND.json --write
+pai round launch LANE --round-file ROUND.json --write
+```
+
 ## ROUND.json (format `pai-round`, version 1)
 
 ```json
@@ -76,6 +93,7 @@ lane gains `"def"` (its merged definition), `"def_sha256"` and `"l2"` (`null` un
 | `prompt` | the round prompt note and the sha256 of its text before rendering |
 | `decision_sheets` | optional: further Markdown decision sheets (absolute, or relative to the vault) |
 | `status` | `open`, or `closed` once `pai round close --write` archived it |
+| `pause` | optional: the record of `pai round pause` (see below); `paused` is false after `resume` |
 | `lanes[].name` | lane name: letters, digits, `_`, `-` |
 | `lanes[].worktree`, `branch` | `<trusted_root>/<lane>` on `worker/<round>/<lane>` |
 | `lanes[].session_name` | the `--name` of the lane's Claude Code session: `<PROJECT> <round> <lane>` |
@@ -89,7 +107,9 @@ a different base or repository (`MISMATCH`): a round keeps its base.
 
 ## Configuration: `round.toml` (optional)
 
-`$PAI_ROUND_CONFIG`, else `$PAI_ROUND_HOME/round.toml` when `PAI_ROUND_HOME` is set, else `~/.config/pai/round.toml`.
+`$PAI_ROUND_CONFIG`, else `$PAI_ROUND_HOME/round.toml` when `PAI_ROUND_HOME` is set, else `${XDG_CONFIG_HOME:-~/.config}/pai/round.toml` (`~/.config/pai/round.toml` when
+`XDG_CONFIG_HOME` is not set, as before; since PAIR12 it follows `XDG_CONFIG_HOME` like pai's own config.toml, so a
+headless worker, whose `XDG_CONFIG_HOME` is a private empty folder, reads none).
 A missing file named by `PAI_ROUND_CONFIG` / `--config` is an error that points at `pai init` (it writes a commented sample).
 `PAI_ROUND_HOME` (R7-RUL-032) is one folder for a round's private area: the default `trusted_root` becomes
 `$PAI_ROUND_HOME/workers/{round}` and `work_root` `$PAI_ROUND_HOME/cache/{project}-{round}`; an explicit `--trusted-root`,
@@ -99,6 +119,17 @@ A project whose remote is not on GitHub (a local bare repository, a mirror) sets
 way, `github` may then be left out, and ROUND.json records `origin_url`.
 Model and effort per lane (R7-RUL-028): `[routing.lanes.NAME] model = "...", effort = "..."`, or `default_model` / `default_effort`
 under `[routing]`; a lane's `model` / `effort` in LANES.toml wins over both.
+
+By default a lane reaches, outside its worktree, only the folders its `add_dirs` names (the handoff and work folders), so it cannot
+read the round's INTAKE.md and DECISIONS.md or the prompt library's format files. `[run] add_round_docs = true` gives every lane
+`pai round launch` starts (with a window or `--headless`) `--add-dir` for the round's state folder and the prompt library (the
+project's `PAI/prompts` in the vault, else the packaged one). It is off by default because the state folder also holds every other
+lane's handoffs and the review notes. The guard's writable folders do not change; with `--no-guard` the lane can write there too,
+and the launch says so. The rules page's "what a worker sees" list does not show these two folders.
+
+A worker prompt names the project and, as `{{REPO_URL}}`, its remote without any user name or password. For an `origin_url` that is a
+folder on this machine it names only the folder's name and says `git remote get-url origin`, so the prompt's first line carries no
+home-folder path.
 
 ```toml
 vault = "<vault>"   # host path; not a Syncthing container path
@@ -186,7 +217,7 @@ the round's project name (`[project.NAME] core_project = "KEY"` in round.toml na
 ## pai round prompt render
 
 ```
-pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [ROUND.json | --round-file ROUND.json]
 ```
 
 One step from the round's record to the text a worker gets; nothing is assembled by hand.
@@ -206,7 +237,7 @@ One step from the round's record to the text a worker gets; nothing is assembled
 ## pai round status
 
 ```
-pai round status [ROUND.json | STATE_DIR] [--json] [--board]
+pai round status [ROUND.json | STATE_DIR | --round-file ROUND.json] [--json] [--board]
 ```
 
 One line per lane. It reads tmux, /proc and files only, and never asks a model:
@@ -234,7 +265,8 @@ A lane whose screen is held by a dialog is listed under **NEEDS THE OWNER** with
 trust dialog). `--json` rows carry the same as `needs_owner` (`kind`, `what`, `commands`, `attach`) and `guard`.
 
 `--watch SECONDS` (implies `--write-vault`) rewrites the vault notes every SECONDS until Ctrl-C and re-reads the round and the
-collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs (a note whose content did
+collect result each time, so `PAI/Home.md` and the lane notes never show an `updated` older than 5 minutes while it runs, except while it holds for a paused round (a note whose
+content did
 not change is touched when its stamp is that old; without `--watch` an unchanged note keeps its stamp). `pai round collect --write-vault` refreshes them the same way.
 A timer is yours to install; pai installs nothing. An example, a systemd user unit (`~/.config/systemd/user/pai-round-watch.service`):
 
@@ -252,12 +284,12 @@ WantedBy=default.target
 ```
 
 Start it with `systemctl --user enable --now pai-round-watch`, stop it with `systemctl --user disable --now pai-round-watch`. Without systemd, run the
-same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee).
+same command in a tmux window, or from cron every 5 minutes without `--watch`: `*/5 * * * * pai round status --write-vault >/dev/null` (the unchanged-stamp rule then applies; use `--watch` for the 15-minute guarantee, which does not apply while it holds for a paused round).
 
 ## pai round l2
 
 ```
-pai round l2 LANE [--write | --check] [--round-file ROUND.json]
+pai round l2 LANE [--write | --check] [ROUND.json | --round-file ROUND.json]
 ```
 
 One lane's L2 (`CLAUDE.local.md` for a Claude lane, `AGENTS.override.md` for a Codex lane; see [LANES.md](LANES.md)).
@@ -287,6 +319,7 @@ the queue log.
 | `update waiting` | Claude says an update is installed and waits for a restart |
 | `Claude's record: X` | the record's status disagrees with what the screen shows |
 | `no screen change for N min` | tmux `window_activity` is 30 minutes or more old |
+| `N open review note(s)` | notes written with `pai agents notes add` or on the rules page that no step has used yet; the flag gives the `pai agents notes draft` command with this round's folder filled in (docs/REVIEW-NOTES.md) |
 | `checkpoint overdue` | 10 or more items finished since the queue's last checkpoint event (or since the start) |
 
 **Why the board never carries Remote Control links** (owner decision D-RND-2 = A):
@@ -302,6 +335,33 @@ in the lane) or from claude.ai.
 
 `--json` carries the same facts: `fresh`, `update`, `quiet_seconds`, `record` (status,
 waiting_for, version, name, rc) and `queue.since_checkpoint`.
+
+### Heartbeat of a headless run
+
+A headless run has no window, so status cannot tell "working" from "stuck" by the screen. While a run holds the lane's
+lock, the lane's line carries a second line from `<work_dir>/headless.beat.json`, which the run writes when claude is
+started (start time, `--timeout`, `--grace`, the output and `.err` paths) and marks ended when it is over:
+
+```
+headless: running now (guard on); 3 run(s), 1.2000 USD, last exit 0
+running 41m12s, 78m48s of --timeout left; last activity 2m05s ago (alpha.err); QUIET 17 min
+```
+
+- *last activity*: the newest modification time of the run's output file and `.err`, of the lane's handoff folder and of
+  what lies directly in it. The worktree and deeper folders are not looked at. Nothing newer than the start: counted from the
+  start. `claude -p --output-format stream-json --verbose` writes one line per event, so the output file grows while claude works
+  and counts as a signal, as do the `.err` and the handoff folder. The format was checked against the NAS runner's 551
+  recorded runs; whether claude flushes each line to disk while it works was not checked, and PAI's own path was never run
+  with a real claude.
+- *QUIET N min* (*QUIET N s* when the threshold is under a minute): the last activity is `[headless] quiet_after_s`
+  (round.toml, default 900) or more ago. The configuration is the one `pai round --config` names, else the default place
+  (`PAI_ROUND_CONFIG` or `~/.config/pai/round.toml`); `status` and `status --watch` use it.
+- *PAST --timeout*: the timeout has passed and the run is being ended (the grace period).
+- A record that is missing or cannot be read is said so (`heartbeat unknown: ...`); the run is shown as running as before.
+- `--json`: `lanes[].headless.beat` (`elapsed_s`, `timeout_s`, `remaining_s`, `last_activity_s`, `last_activity_in`,
+  `quiet`, or `ok: false` and `problem`), `null` when no run is going.
+- It is a display: nothing is killed, stopped or paused because a run is quiet. A shown time is the clock at the moment of
+  the call (the numbers are rounded to 0.1 s).
 
 ### States
 
@@ -344,7 +404,10 @@ prompt.
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
+pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -358,6 +421,60 @@ pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECOND
   `scope.write` + `scope.append_only`. `--no-guard` starts without. `pai round status` shows `guard on|off` from the running process's own
   command line; the vault note lists a worker running without it. The hook sees tool calls, not what a script does inside. Whether a real Claude
   Code honours it is checked by the mastermind in a real run.
+  What the write check reads (`swarm/guard.py`): a write target has to be a literal path, with one exception. A variable counts as its value
+  when it is certain what it holds: assigned once, by a statement of its own at the top level (`W=/abs/dir; cp a $W/x`, or `export W=/abs/dir`;
+  not after `&&`, `||`, `|`, `&`, not inside `( )`, `{ }`, `if`, `for`, a function), to a literal absolute path (no `$`, glob or brace), and the
+  name nowhere else in the command (no second assignment, `unset`, `read`, `for W`, `${W:-x}`); a value with a space needs the reference in
+  double quotes. `$PWD` and `${PWD}` at the start of a word mean `.`. The path found is checked like any other, so a variable that points
+  outside the lane is still refused; every other variable is refused ("cannot tell where this command writes"). A variable can also hold
+  another certain variable plus a literal tail (`W=/abs; S=$W/split`; `W` assigned once too, before `S`); the result is checked as the real path
+  (`..` included). A `%H` in a date format is not a mention of `H`. `cd "$H"` follows the variable, but a `cd $VAR || …` is not followed (it may
+  fail). `$$` and `$PPID` are only digits, so `> /tmp/log.$$` is checked by its directory like any literal path. A file descriptor in front of a
+  redirection (`2>/dev/null`) is not an operand.
+  Once the command sets `IFS`, no variable is replaced (an unquoted `$W` is split into words). A replaced variable whose path has a `.git`
+  segment (a nested repository) is refused like the literal path. A line that ends with a backslash is joined to the next one before any
+  check, as the shell does (here-document bodies are left alone). `rm`, `kill` and `tmux kill-*`
+  still want literal paths. `git archive` and `git apply --check` (or `--stat`, `--numstat`, `--summary`, without `--apply`, `--index`,
+  `--cached`, `--reject`, `-3`) only read and are allowed; `git archive --remote`, `--exec` and any other `git apply` are refused (one exception: a plain
+  `git apply` with only the usual options in a scratch copy that is in no git repository, where the cwd the guard follows and every parent are free of
+  `.git`, in the task's or an extra path, in a plain `;`/`&&` sequence without `git -C`, GIT_* or `--directory`, counts as writing the cwd: the replay of a patch
+  in a `git archive | tar -x` copy; no command earlier in the same command may change what `cd` or `git` mean: an alias, `builtin`/`command`, `CDPATH`, a
+  link, `GIT_DIR`, `git --git-dir=...` or `git-apply` all end the trust), and the
+  file of `git archive -o` is a write target; `git apply --build-fake-ancestor FILE` writes FILE and is never read-only. `git archive` is read-only only when nothing can hand it a `tar.<format>.command` config
+  (a program it would run): none of `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` in the
+  hook's own environment, no `GIT_*` assignment anywhere in the command (prefix, `env X=...`, `export X=...`, a statement of its own;
+  quotes and backslashes in the name do not hide it), none of the ways to get one without writing its name (a name from a variable
+  `env $V=1`, `env -S`/`--split-string`, `.`/`source`/`eval`, `BASH_ENV`, `ENV=`, `--rcfile`, `--init-file`, `xargs env`), no `git -c`;
+  otherwise it is refused and the reason says which. Not holes: `source`/`eval` as a quoted argument (`grep -n 'source' f`), a variable in the arguments of a program after `env A=1 prog`, and `$x=` inside the string of `echo`, `printf`, `grep`, `python3` and the like; the write check reads the body of a here-document that a shell runs (`ssh host <<'E'`, `source /dev/stdin <<'E'`, `| sh`) like any command. An unpacking `tar` (`-x`, `--extract`, `--get`, also `xf`, `-xzf`) writes into
+  `-C DIR` / `--directory DIR` (the current folder when there is none; nothing with `-O`), alone or at the end of a pipe, and `tar -cf OUT`
+  writes OUT; those are checked like any write target (`bsdtar --cd DIR` and `busybox tar` count too). A tar that is told to run a
+  program (`--to-command`, `-I`/`--use-compress-program`, `--checkpoint-action`, `-F`/`--info-script`, `--new-volume-script`,
+  `--rsh-command`) is refused: "tar runs a program here, so the guard cannot tell where it writes". Wrappers with a value
+  (`nice -n 10`, `ionice -c 3`, `timeout -s KILL 5`, `chrt -r 10`, `stdbuf -oL`, `env -S`), `setsid`, `busybox`, and the words `then`, `do`,
+  `else`, `{`, `!` before a program are looked through, so the program behind them is checked.
+  **The guard is a filter for the usual ways of writing a command, not a sandbox.** What it does not read: a `--transform` (its `e`
+  flag runs a command), a member name that climbs out of the folder, any unpacker other than tar (`cpio`, `unzip -d`, `pax`, `7z`,
+  `python3 -m tarfile`, a script), a program name kept in a variable (`$t -x -C /out`), what `xargs` runs (its targets are unknown, so
+  a writer behind `xargs` is refused, but its own options are not read), a file that a program writes by itself, a function body, an alias or a
+  program name from a substitution (`alias g='git -c ...'`), a config file that git finds through `HOME` or `XDG_CONFIG_HOME`, a string
+  that a wrapper runs (`flock f -c '...'`), and the text of a file that is sourced. `taskset`, `flock`, `strace`, `numactl`, `unshare` and
+  similar wrappers whose options are not read are refused when a writer (`cp`, `tar`, `tee`, ...) stands behind them; the dashed git
+  commands (`git-commit`, `git-archive`) are read as `git commit`, `git archive`. It refuses what it cannot read when a write target is involved, but an unknown program is not
+  checked for where it writes. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
+  is not a shell is data and is not read as shell; with an unquoted delimiter only its `$(...)` and backticks (which the shell runs) are
+  checked as commands; a body for `bash`, `sh`, `eval`, `ssh` is still checked line by line.
+  Also allowed (PAIR10): `git worktree list` and `git config --get`/`--get-all`/`--get-regexp`/`--list`/`-l` (with `--global`,
+  `--show-origin`, `--name-only` and the like; `git config NAME VALUE`, `--add`, `--unset`, `--edit` stay refused); `.git` as the value
+  of an exclude option (`diff -x .git`, `--exclude=.git` of `diff`/`tar`/`rsync`, `grep --exclude-dir=.git`) or as an operand of a
+  program that only reads (`cat`, `ls`, `head`, `tail`, `stat`, `wc`, `file`, `find` without `-delete`/`-exec`, `sed` without `-i`),
+  not inside a command substitution; `git archive ... | tar -x [-f -] -C LITERAL` before a scratch-copy `git apply` (a `cd` below the
+  unpacked folder is not followed); in `A && W=/literal && cmd $W` the assignment holds for the rest of that `&&` chain (not after `;`,
+  `||`, `&`, nor in `if` or a subshell); `W=$PWD` holds the folder the guard tracked there (literal `cd` steps; otherwise not trusted).
+  Refused since PAIR13: `cd X; W=$PWD` (after `;` or a newline the cd may have failed: `$PWD` counts only when every `cd` before it
+  is joined to it by `&&`, as in `cd X && W=$PWD && cat > $W/f`); git with `-p`/`--paginate`, or in a command that names `GIT_PAGER`
+  or `PAGER` (a pager is a program; `GIT_PAGER=cat`, an empty value and `--no-pager` are fine); the files of `sed`'s `w`/`W` and of
+  `s///w`, of `find -fprint`/`-fprint0`/`-fprintf`/`-fls`, of `diff --output=`, `sdiff -o` and git's `--output=` are write targets
+  like any other; `sed`'s `e` command and `s///e` (they run a program) are refused, `sed -f FILE` (a script the guard cannot read) when the task has paths.
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
@@ -391,8 +508,8 @@ Each step is recorded in `<work_dir>/round-dispatch.json`, using dispatch.py's w
 
 ### Headless: no terminal, no trust dialog
 
-`--headless` runs the lane once as `claude -p --output-format json` in its worktree and waits for it (put it in the background
-yourself). It is for a machine where nobody can answer an interactive window.
+`--headless` runs the lane once as `claude -p --output-format stream-json --verbose` in its worktree and waits for it: in the foreground, or, with
+`--detach --write`, in the background (see "Headless in the background: `--detach` and `pai round wait`" below). It is for a machine where nobody can answer an interactive window.
 
 | | |
 |---|---|
@@ -400,11 +517,123 @@ yourself). It is for a machine where nobody can answer an interactive window.
 | guard | always (`--settings`, the same hooks); `--no-guard` is refused |
 | budget | required: `--max-budget-usd N`, or `[headless] max_budget_usd` in round.toml; passed to claude. The owner decides the number |
 | permission mode | the lane's `permission_mode`, else `acceptEdits`; never a bypass flag |
-| allow rules | none unless the owner lists them under `[headless] allowed_tools` in round.toml (passed as `--allowedTools`; a rule for every command is refused). In one real `acceptEdits` run (Claude Code 2.1.332) the lane was refused `go test`, `pai queue` and `pai handoff seal`; the preview warns |
+| allow rules | since PAIR12 (O14) every headless run allows four read-only rules by default, `DEFAULT_ALLOW` next to `DENY` in `swarm/round_headless.py`: `Bash(git apply --check:*)`, `Bash(git status:*)`, `Bash(git log:*)`, `Bash(git show:*)` (not `git diff`: with a path outside the repository it prints any file the user can read, and the guard judges writes, not reads; no command that writes, commits, pushes or reaches the network; the guard hooks still judge every call). The owner's rules under `[headless] allowed_tools` in round.toml come first, then each default the owner did not list (passed together as `--allowedTools`; the preview line reads `allow    N built-in read-only rule(s) and M from round.toml [headless] allowed_tools: …`, and a default that a deny rule covers is marked `(default; also denied: no effect)` or `(default; covered by deny RULE: no effect)`; to stop a default, add it to `disallowed_tools`). Beyond the defaults, none unless the owner lists them (a rule for every command is refused; a rule that is also on the deny list, or narrower than a deny rule's `Tool(prefix:*)` (`Bash(curl https://x:*)` under `Bash(curl:*)`, `WebFetch(domain:x)` under `WebFetch`), has no effect, deny wins, and the preview marks it `(also denied: no effect)` or `(covered by deny RULE: no effect)`; a rule wider than the deny is not marked). In one real `acceptEdits` run (Claude Code 2.1.332) the lane was refused `go test`, `pai queue` and `pai handoff seal`; the preview warns when round.toml lists no allow rule (`no allow rule in round.toml (only the read-only defaults)`) |
+| MCP | always `--strict-mcp-config`, **with no switch to turn it off**: no MCP server loads, whatever the user's own Claude settings list. `[headless] mcp_config = "/abs/path.json"` in round.toml (the owner's file, listing only the servers allowed) adds `--mcp-config` for that one file; a file that is missing, is not JSON or is not an object refuses the run before anything starts |
+| deny rules | always `--disallowedTools` with the built-in list of 20 rules, the same as the NAS runner: `WebFetch`, `WebSearch`, `Bash(git push:*)`, `Bash(git remote:*)`, `curl`, `wget`, `ssh`, `scp`, `rsync`, `sudo`, `su`, `rm -rf /`, `rm -rf ~`, `crontab`, `systemctl`, `docker`, `pip install`, `npm install`, `printenv`, `env` (the guard hooks do not look at the network; this list blocks only these tools and command prefixes, it is **not a sandbox**: an allowed `Bash(python3:*)`, `node` or any other interpreter, `git fetch`/`git clone`, `gh` reads and the like can still reach the network, so do not list such a rule under `allowed_tools` unless you accept that). `[headless] disallowed_tools` in round.toml only **adds** rules; the built-in ones cannot be removed from configuration (to drop one, change `DENY` in `swarm/round_headless.py`: deliberate). The variadic flags `--allowedTools`, `--disallowedTools` and `--mcp-config` are each followed by another flag, also with `--resume`. The preview prints an `MCP` and a `deny` line and the `headless-start` event in ROUND.json records `mcp_config`, `deny_builtin`, `deny_extra`. **Headless only:** the window launch (`pai round launch` without `--headless`, which the owner watches) is unchanged |
 | refusals | an interactive Claude of the lane in tmux, another headless run of the lane, a stale L2, a codex lane |
-| record | `<work_dir>/headless/<time>.json` and `.err`; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
+| record | `<work_dir>/headless/<time>.jsonl` (claude's events, one per line; runs made before that left `<time>.json`, one result object, and are read the same way) and `.err`; the cost is the last `result` line; cost appended to `<work_dir>/usage.jsonl` (so `pai round budget` counts it) and ROUND.json `headless`; no result: cost `UNKNOWN` |
 | `--resume` | `claude --resume <last session>` with the resume message of the newest RESTART.md; only the cost added since the last run is counted |
-| `--timeout` | default 7200 s; the process group is killed, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+| `--timeout` | default 7200 s; must be a number above 0 and at most 2000000 (about 23 days; a larger value ends in an error once claude has started) (`-1`, `0`, `nan`, `inf` are refused before anything starts, exit 2; with several lanes none is started); the process group gets SIGTERM, then SIGKILL after `--grace`, as on Ctrl-C, SIGTERM and SIGHUP (a SIGKILL of pai cannot be caught and leaves claude running) |
+| `--grace` | default 30 s (0 = none; a negative or non-finite value is refused before anything starts, exit 2): between SIGTERM and SIGKILL after a timeout or an interrupt; a second interrupt skips the wait. The run then writes `<time>.partial.md` (git status and diff against the base, newest checkpoint, `.err` tail, what was reaped) and a section "What claude had done": assistant events (the stream has one line per content block, so this is not claude's turn count), tool calls, the names of the last 10 tool calls (never their arguments) and the first 500 characters of the last assistant text, read from the output file |
+| private TMPDIR | each run gets `<work_dir>/headless/<time>.tmp/` and `PAI_RUN_ID`; when it ends, processes of this user that carry that `PAI_RUN_ID` are ended, tmux servers whose socket is in it are stopped with `-S`, and the folder is removed. A process that clears its environment is not found |
+| worker environment | claude does not get the caller's configuration: no `PAI_*` variable except `PAI_RUN_ID` (set by launch) and `PAI_BUILD` (if the caller set it), and no `VAULT`, so a test or script the worker runs cannot follow `PAI_ROUND_HOME`, `PAI_ROUND_CONFIG` or `PAI_CONFIG` to the coordinator's real configuration and vault. The guard hook needs none of them (its command line and settings file carry everything), and the background launcher of `--detach` keeps them; only the claude it starts is cleaned. Since PAIR12 claude also gets a private `PAI_SWARM_HOME=<run TMPDIR>/pai-swarm` (so pai in the worker never uses the real `~/.cache/pai-swarm`: the JEV usage ledger and the worktree lock) and an empty `XDG_CONFIG_HOME=<run TMPDIR>/xdg` (0700), so the pai it runs reads no `~/.config/pai/round.toml` or `config.toml`; both go with the TMPDIR when the run ends. `HOME` is not changed (other tools that follow `XDG_CONFIG_HOME`, such as git's `~/.config/git/config` or gh, see the empty folder too) |
+
+### Headless in the background: `--detach` and `pai round wait`
+
+Without `--detach` a headless launch stays in the foreground until claude ends; a caller that has a time limit (a tool's
+background command, an ssh session) has to put it in the background itself. With `--detach` pai does it:
+
+```
+pai round launch LANE --headless --max-budget-usd N --detach --write
+pai round wait [LANE ...] [--timeout SECONDS]
+```
+
+- `--detach` goes only with `--headless --write`; with anything else (a preview, or a window launch, `--paste-prompt` included) it is
+  refused with exit 2 and nothing is started.
+- It starts the same `pai round launch LANE --headless --write` (same options, same checks) in a session of its own
+  (`setsid`: no controlling terminal, so the caller's SIGHUP does not reach it), with standard input `/dev/null` and its own
+  output in `<work_dir>/headless/<time>.detach.log`. It returns **0 once the run holds the lane's lock and has written
+  `headless-start` and its heartbeat**, and prints the background pid, the output file, the `.err` file, the log file and the
+  `pai round wait` line. If the caller goes away, the run goes on: it still records its cost, reaps what it started and
+  writes a partial report after a timeout or an interrupt.
+- A start that is refused before the run begins (round paused, lane lock taken, no budget, stale L2, changed prompt, ...) prints
+  the same refusal as the foreground launch, exits with the same non-zero code, leaves no background process, deletes the
+  log and removes the `headless/` folder when `--detach` made it for this start (a folder that was there stays). A background
+  run that has not started after 120 s is ended (SIGTERM, SIGKILL after 10 s more) and refused; its log is kept and named.
+  "Started" is the lane's lock held with the heartbeat written; when the heartbeat cannot be written (a display, which never stops
+  a run), the lock held and a new `headless-start` in ROUND.json count as started too, so a run that has begun is never ended
+  by the caller, and the output says the heartbeat was not written.
+- `pai round wait` is **read-only**: it never writes ROUND.json, a lock or the heartbeat. A run is going while its heartbeat
+  has no `ended_at` and its launcher is alive, or another process holds `headless.lock` (probed with a shared flock that is
+  released at once; the file is never created). It waits until every listed lane's run has ended (no lane name: every lane
+  whose run is going now; none going: it says so and exits 0; a named lane with no run going is reported at once from its last
+  recorded run), polling every half second. For each lane it prints the lines a foreground launch ends with (`ended`, `cost`,
+  `reaped`, `partial`) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
+- Exit codes of `wait`: **0** every run ended well; **1** a run failed (stopped, non-zero exit, no result, `is_error`), has no
+  record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
+  named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.
+- `wait` also prints, per lane, the `refused` lines of the run (see "Refused tool calls" below).
+
+#### Several lanes with one call
+
+```
+pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write
+pai round wait [--timeout SECONDS]
+```
+
+- Name the lanes before the options. Several lanes need `--headless --detach --write` (the foreground cannot run more than
+  one); without them the command is refused with exit 2 and nothing is started. A lane named twice or unknown is refused the
+  same way. One lane behaves exactly as before (the batch is only for two or more).
+- **All or none to begin with.** Every lane is checked first with the checks of its own start (round paused, lane lock taken,
+  no budget, stale or missing L2, changed prompt, missing worktree, a window's Claude already running). If any lane would be
+  refused, none is started: each lane's reasons are printed (`REFUSED  LANE: ...`, and `ok  LANE` for the others), the last line
+  says `nothing was started`, and the exit code is 1.
+- When every lane passes, they start one after the other, each exactly as a single `--detach` does (its own lock, budget,
+  pause and L2 check run again in its own process; each prints its background pid, output file, `.err` and log). A lane that
+  fails to start after the check (something changed in between): the lanes already started keep running, the output names
+  `started` and `NOT started` lanes, and the exit code is 1.
+- The last line is one `pai round wait L1 L2 ... --round-file F` for the lanes that started; `wait` without names waits for all.
+
+#### Refused tool calls
+
+When a headless run ends, `pai` counts the tool calls claude was refused, from the `stream-json` output (tool results marked
+`is_error`), in four kinds: **guard** (`pai-swarm guard:`), **permission** (claude's permission layer: `Permission to use ...
+has been denied`), **classifier** (`auto mode classifier`) and **builtin** (claude's own safety check: `Permission for this
+command was denied by a built-in Claude Code safety check`; the count shows `, builtin N` only when there is one). A foreground
+end, `pai round wait`, and the `headless` event in ROUND.json (`refused: {guard, permission, classifier, builtin, first, file}`) carry it; so does a partial report (section "Refused tool calls").
+
+```
+  refused  guard 2, permission 1, classifier 0
+           1. guard: `git push` is disabled for pai-swarm workers [Bash]
+```
+
+- No refusal is written as `0`. A record made before this was counted has no `refused` and prints no line.
+- The first 3 reasons are listed, each cut at 120 characters. A reason is the refusal text only, never the command (a
+  permission refusal names the tool only); text that looks like a credential (`sk-...`, a 32+ character token, `NAME_KEY=value`, `Authorization: Bearer ...` and other credential headers, a secret word with a value (`password=x`, JSON `"password": "x"`, `password hunter2`, `secret: x`), `--token ...` and similar options (a quoted value with spaces included), `curl -u user:pw`, `mysql -pSECRET`, `scheme://user:pw@host`) is
+  replaced by `[redacted]`; a secret word with no value after it (`reading the secret store is not allowed`) is kept. The count is a reading of the stream, not a second guard: the wording of a real claude's refusals
+  was not checked against a real run (stand-in only).
+- A 32+ character run of key characters is masked unless it is a path segment (a `/` next to it) or a file name (`.ext` after
+  it), or has no digit and not both cases (an identifier). `sk-`/`pk_` need their separator and are not taken inside a path.
+  A base64 secret that contains `/` and stands alone is therefore not masked by the long-string rule (known limit).
+- **`<run>.refusals.jsonl`**: beside the run's output in `<work_dir>/headless/`, written when the run ends (an empty file when
+  nothing was refused), one line per refusal: `kind`, `reason` (the whole line, masked, at most 2000 characters), `command`
+  (the tool call it answered, masked, at most 4000 characters; the file or pattern for a tool without a command), `tool`, and
+  `at` only when the stream event has a timestamp; then `command_full`: the whole command, masked, at most 8192 characters,
+  and `command_full_cut` (the number of characters left out) only when it was longer. A record written before
+  `command_full` existed is read as before. ROUND.json's `refused.file` is its path relative to the lane's `work_dir`
+  (`null` when it could not be written).
+- **`pai round wait --refusals`**: after each lane's summary, `  refusals N` and every refusal: `    1. [kind] reason`, then
+  `       Bash: first line of the command  (K lines)` (the first line cut at 300 characters). A command with a
+  here-document (`<<EOF`, `<<-EOF`, `<<'EOF'`) also shows, under that line, every other line that runs (each cut at 300
+  characters) and `(here-document: N lines not shown; --full shows them)` in place of each body; a `<<` without its end
+  line hides nothing. A single-line command, or several lines with no here-document, read as before. `--full` shows every
+  command whole, no line cut (and lists the refusals even without `--refusals`); a command that was longer than 8192
+  characters ends with `(N more characters were cut when the refusal was recorded)`. It reads the jsonl, else the output
+  file. Without the flag the output is as before.
+- **Handoff check** (`pai round wait`): when the lane's `DONE` is there, `patches/N.patch` and `commit-messages/N.txt` must
+  pair up, and every `patches/…`, `commit-messages/…`, `proposals/…` file that `NEXT-PR.md` or `RESULTS.md` names (as
+  `$HANDOFF/…` or a relative path; a placeholder such as `patches/N.patch`, a glob, or another folder's path is not checked)
+  must exist. A gap is a line `  handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)` (at most 10, then
+  `...and N more`). It does not change the exit code unless `--strict-handoff` is given (then 1). A name ends at full-width
+  punctuation (`（）、。，；：「」『』《》！？` and the rest of those blocks), at curly quotes, dashes (`——`) and `·`, as at ASCII punctuation, so
+  `commit-messages/1.txt（标题` names `commit-messages/1.txt`; Han right after the extension ends it too
+  (`patches/1.patch里`), and `proposals/N-*.patch` or a name with `…` is a pattern, not checked. `commit-messages/N.txt` also pairs with `proposals/N.patch` or
+  `proposals/N-*.patch`. A review lane (its folder has `REVIEW.md`) keeps its patches in `proposals/`: there an unpaired patch
+  or message, and a `proposals/*.patch` with neither a `.md` beside it nor a commit message, are `  handoff  note: …` lines,
+  which never make the handoff incomplete; a file that `NEXT-PR.md` or `RESULTS.md` names and that is missing is still a gap.
+- The round file is `--round-file F`, or an argument ending in `.json` or naming a round folder, else `$PAI_ROUND` / the newest
+  open round, as for the other commands.
+- **Tested with a stand-in claude only**, like the rest of the headless run.
 
 `pai round status` shows `headless: N run(s), cost, last exit` under the lane. **Tested only with a stand-in claude**: whether a
 real Claude Code honours the hooks and the cap, how it reports a resumed session's cost, and which commands it may run in that
@@ -441,7 +670,9 @@ pai round next LANE [--send [--queue-ok] [--no-enter]]
 Builds a short resume message from the lane's newest `cp-*/RESTART.md`, falling back to
 `<work_dir>/RESTART.md`. The message names the file and its sha256, the next ID (taken from
 "下一个是 R6-XXX-NNN"), and the lane's queue. It is printed. `--send` sends it through
-`pai round inject` (same checks, records and Enter; `--no-enter` pastes only).
+`pai round inject` (same checks, records and Enter; `--no-enter` pastes only). When the lane has open
+review notes, a second line on stderr says how many and gives the `pai agents notes draft` command;
+the notes are not added to the message. Open notes on the whole round (`_round`) get their own such line.
 
 ## pai round stop
 
@@ -455,6 +686,107 @@ input box (not working, no dialog, no owner draft). Then it sends `/exit` throug
 `pai round inject`, waits until no Claude process runs under the pane, closes the tmux window, and logs the stop (the lane's `events`
 and COORDINATOR-LOG.md). A lane whose Claude already exited just has its window closed. It never signals a running Claude: if it
 does not leave within `--exit-wait` the window stays and the exit code is 1.
+
+## pai round pause, pai round resume
+
+```
+pai round pause [ROUND.json | --round-file ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json | --round-file ROUND.json] [--lock-wait SECONDS] [--write]
+```
+
+Pauses a whole round: nothing new is started or sent, and each working lane is asked to finish the Block it is on and
+stop. For example when the owner wants to keep the rest of a usage allowance for something else. Without `--write` both
+only print what they would do.
+
+`pause --write` adds `pause` to ROUND.json (`paused`, `paused_at`, `mode`: `finish-block` or `now`, `pending`: the lanes
+still working or just started at that moment, `done`: the other lanes whose newest checkpoint is sealed and whose queue
+has nothing in progress, `resume_plan`, `stopped`, `stop_message`) and logs it (COORDINATOR-LOG.md). It ends with a short
+summary. While the round is paused:
+
+- refused, with nothing sent or started (exit 1, `REFUSED: round R is paused ...`): `launch --write` (also
+  `--headless`, also `--paste-prompt`), `inject` (also `--no-enter`), `next --send`, and `new --write` into this round.
+  A send that was waiting for its lane sends nothing either (see the dispatch lock below);
+- still working: previews and dry runs (those of `launch` and `inject` add a `paused` line), `next` without `--send`,
+  `inject --clear-draft`, `l2 --write` and `prompt render --write` (they only write files), `stop`, `answer` (the owner's),
+  and everything that reads or collects: `status`, `collect`, `report`, `brief`, `metrics`, `budget`, `integrate`,
+  `prplan`, `web`, `log`, `close`;
+- `status`, `report`, `brief`, BOARD.md, the vault notes (the round's, each lane's, and the round's row in
+  `PAI/Home.md`) and the page of `pai round web` say the round is paused; `status` also prints what is finished and the
+  order to resume in;
+- `status --watch`, the one repeating job PAI has, keeps refreshing while a lane is still working, then writes the notes
+  once more and holds until the round is resumed. While it holds, the notes' `updated` stamps get old. PAI installs no
+  timer: a cron job, a systemd unit running something else, or a keep-awake of your own is yours to stop and restart.
+
+### The stop request
+
+As it writes the pause, `pause --write` sends each working lane one fixed message (it starts with `【PAI 停下指令】`):
+finish the Block you are on, seal its checkpoint, write RESTART.md, stop and wait; do not start the next Block. It goes
+through the same guarded, recorded paste as `inject --queue-ok` (a busy Claude queues it).
+
+**It is a request.** Nothing enforces it: a working lane is never interrupted, and `pai queue` and `pai handoff seal` do
+not look at the pause. The `worker-base` template (version 6) tells a worker to obey it; a prompt rendered from an older
+template, or your own, has only the message itself. When a real Claude reads a queued message, and whether it then stops
+after the Block, has **not been tried**; the tests use a stand-in. Look at `pai round status` to see what a lane does.
+
+- Due to each lane that is working (running, a queued message, a dialog, a headless run). Not due to an idle lane, nor to
+  a lane with no Block ahead of it: newest checkpoint sealed and, with a queue, nothing in progress or todo; without a
+  queue, a checkpoint named `final...`. One exception: such a lane that is working and was sent a message (`inject`,
+  `next --send`) after that checkpoint was sealed is on rework, and is asked too. A message sent before the seal and
+  still queued at it does not count.
+- A lane that is idle when the pause is written is not asked. If something of its own wakes it later (such as a command
+  it left running in the background ending), it goes on as its prompt says; not tried with a real Claude. Look at
+  `pai round status` again.
+- A lane that cannot take it gets nothing: unsent text in its input box (never overwritten), a dialog, an input box that
+  is not on screen within `--wait`, or a headless run (it takes no message; it ends at its budget cap or `--timeout`).
+  The pause holds all the same, the output and the record say which lane and why, and the exit code is 1.
+- `stop_message` in the record: `requested`, `text`, and one entry per lane asked: `lane`, `state` (`sent`: pasted and
+  Enter pressed; `not-sent`; `unknown`: it may or may not have arrived, look at the lane), `queued`, `detail`, `at`.
+- It is sent once per pause. Pausing a paused round sends nothing, also not to a lane whose request failed (resume and
+  pause again, or look at the lane yourself).
+- `--no-stop-message` sends nothing: working lanes then go on as their own prompts say (with `worker-base`, through the
+  whole queue).
+- A lane that goes idle without sealing cannot be messaged while paused: resume first.
+
+### The dispatch lock
+
+`launch --write` (interactive and `--headless`), `inject`, `next --send` and `new --write` into an existing round hold
+`ROUND.json.dispatch.lock` from their last look at the pause until the session is started or Enter is pressed (a headless
+run: until claude is started, not for the run; an interactive launch: until its Claude shows under the pane, at most 10 s;
+a send: not while it waits for its lane to become ready). `pause --write`
+and `resume --write` take the same lock. So no session is started and no message sent by these commands after a pause is
+written. A pause that finds one of them in the middle waits for it, and lists a lane it started or sent a message to in
+`pending` (`pause --now` does not end the session of a lane that was just sent a message). Of two launches of one lane
+that overlap, the second starts nothing; a Claude that takes longer than those 10 s to show is not covered for a launch
+that begins after them. After
+`--lock-wait` seconds (default 60) it gives up with exit 1, names the holder (command, lane, pid, since when) and writes
+nothing; the other commands wait up to 60 s the same way. It is an `flock`, so a process that dies lets go of it. It
+covers these `pai round` commands on one machine: not `pai paste`, `pai run`, your own `tmux send-keys`, or a command of
+an older PAI.
+
+### Status, --now, resume
+
+`status --json` always has `paused` and `paused_at`, and `pending`, `done` and `resume_plan` (empty when the round is
+not paused). While paused, `pending` and `done` are read from the lanes as they are now; `resume_plan` is the order
+recorded at the pause (`order`, `lane`, `action`: `accept`, `wait`, `send`, `restart` or `start`, `why`, `commands`; a
+later `pause --now` that stops a session records it anew).
+`pause` is the record as stored, including the lists from the moment of the pause (a later `pause --now` that stops a
+session records them anew).
+
+`--now` additionally, after the stop requests, runs [`pai round stop`](#pai-round-stop), with all its checks, for every
+lane whose Claude is running. So it ends sessions that are sealed and idle, and nothing else: **it does not interrupt or kill a working
+lane**. Such a lane (and one with a headless run going, a dialog, an unsent draft, no sealed checkpoint, or an item in
+progress in its queue, which an older sealed checkpoint does not cover) is listed as
+`NOT STOPPED`, the round stays paused, and the exit code is 1; run `pause --now --write` again when it has sealed and
+its queue shows nothing in progress.
+
+`resume --write` ends the pause and prints, in the recorded order, the command for each lane as it is now. It starts and
+sends nothing itself: run the commands you want. It names the lanes the stop request had gone to: a request still queued
+in such a lane is not taken back, so the lane may still stop after its Block; once it is idle, send it its next message.
+A held `status --watch` refreshes again on its next tick.
+
+Both can be repeated: pausing a paused round (without something new for `--now` to stop) and resuming a round that is
+not paused write and send nothing. A pause written by the budget line (see [`pai round budget`](#pai-round-budget)) records `pause.reason` `"budget"` and, in
+`pause.trigger`, the total, the line and the number of runs of unknown cost; `status` and the pause summary show it.
 
 ## pai round answer
 
@@ -485,7 +817,7 @@ the exit code is 0.
 ## pai round brief
 
 ```
-pai round brief [ROUND.json] [--out FILE] [--max-tokens 2000]
+pai round brief [ROUND.json | --round-file ROUND.json] [--out FILE] [--max-tokens 2000]
 ```
 
 The handover package for a mastermind whose context was just cleared. It contains:
@@ -503,7 +835,7 @@ log lines.
 ## pai round log
 
 ```
-pai round log "DECISION" --why "REASON" [--round-file ROUND.json]
+pai round log "DECISION" --why "REASON" [ROUND.json | --round-file ROUND.json]
 ```
 
 Owner decision PRM-D11 = C sends the mastermind's log to the vault, one page per day:
@@ -522,7 +854,7 @@ daily pages, it falls back to the index.
 ## pai round close
 
 ```
-pai round close [ROUND.json] [--only-re RE] [--all-worktrees] [--write]
+pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-worktrees] [--write]
 ```
 
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
@@ -554,11 +886,22 @@ Per lane, it adds up:
   a streamed message is counted once). A Remote Control session has no `cost_usd`, so its USD is printed **UNKNOWN**, never guessed from tokens.
   The tokens go into the lane's `usage` in ROUND.json (`--no-write` skips that);
 - `claude -p` costs: `cost_usd` or `total_cost_usd` lines in `<work_dir>/usage.jsonl` (append
-  the JSON result of `claude -p --output-format json`);
+  the `result` line of `claude -p --output-format stream-json`, or the JSON result of `--output-format json`);
 - Remote Control usage recorded by hand with `--add` (source `rc-manual`);
 - JEV requests and tokens from `<work_dir>/jev-usage.jsonl`. JEV is priced at `[budget]
   jev_usd_per_mtok`, default 0.042;
 - items done or prototyped, from the queue.
+
+**Pausing at a line (`[budget] pause_at_usd = N` in round.toml; not set = off, the default).** After each headless run is
+recorded, and on every `pai round budget` that writes (not `--no-write`), PAI counts the round's total the way this command
+does. When it has reached N, it does what `pai round pause --write` does (the same lock, the same stop request) with
+`pause.reason` `"budget"`, and records the total and the line. One line fires once: ROUND.json keeps
+`budget_pause.threshold_usd`; after `resume` the same line does not stop the round again, a higher line does. Nothing
+fires while the round is paused or not open (after a manual `resume` over an unfired line, the next look pauses it; `resume` and its `--write` preview say so: "already over the line, which has not fired").
+A headless run without a result has an unknown cost and adds nothing to the total; the budget output and the launch say
+how many there are. A `pause_at_usd` that is not a number from 0.01 to 1000000 (the range `pai doctor` checks) is reported and ignored. The line counts only what is
+recorded here (`usage.jsonl`, JEV); it is not the subscription's usage. A headless launch, and a `pai round budget` that writes (text or `--json`), whose pause could
+not be recorded exit 1.
 
 With `--remaining`, it suggests the next batch size: remaining ÷ cost per item, at most the
 items left. The cost per item is measured; otherwise `--per-item`, otherwise 0.5 USD. The
@@ -587,6 +930,8 @@ docs    = { who = "worker", model = "haiku", effort = "low" }
 
 `--jev` asks JEV for its tier for `--text`. The answer is printed as a suggestion only; the
 table stays the rule, matching how JEV is used elsewhere in PAI (a second opinion, never a gate).
+The request's usage goes to the one ledger (`pai jev usage`, kind `route`), and also to
+`$PAI_ROUND_JEV_USAGE` when that is set.
 
 ## pai decide
 
@@ -625,7 +970,7 @@ its subject is not caught, and nothing stops a program from editing the file dir
 ## pai round report
 
 ```
-pai round report [ROUND.json] [--short]
+pai round report [ROUND.json | --round-file ROUND.json] [--short]
 ```
 
 At most 10 lines for the owner, from files only: prepared / not finished / all lanes sealed final; one line per lane (items,
@@ -635,7 +980,7 @@ the owner can tick); what the owner does next. It never says the result is accep
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
 
 A `HANDOFF.md` or `NEXT-PR.md` under a lane's work folder that no seal of the lane records (F22) is reported as
@@ -667,7 +1012,7 @@ any lane has a MISMATCH or a DISAGREES.
 
 ```
 pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
+pai round collect [ROUND.json | --round-file ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
 ```
 
 **Receipts.** `pai round receipt` runs one test command without a shell, keeps its output as `test-receipt-N.log` in the
@@ -754,8 +1099,8 @@ state; they are never the source of it. Every view also exists as a plain table,
 read the same without plugins.
 
 ```
-pai round status  [ROUND.json] --write-vault
-pai round collect [ROUND.json] [--jev] [--write] --write-vault
+pai round status  [ROUND.json | --round-file ROUND.json] --write-vault
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--write] --write-vault
 pai decide answer --from-note "PAI/decisions/<ROUND>-<ID>.md" [--write]
 ```
 
@@ -927,7 +1272,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 This is a rehearsal of the merge, on a scratch copy and never on a branch. It reads only from the
@@ -985,6 +1330,31 @@ keeps the exit code, each step's status and the tail of the output.
 `--write` puts INTEGRATION.md (a managed note, kind `integration/1`) and INTEGRATION.json in the
 round's state folder. The owner approves the merge plan there; each lane is then previewed with
 `pai round prplan` and published by the owner with `pai worktree publish`.
+
+### Installed dependencies in the merged copy
+
+The merged copy is an export of the base, so what is installed but not committed (`node_modules`) is not in it, and a project's
+check cannot run there. Name the folders in the project's workbench file (`pai config edit`):
+
+```toml
+[review]
+integrate_copy_dirs = ["node_modules", "web/node_modules"]
+```
+
+With `--test`, after the patches and before the check, each folder is **copied** from the main clone into the merged copy. It is a
+real copy, not a link to the folder, so a check that writes there does not change the clone. Nothing is installed or fetched, and
+nothing is copied without `--test`. The copy stays with the rest of the integration folder, and takes that much disk each run.
+
+- Entries are relative folders inside the repository; absolute paths, `~`, `..` and `.git` are refused, and so is a destination a
+  patch has turned into a link.
+- A folder that is missing in the main clone is an error that names the lanes whose worktree has it. A folder already in the merged
+  copy, or whose parent is not in it, is left alone and reported as skipped.
+- Read the warnings (also in INTEGRATION.md): links inside the copied folder that point outside the merged copy still reach the
+  original files, and when the patches change a manifest (`package.json`, a lock file, …) the copied dependencies are the old ones.
+  A folder that resolves to a place outside the repository, because it or a level above it is a link in the main clone, is
+  copied all the same, with a warning that names where it came from.
+- It suits folders that work wherever they are, such as `node_modules`. A Python virtual environment keeps absolute paths in its
+  scripts and does not.
 
 ### Stale data is refused
 

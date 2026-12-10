@@ -3,16 +3,20 @@
     boss(round_rec, pending)      one row per lane: done? can I accept it? what do I do?  (derived, never stored)
     notes(state_dir, dir=None)    the notes written so far, newest last
     write_note(state_dir, dir, expect_sha, text, ...)    one new Markdown file; the sealed handoff is never touched
-    `pai agents notes add|list|draft|done`               the same from the command line
+    write_round_note(state_dir, text, ...)               a note on the round as a whole (`_notes/_round/round/`)
+    withdraw(state_dir, note_id, ...)                    one appended line; the note file stays as written
+    `pai agents notes add|list|draft|done|withdraw`      the same from the command line
 
 A note is `<round folder>/_notes/<lane>/<checkpoint>/<UTC stamp>-<n>.md`: front matter (format pai-review-note/1) and
-free text, written once with O_EXCL and fsync, never edited. The `_` folder is invisible to the lane scans (they accept
+free text, written once with O_EXCL and fsync, never edited or deleted: a wrong note is withdrawn (a line in the lane's
+USED.jsonl), and a corrected one is a new file that names the one it replaces. The `_` folder is invisible to the lane scans (they accept
 names that start with a letter or digit). A note carries the sealed_sha256 of the handoff it was written against and is
 refused when the handoff is not that one any more. Standard library only.
 """
 import json
 import os
 import re
+import shlex
 import time
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -21,6 +25,8 @@ SHA = re.compile(r"[0-9a-f]{12,64}\Z")
 MAX_TEXT = 4000
 FORMAT = "pai-review-note/1"
 AUTHORS = ("owner", "mastermind")
+ROUND_LANE, ROUND_CP = "_round", "round"  # a note on the whole round: no lane (a lane name cannot start with _), no handoff
+WITHDRAWN = "withdrawn"  # the `in` of a withdrawn note's USED.jsonl line: an older PAI reads it as used, never as open
 TOTALS = re.compile(r"^Totals:.*?\bdone (\d+)\b.*?\((\d+) items?\)", re.M)
 TODO = re.compile(r"\b(todo|doing|blocked|owner-only|prototype) (\d+)")
 
@@ -99,11 +105,12 @@ def notes(state_dir, d=None):
             used[lane] = used_map(state_dir, lane)
     for lane, cp in pairs:
         nd = os.path.join(root, lane, cp)
-        if not (NAME.match(lane) and h.CHECKPOINT.fullmatch(cp)) or not os.path.isdir(nd) or os.path.islink(nd):
+        whole = (lane, cp) == (ROUND_LANE, ROUND_CP)
+        if not (whole or NAME.match(lane) and h.CHECKPOINT.fullmatch(cp)) or not os.path.isdir(nd) or os.path.islink(nd):
             continue
         sha = None
         cd = os.path.join(state_dir, lane, cp)
-        if os.path.isfile(os.path.join(cd, "SEAL.json")):
+        if not whole and os.path.isfile(os.path.join(cd, "SEAL.json")):
             sha = h.sealed_state(cd).get("handoff_sha256")
         for fn in sorted(os.listdir(nd)):
             p = os.path.join(nd, fn)
@@ -112,11 +119,13 @@ def notes(state_dir, d=None):
             fm, body = _front(_read(p))
             if fm.get("format") != FORMAT:
                 continue
+            mark = used[lane].get((cp, fn[:-3])) or used[lane].get((None, fn[:-3])) or {}
             out.append({"id": "%s/%s/%s" % (lane, cp, fn[:-3]), "lane": lane, "checkpoint": cp, "target": fm.get("target"),
                         "target_ref": fm.get("target_ref") or "", "target_sha256": fm.get("target_sha256"),
                         "author": fm.get("author"), "at": fm.get("at"), "via": fm.get("via"), "quote": _unquote(fm.get("quote")),
-                        "current": bool(sha and fm.get("target_sha256") == sha), "text": body.strip(),
-                        "used_in": (used[lane].get(fn[:-3]) or {}).get("in")})
+                        "current": whole or bool(sha and fm.get("target_sha256") == sha), "text": body.strip(),
+                        "used_in": mark.get("in"), "withdrawn": mark.get("withdrawn") is True,
+                        "replaced_by": mark.get("replaced_by"), "replaces": fm.get("replaces") or None})
     return sorted(out, key=lambda n: (n["at"] or "", n["id"]))
 
 
@@ -131,28 +140,27 @@ def _unquote(value):
 
 
 def used_map(state_dir, lane):
-    """{note file stem: the USED.jsonl line} of one lane; a torn or foreign line is skipped. Append-only: the first line for a
-    note stands."""
+    """{(checkpoint, note file stem): the USED.jsonl line} of one lane; a torn or foreign line is skipped. Append-only: the
+    first line for a note stands. A line written before the checkpoint was recorded has None there: file names repeat across
+    checkpoints, so such a line counts for every note of that name, as it did then."""
     out = {}
     path = os.path.join(state_dir, "_notes", lane, "USED.jsonl")
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:  # a stray byte spoils its line, not the file
             for raw in f:
                 try:
                     d = json.loads(raw)
                 except ValueError:
                     continue
                 if isinstance(d, dict) and isinstance(d.get("note"), str):
-                    out.setdefault(d["note"], d)
+                    cp = d.get("checkpoint")
+                    out.setdefault((cp if isinstance(cp, str) else None, d["note"]), d)
     except OSError:
         pass
     return out
 
 
-def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target_ref="", now=None, quote=None):
-    """Write one note on the sealed handoff `d` (lane/cp). Refused (nothing written) unless EXPECT_SHA is the start of the
-    handoff's sealed body sha256. Returns {state: "written", id, path, target_sha256}."""
-    lane, cp = split_dir(d)
+def _checked_text(author, via, target_ref, text):
     if author not in AUTHORS or via not in ("web", "file"):
         raise NoteError(400, "author is owner or mastermind; via is web or file")
     if not REF.match(target_ref or ""):
@@ -162,15 +170,11 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
         raise NoteError(400, "write something: a note cannot be empty")
     if len(text) > MAX_TEXT or "\0" in text:
         raise NoteError(400, "a note is at most %d characters of text" % MAX_TEXT)
-    if not SHA.match(expect_sha or ""):
-        raise NoteError(400, "expect_sha is the 12+ hex digits of the handoff's sealed sha256 the page showed")
-    cd = os.path.join(state_dir, lane, cp)
-    if os.path.islink(os.path.join(state_dir, lane)) or not os.path.isfile(os.path.join(cd, "SEAL.json")):
-        raise NoteError(404, "%s/%s is not a sealed checkpoint of this round" % (lane, cp))
-    sha = _handoff().sealed_state(cd).get("handoff_sha256")
-    if not sha or not sha.startswith(expect_sha):
-        raise NoteError(409, "MISMATCH: %s/%s was sealed again since the page loaded (now %s, the page showed %s); "
-                             "reload and read it again" % (lane, cp, (sha or "?")[:12], expect_sha[:12]))
+    return text
+
+
+def _new_file(state_dir, lane, cp, fields, text, now, quote=None, replaces=None):
+    """Create `_notes/<lane>/<cp>/<stamp>-<n>.md` (O_EXCL, fsync) and return (id, path)."""
     nd = os.path.join(state_dir, "_notes", lane, cp)
     if os.path.islink(os.path.join(state_dir, "_notes")):
         raise NoteError(400, "_notes is a link; refusing")
@@ -179,12 +183,13 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
             raise NoteError(400, "%s is a link; refusing" % os.path.relpath(part, state_dir))
     os.makedirs(nd, exist_ok=True)
     t = now or time.gmtime()
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", t)
-    head = "---\nformat: %s\nround: %s\nlane: %s\ncheckpoint: %s\ntarget: handoff\ntarget_ref: %s\ntarget_sha256: %s\n" \
-           "author: %s\nat: %s\nvia: %s\n%s---\n\n" % (
-               FORMAT, os.path.basename(os.path.abspath(state_dir)), lane, cp, target_ref or "", sha, author, at, via,
-               "quote: %s\n" % json.dumps(quote, ensure_ascii=False) if quote else "")
-    data = (head + text + "\n").encode("utf-8")
+    fields = [("format", FORMAT), ("round", os.path.basename(os.path.abspath(state_dir)))] + fields
+    fields.insert(-1, ("at", time.strftime("%Y-%m-%dT%H:%M:%SZ", t)))
+    if quote:
+        fields.append(("quote", json.dumps(quote, ensure_ascii=False)))
+    if replaces:
+        fields.append(("replaces", replaces))
+    data = ("---\n" + "".join("%s: %s\n" % kv for kv in fields) + "---\n\n" + text + "\n").encode("utf-8")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", t)
     for n in range(1, 100):
         path = os.path.join(nd, "%s-%d.md" % (stamp, n))
@@ -196,8 +201,39 @@ def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        return {"state": "written", "id": "%s/%s/%s-%d" % (lane, cp, stamp, n), "path": path, "target_sha256": sha}
+        return "%s/%s/%s-%d" % (lane, cp, stamp, n), path
     raise NoteError(409, "too many notes in one second; try again")
+
+
+def write_round_note(state_dir, text, author="owner", via="file", target_ref="", now=None, quote=None, replaces=None):
+    """A note on the round as a whole. It belongs to no sealed handoff, so there is no sha to match."""
+    text = _checked_text(author, via, target_ref, text)
+    if not os.path.isdir(state_dir):
+        raise NoteError(404, "%s is not a round folder" % state_dir)
+    ident, path = _new_file(state_dir, ROUND_LANE, ROUND_CP, [("target", "round"), ("target_ref", target_ref or ""),
+                            ("author", author), ("via", via)], text, now, quote, replaces)
+    return {"state": "written", "id": ident, "path": path, "target_sha256": None}
+
+
+def write_note(state_dir, d, expect_sha, text, author="owner", via="web", target_ref="", now=None, quote=None,
+               replaces=None):
+    """Write one note on the sealed handoff `d` (lane/cp). Refused (nothing written) unless EXPECT_SHA is the start of the
+    handoff's sealed body sha256. Returns {state: "written", id, path, target_sha256}."""
+    lane, cp = split_dir(d)
+    text = _checked_text(author, via, target_ref, text)
+    if not SHA.match(expect_sha or ""):
+        raise NoteError(400, "expect_sha is the 12+ hex digits of the handoff's sealed sha256 the page showed")
+    cd = os.path.join(state_dir, lane, cp)
+    if os.path.islink(os.path.join(state_dir, lane)) or not os.path.isfile(os.path.join(cd, "SEAL.json")):
+        raise NoteError(404, "%s/%s is not a sealed checkpoint of this round" % (lane, cp))
+    sha = _handoff().sealed_state(cd).get("handoff_sha256")
+    if not sha or not sha.startswith(expect_sha):
+        raise NoteError(409, "MISMATCH: %s/%s was sealed again since the page loaded (now %s, the page showed %s); "
+                             "reload and read it again" % (lane, cp, (sha or "?")[:12], expect_sha[:12]))
+    ident, path = _new_file(state_dir, lane, cp, [("lane", lane), ("checkpoint", cp), ("target", "handoff"),
+                            ("target_ref", target_ref or ""), ("target_sha256", sha), ("author", author), ("via", via)],
+                            text, now, quote, replaces)
+    return {"state": "written", "id": ident, "path": path, "target_sha256": sha}
 
 
 # -- processing notes (R7-INB-031) -------------------------------------------------------------
@@ -209,30 +245,58 @@ def open_notes(state_dir, lane=None):
     return [n for n in notes(state_dir) if not n["used_in"] and (not lane or n["lane"] == lane)]
 
 
-def mark_used(state_dir, note_id, label, now=None):
-    """Append `{note, in, at}` to the lane's USED.jsonl: this note was read by the step LABEL (a checkpoint or a Block, such as
-    cp-C). Refused for an unknown note or one already used (a note is processed once; nothing is edited or removed)."""
+def open_note(state_dir, note_id):
+    """The note `note_id`, still open: 400 for a malformed id, 404 for none, 409 once used or withdrawn."""
     parts = str(note_id or "").split("/")
-    if len(parts) != 3 or not all(NAME.match(x) for x in parts[:1]) or not USED_RE.match(parts[2]):
+    if len(parts) != 3 or not (parts[0] == ROUND_LANE or NAME.match(parts[0])) or not USED_RE.match(parts[2]):
         raise NoteError(400, "a note id is <lane>/<checkpoint>/<file name without .md>, as `pai agents notes list` prints it")
-    label = (label or "").strip()
-    if not USED_RE.match(label):
-        raise NoteError(400, "--in is the step that used the note: a checkpoint or Block name such as cp-C")
-    lane = parts[0]
-    found = [n for n in notes(state_dir, "%s/%s" % (parts[0], parts[1])) if n["id"] == note_id]
+    d = None if parts[:2] == [ROUND_LANE, ROUND_CP] else "%s/%s" % (parts[0], parts[1])
+    found = [n for n in notes(state_dir, d) if n["id"] == note_id]
     if not found:
         raise NoteError(404, "no note %s" % note_id)
+    if found[0]["withdrawn"]:
+        raise NoteError(409, "%s was withdrawn" % note_id)
     if found[0]["used_in"]:
         raise NoteError(409, "%s was already used in %s; a note is processed once" % (note_id, found[0]["used_in"]))
-    d = os.path.join(state_dir, "_notes", lane)
-    line = json.dumps({"note": parts[2], "in": label, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", now or time.gmtime())},
-                      sort_keys=True) + "\n"
-    fd = os.open(os.path.join(d, "USED.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    return found[0]
+
+
+def _append_used(state_dir, note_id, fields, now=None):
+    lane, cp, stem = note_id.split("/")
+    line = json.dumps(dict(fields, note=stem, checkpoint=cp, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", now or time.gmtime())),
+                      sort_keys=True, ensure_ascii=False) + "\n"
+    fd = os.open(os.path.join(state_dir, "_notes", lane, "USED.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(line)
         f.flush()
         os.fsync(f.fileno())
+
+
+def mark_used(state_dir, note_id, label, now=None):
+    """Append `{note, checkpoint, in, at}` to the lane's USED.jsonl: this note was read by the step LABEL (a checkpoint or a
+    Block, such as cp-C). Refused for an unknown note or one already used or withdrawn (a note is processed once; nothing is
+    edited or removed)."""
+    label = (label or "").strip()
+    if not USED_RE.match(label) or label == WITHDRAWN:
+        raise NoteError(400, "--in is the step that used the note: a checkpoint or Block name such as cp-C")
+    open_note(state_dir, note_id)
+    _append_used(state_dir, note_id, {"in": label}, now)
     return {"state": "used", "id": note_id, "in": label}
+
+
+def withdraw(state_dir, note_id, by="owner", quote=None, reason="", replaced_by=None, now=None):
+    """Take back an open note: one appended line, so it leaves the drafts and the open counts. The note file stays as it was
+    written. A note a step already used cannot be withdrawn: the step has read it."""
+    if by not in AUTHORS:
+        raise NoteError(400, "by is owner or mastermind")
+    reason = " ".join((reason or "").split())
+    if len(reason) > MAX_TEXT or "\0" in reason:
+        raise NoteError(400, "a reason is at most %d characters of text" % MAX_TEXT)
+    open_note(state_dir, note_id)
+    fields = {"in": WITHDRAWN, "withdrawn": True, "by": by}
+    fields.update({k: v for k, v in (("quote", quote), ("reason", reason), ("replaced_by", replaced_by)) if v})
+    _append_used(state_dir, note_id, fields, now)
+    return {"state": WITHDRAWN, "id": note_id}
 
 
 def _first_line(text, n=100):
@@ -261,9 +325,12 @@ def drafts(r, lane):
     ln = next((x for x in r.get("lanes") or [] if x.get("name") == lane), {})
     prefix, num, width = _next_number(ln.get("def"))
     cps = sorted({n["checkpoint"] for n in mine})
-    head = ["Review notes for lane %s (%d open, written on %s). The owner or the mastermind wrote them while reviewing; answer each "
-            "one by its id in your next handoff (Decisions within authority: one line per note id), or say why not." % (
-                lane, len(mine), ", ".join(cps) or "-"), ""]
+    ask = ("The owner or the mastermind wrote them while reviewing; answer each one by its id in your next handoff (Decisions "
+           "within authority: one line per note id), or say why not.")
+    if lane == ROUND_LANE:
+        head = ["Review notes on the whole round %s (%d open). %s" % (r.get("round") or "", len(mine), ask), ""]
+    else:
+        head = ["Review notes for lane %s (%d open, written on %s). %s" % (lane, len(mine), ", ".join(cps) or "-", ask), ""]
     body = []
     for n in mine:
         body += ["- note %s (%s on %s, %s%s)" % (n["id"], n["author"], n["checkpoint"], n["at"],
@@ -284,8 +351,8 @@ def write_drafts(r, lane, d=None):
     d = d or drafts(r, lane)
     if not d["notes"]:
         return []
-    if not NAME.match(lane):
-        raise NoteError(400, "lane is a lane name")
+    if not (lane == ROUND_LANE or NAME.match(lane)):
+        raise NoteError(400, "lane is a lane name, or _round")
     folder = os.path.join(r["state_dir"], "_notes", lane)
     os.makedirs(folder, exist_ok=True)
     out = []
@@ -346,7 +413,7 @@ def boss(r, pending=None, rows=None):
         df = ln.get("def") or {}
         row = {"lane": name, "goal": df.get("goal") or "", "state": "no handoff yet", "checkpoint": None, "items": None,
                "accept": {"state": "not yet", "reason": "the lane has not sealed a handoff"}, "todo": [],
-               "notes": sum(1 for n in all_notes if n["lane"] == name),
+               "notes": sum(1 for n in all_notes if n["lane"] == name and not n["withdrawn"]),
                "notes_open": sum(1 for n in all_notes if n["lane"] == name and not n["used_in"])}
         try:
             cps = _checkpoints(sd, name)
@@ -385,7 +452,8 @@ def boss(r, pending=None, rows=None):
         if row["todo"] and row["state"] != "unknown":
             row["state"] = "waiting for you"
         lanes.append(row)
-    return {"format": "pai-round-boss", "version": 1, "round": r.get("round"), "lanes": lanes, "pending": len(pending)}
+    return {"format": "pai-round-boss", "version": 1, "round": r.get("round"), "lanes": lanes, "pending": len(pending),
+            "round_notes_open": sum(1 for n in all_notes if n["lane"] == ROUND_LANE and not n["used_in"])}
 
 
 # -- the decision ledger (R7-INB-030) ---------------------------------------------------------
@@ -511,6 +579,20 @@ def _add(r, a):
                 body = f.read(4 * MAX_TEXT + 1)
         except (OSError, UnicodeDecodeError) as e:
             raise NoteError(400, "cannot read %s: %s" % (a.file, e))
+    if a.replaces:
+        old = open_note(r["state_dir"], a.replaces)
+        if old["lane"] != (ROUND_LANE if a.dir == ROUND_LANE else a.dir.split("/")[0]):
+            raise NoteError(400, "--replaces: %s is a note of %s, not of the lane this one is written on" % (a.replaces, old["lane"]))
+    if a.dir == ROUND_LANE:
+        if a.expect_sha:
+            raise NoteError(400, "a note on the whole round has no sealed handoff: leave --expect-sha out")
+        _checked_text(by, "file", a.target_ref, body)
+        if not a.write:
+            print("preview: a note by %s on the whole round (nothing is written; add --write)" % by)
+            return 0
+        res = write_round_note(r["state_dir"], body, author=by, target_ref=a.target_ref, quote=quote or None,
+                               replaces=a.replaces)
+        return _written(r, a, res, by, quote)
     if not a.expect_sha:
         lane, cp = split_dir(a.dir)
         cd = os.path.join(r["state_dir"], lane, cp)
@@ -526,29 +608,53 @@ def _add(r, a):
         print("preview: a note by %s on %s against sha %s (nothing is written; add --write)" % (by, a.dir, a.expect_sha[:16]))
         return 0
     res = write_note(r["state_dir"], a.dir, a.expect_sha, body, author=by, via="file", target_ref=a.target_ref,
-                     quote=quote or None)
+                     quote=quote or None, replaces=a.replaces)
+    return _written(r, a, res, by, quote)
+
+
+def _written(r, a, res, by, quote):
     print("%s: written to %s" % (res["id"], res["path"]))
+    if a.replaces:
+        withdraw(r["state_dir"], a.replaces, by=by, quote=quote or None, replaced_by=res["id"])
+        print("%s: withdrawn, replaced by %s" % (a.replaces, res["id"]))
+    return 0
+
+
+def _withdraw(r, a):
+    """`pai agents notes withdraw`: who may take a note back follows the same rule as who may write one."""
+    import decide
+    try:
+        by, quote = decide.check_by(a.by, a.quote)
+    except decide.DecideError as e:
+        raise NoteError(400, str(e))
+    note = open_note(r["state_dir"], a.note)
+    if not a.write:
+        print("preview: %s would withdraw %s (%s: %s); nothing is written; add --write" % (
+            by, a.note, note["author"], _first_line(note["text"])))
+        return 0
+    withdraw(r["state_dir"], a.note, by=by, quote=quote or None, reason=a.reason)
+    print("%s: withdrawn (the note file stays; it is in no draft and not counted as open)" % a.note)
     return 0
 
 
 def main(argv):
     import argparse
-    ap = argparse.ArgumentParser(prog="pai agents notes", description="review notes on sealed handoffs: write one, list the open ones, "
-                                 "draft the next step's input from them, mark one as used")
+    ap = argparse.ArgumentParser(prog="pai agents notes", description="review notes on sealed handoffs and on a round: write one, "
+                                 "list the open ones, draft the next step's input from them, mark one as used, withdraw one")
     sub = ap.add_subparsers(dest="cmd", required=True)
     ls = sub.add_parser("list", help="the notes of a round (open ones unless --all)")
     ls.add_argument("round")
     ls.add_argument("--lane")
-    ls.add_argument("--all", action="store_true", help="also the notes already used")
+    ls.add_argument("--all", action="store_true", help="also the notes already used or withdrawn")
     ls.add_argument("--json", action="store_true")
     dr = sub.add_parser("draft", help="a resume message for the mastermind and next-Block item lines from the lane's open notes "
                         "(plain text; nothing is sent)")
     dr.add_argument("round")
-    dr.add_argument("lane")
+    dr.add_argument("lane", help="a lane, or _round for the notes on the whole round")
     dr.add_argument("--write", action="store_true", help="write DRAFT-resume.txt and DRAFT-items.txt under _notes/<lane>/")
-    ad = sub.add_parser("add", help="write one note on a sealed handoff (preview unless --write)")
+    ad = sub.add_parser("add", help="write one note on a sealed handoff or on the whole round (preview unless --write)")
     ad.add_argument("round")
-    ad.add_argument("dir", help="the handoff: <lane>/<checkpoint>")
+    ad.add_argument("dir", help="the handoff: <lane>/<checkpoint>; or _round for a note on the whole round")
     text = ad.add_mutually_exclusive_group(required=True)
     text.add_argument("--text", help="the note")
     text.add_argument("--file", help="read the note from this UTF-8 file")
@@ -556,7 +662,16 @@ def main(argv):
     ad.add_argument("--target-ref", default="", help="the item or proposal the note is about")
     ad.add_argument("--by", choices=AUTHORS, help="who says it (default owner; in an agent session it must be mastermind)")
     ad.add_argument("--quote", help="with --by mastermind: the owner's words")
+    ad.add_argument("--replaces", metavar="NOTE_ID", help="an open note of the same lane that this one corrects: it is "
+                    "withdrawn (its file stays)")
     ad.add_argument("--write", action="store_true")
+    wd = sub.add_parser("withdraw", help="take back one open note (append-only; preview unless --write)")
+    wd.add_argument("round")
+    wd.add_argument("note", help="the id `list` prints: <lane>/<checkpoint>/<file>")
+    wd.add_argument("--reason", default="", help="why, kept beside the mark")
+    wd.add_argument("--by", choices=AUTHORS, help="who takes it back (default owner; in an agent session it must be mastermind)")
+    wd.add_argument("--quote", help="with --by mastermind: the owner's words")
+    wd.add_argument("--write", action="store_true")
     dn = sub.add_parser("done", help="mark one note as used by a step (append-only)")
     dn.add_argument("round")
     dn.add_argument("note", help="the id `list` prints: <lane>/<checkpoint>/<file>")
@@ -571,13 +686,20 @@ def main(argv):
                 print(json.dumps(got, indent=1, ensure_ascii=False))
                 return 0
             for n in got:
-                print("%s  %s  %s  %s%s" % (n["id"], n["author"], n["at"], "used in %s  " % n["used_in"] if n["used_in"] else "",
+                print("%s  %s  %s  %s%s" % (n["id"], n["author"], n["at"], "withdrawn  " if n["withdrawn"] else
+                                            "used in %s  " % n["used_in"] if n["used_in"] else "",
                                             _first_line(n["text"])))
             print("%d note(s)%s" % (len(got), "" if a.all else " open"))
             return 0
         if a.cmd == "add":
             return _add(r, a)
+        if a.cmd == "withdraw":
+            return _withdraw(r, a)
         if a.cmd == "draft":
+            whole = len(open_notes(r["state_dir"], ROUND_LANE)) if a.lane != ROUND_LANE else 0
+            if whole:
+                print("%d open note(s) on the whole round are not in this draft: pai agents notes draft %s %s\n" % (
+                    whole, shlex.quote(a.round), ROUND_LANE))
             d = drafts(r, a.lane)
             if not d["notes"]:
                 print("no open note for lane %s" % a.lane)

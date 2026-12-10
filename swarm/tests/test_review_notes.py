@@ -30,6 +30,20 @@ def tree_hash(d):
     return h.hexdigest()
 
 
+class Unquote(unittest.TestCase):
+    """review_notes._unquote: the `quote` line of a note is a JSON string; a hand-written plain one is kept."""
+
+    def test_json_is_decoded_plain_or_broken_text_kept_and_empty_is_none(self):
+        u = review_notes._unquote
+        self.assertEqual(u('"says \\"no\\"\\nthen stops"'), 'says "no"\nthen stops')
+        self.assertEqual(u('"\\u00e9t\\u00e9"'), "\u00e9t\u00e9")
+        self.assertEqual(u("a plain quote, written by hand"), "a plain quote, written by hand")
+        self.assertEqual(u('"never closed'), '"never closed')  # not JSON: taken as it is, no error
+        self.assertEqual(u('plain "with" quotes inside'), 'plain "with" quotes inside')
+        self.assertIsNone(u(None))
+        self.assertIsNone(u(""))
+
+
 class Notes(Base):
     def setUp(self):
         super().setUp()
@@ -284,6 +298,121 @@ class Process(Base):
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("2 note(s) open", p.stdout)
+
+
+class Correct(Base):
+    """A7: a note is never edited or deleted on disk; it is withdrawn (one appended line), and an edit is a new note
+    that names the one it replaces. And a note on the round as a whole."""
+    pai = Process.pai
+
+    def setUp(self):
+        super().setUp()
+        self.cp, self.sha = sealed_handoff(self.rd, "rules", "cp-A", body=TOTALS_OPEN)
+        self.r = dict(self.round, state_dir=self.rd)
+        self.a = review_notes.write_note(self.rd, "rules/cp-A", self.sha, "wrong remark", now=time.gmtime(1_795_000_000))
+
+    def ok(self, *args, **kw):
+        p = self.pai(*args, **kw)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout
+
+    def refused(self, *args, **kw):
+        p = self.pai(*args, **kw)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def test_withdraw_previews_then_appends_and_the_note_file_stays(self):
+        before = rd(self.a["path"])
+        used = os.path.join(self.rd, "_notes", "rules", "USED.jsonl")
+        self.assertIn("preview", self.ok("withdraw", self.rd, self.a["id"]))
+        self.assertFalse(os.path.exists(used))
+        self.assertIn("withdrawn", self.ok("withdraw", self.rd, self.a["id"], "--reason", "I misread", "--write"))
+        self.assertEqual(rd(self.a["path"]), before)
+        line = json.loads(rd(used))
+        self.assertEqual((line["in"], line["withdrawn"], line["by"], line["reason"]), ("withdrawn", True, "owner", "I misread"))
+        n = review_notes.notes(self.rd)[0]
+        self.assertEqual((n["withdrawn"], n["used_in"]), (True, "withdrawn"))
+        self.assertEqual(review_notes.open_notes(self.rd), [])
+        self.assertEqual(review_notes.drafts(self.r, "rules")["notes"], [])
+        self.assertIn("withdrawn", self.ok("list", self.rd, "--all"))
+        b = self.get("/api/round/boss")[1]["lanes"][0]
+        self.assertEqual((b["notes"], b["notes_open"]), (0, 0))
+        self.assertIn("withdrawn", self.refused("withdraw", self.rd, self.a["id"], "--write"))
+        self.assertIn("withdrawn", self.refused("done", self.rd, self.a["id"], "--in", "cp-C"))
+
+    def test_a_used_note_cannot_be_withdrawn_or_replaced(self):
+        review_notes.mark_used(self.rd, self.a["id"], "cp-C")
+        self.assertIn("cp-C", self.refused("withdraw", self.rd, self.a["id"], "--write"))
+        before = len(review_notes.notes(self.rd))
+        self.assertIn("cp-C", self.refused("add", self.rd, "rules/cp-A", "--text", "new", "--replaces", self.a["id"],
+                                           "--expect-sha", self.sha[:16], "--write"))
+        self.assertEqual(len(review_notes.notes(self.rd)), before, "nothing was written")
+
+    def test_replace_writes_a_new_note_and_withdraws_the_old_one(self):
+        self.ok("add", self.rd, "rules/cp-A", "--text", "right remark", "--replaces", self.a["id"], "--expect-sha",
+                self.sha[:16], "--write")
+        old, new = sorted(review_notes.notes(self.rd), key=lambda n: not n["withdrawn"])
+        self.assertEqual((old["id"], old["replaced_by"], new["replaces"]), (self.a["id"], new["id"], self.a["id"]))
+        self.assertEqual([n["text"] for n in review_notes.open_notes(self.rd)], ["right remark"])
+        self.assertIn("no note", self.refused("add", self.rd, "rules/cp-A", "--text", "x", "--replaces", "rules/cp-A/none",
+                                              "--expect-sha", self.sha[:16], "--write"))
+
+    def test_an_agent_session_withdraws_only_as_mastermind_with_the_owners_words(self):
+        for extra in ((), ("--by", "mastermind"), ("--by", "owner")):
+            self.refused("withdraw", self.rd, self.a["id"], "--write", *extra, agent=True)
+        self.assertEqual(len(review_notes.open_notes(self.rd)), 1)
+        self.ok("withdraw", self.rd, self.a["id"], "--by", "mastermind", "--quote", "drop that one", "--write", agent=True)
+        line = json.loads(rd(os.path.join(self.rd, "_notes", "rules", "USED.jsonl")))
+        self.assertEqual((line["by"], line["quote"]), ("mastermind", "drop that one"))
+
+    def test_a_mark_on_one_checkpoint_does_not_mark_a_note_of_the_same_name_on_another(self):
+        cp, sha = sealed_handoff(self.rd, "rules", "cp-B", body=TOTALS_OPEN)
+        b = review_notes.write_note(self.rd, "rules/cp-B", sha, "other checkpoint", now=time.gmtime(1_795_000_000))
+        self.assertEqual(b["id"].split("/")[2], self.a["id"].split("/")[2])
+        review_notes.mark_used(self.rd, self.a["id"], "cp-C")
+        self.assertEqual([n["id"] for n in review_notes.open_notes(self.rd)], [b["id"]])
+        review_notes.mark_used(self.rd, b["id"], "cp-D")
+        self.assertEqual(review_notes.open_notes(self.rd), [])
+
+    def test_an_old_used_line_without_a_checkpoint_still_counts(self):
+        wr(os.path.join(self.rd, "_notes", "rules", "USED.jsonl"),
+           json.dumps({"note": self.a["id"].split("/")[2], "in": "cp-C", "at": "2026-11-23T00:00:00Z"}) + "\n")
+        self.assertEqual(review_notes.open_notes(self.rd), [])
+
+    # -- the round as a whole ----------------------------------------------------------------
+    def test_a_note_on_the_whole_round(self):
+        self.assertIn("preview", self.ok("add", self.rd, "_round", "--text", "stop adding features"))
+        self.assertFalse(os.path.exists(os.path.join(self.rd, "_notes", "_round")))
+        self.ok("add", self.rd, "_round", "--text", "stop adding features", "--write")
+        n = [x for x in review_notes.notes(self.rd) if x["lane"] == "_round"]
+        self.assertEqual([(x["target"], x["checkpoint"], x["current"], x["author"]) for x in n],
+                         [("round", "round", True, "owner")])
+        self.assertTrue(n[0]["id"].startswith("_round/round/"))
+        self.assertIn("2 note(s) open", self.ok("list", self.rd))
+        import round_status
+        r = {"round": "R", "project": "p", "base_sha": "0" * 40, "_path": os.path.join(self.rd, "ROUND.json"),
+             "state_dir": self.rd, "lanes": []}
+        self.assertEqual(round_status.as_json(r, [])["round_notes_open"], 1)
+        self.assertIn("open note(s) on the whole round", round_status.render(r, []))
+        lane = self.ok("draft", self.rd, "rules")
+        self.assertIn("1 open note(s) on the whole round", lane)
+        self.assertNotIn("stop adding features", lane)
+        mine = self.ok("draft", self.rd, "_round", "--write")
+        self.assertIn("stop adding features", mine)
+        self.assertIn("PREFIX-NNN", mine)
+        boss = self.get("/api/round/boss")[1]
+        self.assertEqual((boss["round_notes_open"], [x["lane"] for x in boss["lanes"]].count("_round")), (1, 0))
+        self.ok("done", self.rd, n[0]["id"], "--in", "cp-C")
+        self.assertEqual(self.get("/api/round/boss")[1]["round_notes_open"], 0)
+
+    def test_a_round_note_takes_no_sha_and_an_agent_needs_the_owners_words(self):
+        self.assertIn("--expect-sha", self.refused("add", self.rd, "_round", "--text", "x", "--expect-sha", self.sha[:16],
+                                                   "--write"))
+        self.refused("add", self.rd, "_round", "--text", "x", "--write", agent=True)
+        self.refused("add", self.rd, "_round", "--text", " ", "--write")
+        self.assertFalse(os.path.exists(os.path.join(self.rd, "_notes", "_round")))
+        self.assertEqual(self.post("/api/round/note", {"dir": "_round", "expect_sha": self.sha, "text": "x"})[0], 400,
+                         "the page does not write round notes")
 
 
 class Boss(Base):

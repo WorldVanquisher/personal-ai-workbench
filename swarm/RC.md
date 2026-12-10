@@ -179,6 +179,14 @@ records), assign the next queued note, keep the running Claude session. An open 
 closed without merging, no PR, or local commits that were not in the merged PR change
 nothing. A dirty worktree blocks the rollover and is left as it is.
 
+A handoff (`CONTINUATION.md`) takes work out of this queue. A note with `handed_off_from` is
+not taken by `rc next`, also not by name with `--task`, and a lane that was handed off is not
+rolled over: `pai run --continue NOTE` takes that work up, from the head it was handed off at.
+Two limits today: `pai run --continue` accepts a continuation of lane `a` only (for another
+lane it refuses and points at `rc up`), and the older headless `pai-swarm run` does not look at
+`handed_off_from`. A note whose continuation was already used stays out of the queue until you
+remove `handed_off_from` yourself.
+
 From a terminal, `rc next` first asks for every rolled-over lane's branch name (Enter keeps
 `<stem>-N`), and changes nothing until all are answered: Ctrl-D or Ctrl-C at any prompt rolls
 over no lane. `--plan` and `--no-input` never ask. Each lane's next note is reserved as it is
@@ -232,6 +240,39 @@ python3 $SWARM/publish_check.py --repo ~/workspace/french-learning-app \
 ```
 
 The last one can only report: the commit is already public.
+
+**Commit numbers in release notes.** A rebase gives every commit a new number, and release
+notes that cite the old ones are left behind. This is a separate check of the same script;
+it makes no attribution check, and the options above (title, body, squash message, opt-in)
+are refused with it.
+
+```sh
+python3 $SWARM/publish_check.py --repo REPO --range BASE..HEAD --release-notes RELEASE_NOTES.md
+python3 $SWARM/publish_check.py --repo REPO --range BASE..HEAD --release-notes RELEASE_NOTES.md --fix
+```
+
+A commit number is a word of 7 to 40 hex digits, in either case and anywhere in the file
+(comments and code blocks too), that the repository knows as a commit. It is **stale** when it
+is not in the history of `HEAD`, the right end of the range; a commit from before `BASE` is
+current. For a stale number the new one is named only when **exactly one** commit in
+`BASE..HEAD` has the same subject; two with that subject, or a reworded commit, are reported
+without a replacement. `--fix` writes the named replacements into the file, with as many
+digits as were written (more if those would name two objects) and keeping an upper-case
+number upper-case, and changes nothing else. Without `--fix` the file is only read. `FILE` is
+relative to where you run the command, not to `REPO`; `--release-notes` may be repeated.
+
+Exit 0 when no stale number is left, 1 when one is, 2 usage, 3 could not inspect (bad or empty
+range, unreadable file, shallow clone). Two limits:
+
+- A number whose commit this clone does not hold (a fresh clone after the rebase, or old
+  objects already pruned) cannot be told from a typo. A word with letters a-f that no commit
+  starts with is listed as a **possible typo** and does not change the exit status; words of
+  digits only, such as dates, are ignored. Run the check in the clone where you rebased, and
+  read those lines.
+- A matching subject does not show that the content is the same. Read the diff of `--fix`.
+
+A number written directly against a letter, digit or `_` (`_abc1234_`, the `gabc1234` of
+`git describe`) is not seen at all.
 
 ## 8. A blocked worktree
 

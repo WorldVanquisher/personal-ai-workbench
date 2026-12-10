@@ -5,6 +5,7 @@ Checks:
 - bundle integrity (SHA256SUMS and MANIFEST.json, when this is a release
   bundle; the package RECORD, when this is an installed package);
 - the configuration file, and each project's registered roots and sources;
+- where the JEV usage ledger is and which variable decided it (the file is not opened);
 - with --agents, which agent executables are on PATH.
 
 It never launches, authenticates, installs or probes anything remote: agent
@@ -14,6 +15,7 @@ detection is a PATH lookup only.
 import hashlib
 import json
 import os
+import stat
 import shutil
 import sys
 
@@ -216,6 +218,39 @@ def check_config(r, path, only=None):
         r.ok(f"{key}: roots valid; sources " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
 
 
+# The rules `pai round launch --headless` refuses in [headless] allowed_tools: one that allows every command. Copied from
+# swarm/round_headless.BROAD_RULES (doctor does not import swarm); tests/test_doctor_headless.py keeps the two equal.
+BROAD_ALLOW_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
+# O14: the read-only rules every headless run allows besides the owner's. Copied from swarm/round_headless.DEFAULT_ALLOW
+# (named in a hint only); tests/test_doctor_headless.py keeps the two equal.
+DEFAULT_ALLOW_RULES = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)")
+
+
+def _rule_shape_ok(x):
+    """Same judgment as swarm/round_headless.rule_shape_ok (doctor does not import swarm): not blank, and the text as
+    written does not begin with "-" (" -x" passes, as it does in launch). A test keeps the two equal."""
+    return bool(x.strip()) and not x.startswith("-")
+
+
+def _rule_problems(r, rpath, table):
+    """[headless] allowed_tools / disallowed_tools: what launch refuses (empty, starting with "-"; a broad allow rule).
+    A wrong type is reported by config.check_file already."""
+    for key in ("allowed_tools", "disallowed_tools"):
+        rules = table.get(key)
+        if not isinstance(rules, list):
+            continue
+        for x in rules:
+            if not isinstance(x, str):
+                continue
+            if not _rule_shape_ok(x):
+                r.problem(f"[headless] {key}: {x!r} is not a permission rule (not empty, not starting with '-')",
+                          f"fix or remove it in {rpath}")
+            elif key == "allowed_tools" and x.strip() in BROAD_ALLOW_RULES:
+                r.problem(f"[headless] {key}: {x!r} allows every command",
+                          f"name the commands (for example Bash(go test:*)) in {rpath}; these read-only rules are "
+                          f"allowed by default and need no entry: {', '.join(DEFAULT_ALLOW_RULES)}")
+
+
 def _read_toml(path):
     import tomllib
     try:
@@ -238,6 +273,25 @@ def check_others(r, core_path=None, only=None):
         if not report_problems(r, config.check_file("round", rpath)):
             r.ok(f"round configuration {rpath} ({rsrc})")
             round_data = _read_toml(rpath)
+            table = (round_data or {}).get("headless")
+            table = table if isinstance(table, dict) else {}
+            _rule_problems(r, rpath, table)
+            mcp = table.get("mcp_config")
+            if isinstance(mcp, str) and mcp.strip():  # S1: a headless run is refused with a file it cannot read
+                mcp_path = os.path.expanduser(mcp)
+                try:
+                    if not stat.S_ISREG(os.stat(mcp_path).st_mode):
+                        raise OSError(0, "not a regular file")
+                    with open(mcp_path, encoding="utf-8") as f:
+                        ok = isinstance(json.load(f), dict)
+                except OSError as e:
+                    r.problem(f"[headless] mcp_config {mcp_path} cannot be read ({e.strerror})",
+                              f"fix the path in {rpath}, or remove the key (no MCP server then loads in headless runs)")
+                except ValueError:
+                    r.problem(f"[headless] mcp_config {mcp_path} is not JSON", f"fix the file, or remove the key from {rpath}")
+                else:
+                    if not ok:
+                        r.problem(f"[headless] mcp_config {mcp_path} is not a JSON object", f"fix the file ({rpath} names it)")
     else:
         r.info(f"no round configuration at {rpath} ({rsrc}): only `pai round` needs one; `pai init` writes it")
     wb_home, wsrc = config.workbench_home()
@@ -298,6 +352,25 @@ def check_manual(r, key, repo, vault=None):
         r.ok(f"{key}: mastermind manual installed in CLAUDE.local.md")
 
 
+def usage_ledger():
+    """(path, source) of the JEV usage ledger, decided as swarm/jev.py's usage_log_path() decides it (repeated here
+    because this module also ships without the workbench). Looks at two variables; opens nothing."""
+    path = os.environ.get("PAI_JEV_USAGE_LOG")
+    if path:
+        return os.path.expanduser(path), "PAI_JEV_USAGE_LOG"
+    home = os.environ.get("PAI_SWARM_HOME")
+    return (os.path.join(os.path.expanduser(home or os.path.join("~", ".cache", "pai-swarm")), "jev-usage.jsonl"),
+            "PAI_SWARM_HOME" if home else "the default")
+
+
+def ledger_line():
+    """Doctor's line about the ledger. It follows neither PAI_HOME nor the other pai folders (F15), so at the default
+    place the line also says how a test or a rehearsal keeps its lines out of it."""
+    path, source = usage_ledger()
+    note = "; tests and rehearsals: set PAI_SWARM_HOME or PAI_JEV_USAGE_LOG first" if source == "the default" else ""
+    return "JEV usage ledger: %s (from %s%s)" % (path, source, note)
+
+
 def config_rows(cwd=None):
     """The strict configuration check as rows of the workbench's `pai doctor` table ({tool, used_by, state, detail,
     fix}); fix's workbench.cmd_doctor adds them with one line (init proposal). Reads only."""
@@ -331,6 +404,7 @@ def run(config_path=None, project=None, agents=False):
     check_bundle(r)
     check_config(r, config_path, project)
     check_others(r, config_path, project)
+    r.info(ledger_line())
     if agents:
         check_agents(r)
     r.lines.append(f"\n{'NO PROBLEMS FOUND' if not r.problems else str(r.problems) + ' PROBLEM(S) FOUND'}")

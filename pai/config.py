@@ -202,7 +202,8 @@ def round_config_path(cwd=None, env=None):
     home = env.get("PAI_ROUND_HOME") or (found.get("PAI_ROUND_HOME") or (None,))[0]
     if home:
         return os.path.join(os.path.expanduser(home), "round.toml"), "$PAI_ROUND_HOME" if env.get("PAI_ROUND_HOME") else "PAI_HOME"
-    return os.path.expanduser(os.path.join("~", ".config", "pai", "round.toml")), "built-in default"
+    base = env.get("XDG_CONFIG_HOME") or os.path.join("~", ".config")  # as swarm/round.py default_config
+    return os.path.expanduser(os.path.join(base, "pai", "round.toml")), "built-in default"
 
 
 def workbench_home(cwd=None, env=None):
@@ -489,12 +490,21 @@ ROUND_FIELDS = {
     },
     "budget": {
         "jev_usd_per_mtok": Field("float:0:1000", 0.042, False, "JEV price per million tokens, USD"),
+        "pause_at_usd": Field("float:0.01:1000000", None, False, "pause the round once pai round budget's total reaches this, USD (unset: off)"),
+    },
+    "run": {
+        "add_round_docs": Field("bool", False, False, "give every lane --add-dir for the round's state folder and the prompt "
+                                "library (a12 F2)"),
     },
     "headless": {
         "max_budget_usd": Field("float:0.01:1000", None, False, "cap of one `pai round launch --headless` run, USD "
                                 "(PFX-011; the flag wins)"),
         "allowed_tools": Field("strs", [], False, "Claude Code allow rules of every headless run, passed as "
                                "--allowedTools; permission rules are the owner's decision (manual §6)"),
+        "mcp_config": Field("path", None, False, "the one MCP config file (JSON) of headless runs, passed as --mcp-config "
+                            "(--strict-mcp-config is always on; unset: no MCP server loads)"),
+        "disallowed_tools": Field("strs", [], False, "Claude Code deny rules added to the built-in list of every headless "
+                                  "run (--disallowedTools); a built-in rule cannot be removed"),
     },
 }
 
@@ -604,6 +614,8 @@ def _value_problem(kind, v):
             return "contains a password: give the URL without it (Git's credential helper keeps it)"
     if name == "branch" and not BRANCH.match(v):
         return f"must be a branch name such as main (got {v!r})"
+    if name == "bool" and not isinstance(v, bool):
+        return f"must be true/false (got {_typename(v)})"
     if name in ("relpaths", "strs", "paths", "lanes"):
         if not isinstance(v, list):
             return f"must be a list (got {_typename(v)})"
@@ -736,7 +748,8 @@ def check_round(text, path="round.toml"):
     if bad:
         return [bad]
     lines = line_map(text)
-    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget", "headless"))
+    problems = _check(data, ROUND_FIELDS, lines, path, ("pai", "project", "routing", "budget", "headless",
+                                                       "run"))
     for name, body in (data.get("project") or {}).items() if isinstance(data.get("project"), dict) else ():
         p = ("project", name)
         if not ROUND_PROJECT.match(name):

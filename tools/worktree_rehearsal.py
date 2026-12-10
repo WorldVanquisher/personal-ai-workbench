@@ -28,6 +28,17 @@ import subprocess
 import sys
 import tempfile
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAI = os.path.join(ROOT, "bin", "pai.py")
 FAKE_GH = os.path.join(ROOT, "swarm", "tests", "fake_gh.py")
@@ -43,7 +54,7 @@ DURABLE = {"setup": "origin.git, repo/, lane a/ (branch lane/a), upstream/ (the 
            "dryrun": "nothing new: publish without --yes changes nothing",
            "publish": "the commit on lane/a, origin's lane/a, the fake gh's PR, pr.json.journal"}
 IDENT = {"GIT_AUTHOR_NAME": "Owner", "GIT_AUTHOR_EMAIL": "owner@example.invalid", "GIT_COMMITTER_NAME": "Owner",
-         "GIT_COMMITTER_EMAIL": "owner@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+         "GIT_COMMITTER_EMAIL": "owner@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, **GIT_ISOLATION}
 GOALS = """# R4 demo: export the report as JSON
 - export: Add a JSON export to the report | paths: src/report/ | verify: python3 -m unittest discover -s tests | prereqs: none | needs:
 - docs: Document the JSON export | paths: docs/export.md | verify: test -s docs/export.md | prereqs: none | needs: export
@@ -136,6 +147,8 @@ class Rehearsal:
         with open(self.env["FAKE_GH_STATE"], "w") as f:
             json.dump({"prs": []}, f)
         self.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], show=False)
+        for key, value in QUIET_BARE:
+            self.run(["git", "-C", self.origin, "config", key, value], show=False)
         self.run(["git", "init", "-q", "-b", "main", self.repo], show=False)
         for rel, text in (("README.md", "# Report\n"), ("src/report/__init__.py", "def rows():\n    return [1, 2]\n"),
                           ("tests/test_report.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_rows(self):\n"

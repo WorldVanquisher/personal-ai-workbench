@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -162,6 +163,16 @@ class Review(helpers.Fixture):
         self.assertEqual(self.remote(), bad)
         self.assertEqual(len(self.created()), 1)
 
+    def test_the_ai_opt_in_does_not_let_an_experiment_leftover_through(self):
+        marker = "EXPER" + "IMENT"
+        commit(self.wt, "feature.txt", "x = 1  # %s\n" % marker, "feat: the first thing")
+        self.assert_refused(self.pr("open"), "experiment-marker", "Nothing was pushed or opened")
+        self.assert_refused(self.pr("open", "--allow-ai-attribution"), "experiment-marker",
+                                  "Nothing was pushed or opened")
+        self.assertEqual(self.remote(), "")
+        self.assertEqual(self.created(), [])
+        self.assert_refused(self.pr("plan", "--allow-ai-attribution"), "publication check rejected")
+
     def test_a_session_link_in_the_pr_text_blocks(self):
         self.work()
         with open(self.note_path, "a") as f:
@@ -307,6 +318,10 @@ class Review(helpers.Fixture):
         self.assertIn("jev_intake: actionable 0.20", read(os.path.join(self.vault, "Tasks", "third.md")))
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class Template(helpers.Fixture):
     def test_init_writes_the_review_template_and_acceptance_fields(self):
         d = os.path.join(self.vault, "T")

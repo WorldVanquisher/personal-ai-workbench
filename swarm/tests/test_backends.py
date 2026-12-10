@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from test_workbench import WB, needs_311  # noqa: E402
+from test_workbench import WB, needs_311, wrapper  # noqa: E402
 
 sys.path.insert(0, helpers.SWARM)
 import agents  # noqa: E402
@@ -87,6 +87,21 @@ class Contract(unittest.TestCase):
         self.assertEqual(rc.agent_mismatch(w, {"branch": "b", "note": "n"}), [], "a lane record without agent fields "
                                                                                    "is a Claude lane")
 
+    def test_effort_problem_accepts_only_the_adapters_own_levels(self):
+        claude, codex = agents.get("claude"), agents.get("codex")
+        for ad in (claude, codex):
+            self.assertIsNone(ad.effort_problem(None), "no effort set is never a problem")
+            for e in ad.efforts:
+                self.assertIsNone(ad.effort_problem(e), (ad.name, e))
+        msg = claude.effort_problem("minimal")  # a Codex level, not a Claude one
+        self.assertIn("does not take reasoning effort 'minimal'", msg)
+        self.assertIn("(it takes: %s)" % ", ".join(claude.efforts), msg)
+        self.assertIn("nothing is changed to another value", msg)
+        self.assertIn("'xhigh'", codex.effort_problem("xhigh"))  # and the other way round
+        plain = types.SimpleNamespace(name="plain", efforts=())  # an adapter with no effort control at all
+        self.assertEqual(agents.Adapter.effort_problem(plain, "high"), "plain has no reasoning-effort control in pai")
+        self.assertIsNone(agents.Adapter.effort_problem(plain, None))
+
 
 @helpers.needs_tmux
 @needs_311
@@ -122,6 +137,7 @@ class Fixtures(WB):
         self.assertEqual(self.received("a"), [], "nothing typed into an input box pai cannot recognise")
 
     def test_doctor_json_carries_capabilities_and_gaps(self):
+        wrapper(self.bin, "gh", "fake_gh.py")  # doctor runs `gh auth status`: never the host's gh and its login
         p = self.pai("doctor", "--json", "--agent", "codex", "--agent", "claude")
         rows = {r["tool"]: r for r in json.loads(p.stdout)}
         self.assertEqual(rows["backend codex"]["gaps"], agents.get("codex").gaps())

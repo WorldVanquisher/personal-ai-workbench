@@ -13,6 +13,7 @@ import helpers  # noqa: E402
 from test_workbench import WB, needs_311  # noqa: E402
 
 sys.path.insert(0, helpers.SWARM)
+import agents  # noqa: E402
 import wbconfig  # noqa: E402
 
 
@@ -29,8 +30,22 @@ class Schema(unittest.TestCase):
         d = wbconfig.flat({})
         self.assertEqual((d["add_dirs"], d["guard"]), (None, None))  # unset: pai run's own defaults (guard on)
 
+    def test_agent_value_problem_checks_each_setting_against_the_adapter(self):
+        claude = agents.get("claude")
+        p = wbconfig.agent_value_problem
+        self.assertIsNone(p(claude, "mode", claude.modes[-1]))
+        msg = p(claude, "mode", "tui")
+        self.assertIn("has no launch mode 'tui'", msg)
+        self.assertIn("(it supports: %s)" % ", ".join(claude.modes), msg)
+        self.assertIsNone(p(claude, "model", "sonnet"))
+        self.assertIn("is not a model name", p(claude, "model", "-rf"))
+        self.assertIsNone(p(claude, "effort", claude.efforts[0]))
+        self.assertIn("does not take reasoning effort 'huge'", p(claude, "effort", "huge"))
+        self.assertEqual(p(claude, "colour", "red"), "unknown setting")
+
 
 @needs_311
+@helpers.needs_tmux  # pai run starts real tmux and git: skipped where they are missing (env-matrix nogit)
 class ProjectFile(WB):
     """Set in the project file, the keys reach the Claude argv of `pai run` (fake Claude, real tmux)."""
 

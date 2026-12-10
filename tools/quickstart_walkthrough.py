@@ -29,6 +29,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import onboarding_acceptance as oa  # noqa: E402  (its fakes, pty, served-link and HTTP helpers)
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 STEPS = []
 
 
@@ -51,7 +62,7 @@ def stand_in(work, version):
     repo = os.path.join(work, "release-repo")
     shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "dist", "build", "*.egg-info", "__pycache__"))
     env = dict(os.environ, GIT_AUTHOR_NAME="pai", GIT_AUTHOR_EMAIL="pai@example.invalid", GIT_COMMITTER_NAME="pai",
-               GIT_COMMITTER_EMAIL="pai@example.invalid", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+               GIT_COMMITTER_EMAIL="pai@example.invalid", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **GIT_ISOLATION)
     for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "release candidate"],
                 ["tag", "v%s" % version]):
         subprocess.run(["git", "-C", repo] + cmd, env=env, check=True, capture_output=True)
@@ -78,7 +89,7 @@ def main(argv=None):
     env = {"HOME": home, "PATH": os.pathsep.join(dict.fromkeys(base + ["/usr/bin", "/bin"])), "SHELL": "/bin/bash",
            "LANG": "C.UTF-8", "TERM": "xterm", "TMUX_TMPDIR": tmuxdir, "FAKE_RC_DIR": ctl,
            "CLAUDE_CONFIG_DIR": os.path.join(work, "claude-config"), "CODEX_HOME": os.path.join(work, "codex-home"),
-           "PAI_JEV_CREDENTIAL_STORE": "none", "GIT_CONFIG_NOSYSTEM": "1", "UV_PYTHON_DOWNLOADS": "never"}
+           "PAI_JEV_CREDENTIAL_STORE": "none", **GIT_ISOLATION, "UV_PYTHON_DOWNLOADS": "never"}
     for k in ("UV_CACHE_DIR", "UV_INDEX_URL", "UV_DEFAULT_INDEX"):  # a reachable cache/index, if the host set one
         if os.environ.get(k):
             env[k] = os.environ[k]
@@ -87,6 +98,8 @@ def main(argv=None):
     g = dict(env, GIT_AUTHOR_NAME="Friend", GIT_AUTHOR_EMAIL="friend@example.invalid", GIT_COMMITTER_NAME="Friend",
              GIT_COMMITTER_EMAIL="friend@example.invalid")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], env=g, check=True, capture_output=True)
+    for key, value in QUIET_BARE:
+        subprocess.run(["git", "-C", origin, "config", key, value], env=g, check=True, capture_output=True)
     subprocess.run(["git", "clone", "-q", origin, app], env=g, check=True, capture_output=True)
     with open(os.path.join(app, "README.md"), "w") as f:
         f.write("# myapp\n")

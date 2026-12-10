@@ -490,6 +490,25 @@ class PaiInitHook(Base):
         self.assertFalse((vault / "PAI").exists())
 
 
+class Rev(unittest.TestCase):
+    """Prompt.rev: the `version=` attribute of the begin marker as an int, None when absent or not a number."""
+
+    def rev(self, attr):
+        text = prompt_file("body").replace("version=1", attr, 1)
+        return promptlib.Prompt("t.md", text).rev
+
+    def test_a_number_is_the_revision(self):
+        self.assertEqual(self.rev("version=7"), 7)
+        self.assertEqual(self.rev("version=012"), 12)
+
+    def test_missing_empty_or_not_a_number_is_none(self):
+        for attr in ("", "version=", "version=v2", "version=1.5"):
+            self.assertIsNone(self.rev(attr), attr)
+
+    def test_a_file_without_markers_has_no_revision(self):
+        self.assertIsNone(promptlib.Prompt("t.md", "no markers\n").rev)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -49,12 +49,26 @@ contracts = []                                       # empty: taken from AGENTS-
 | `git` | lane | no | `read-only` (default: the worker prompt allows read-only git) or `none` (the prompt says no git or gh at all) |
 | `permission_mode`, `model`, `effort` | lane | no | for `pai round launch` |
 | `decisions_worker` | lane | no | which of implementation, testing, design the worker decides; the rest is the owner's |
-| `add_dirs` | lane | no | folders outside the worktree the agent may use; `{handoff_dir}`, `{work_dir}`, `{worktree}`, `{state_dir}`, `{vault}` are filled in. The default is the handoff and work folders only: a lane cannot read the round's INTAKE.md and DECISIONS.md, other lanes' handoffs, or the prompt library's format files (`checkpoint.md`, `next-pr.md`, `decision-sheet.md`) unless you add `{state_dir}` and `{vault}/PAI/prompts` here (the guard still blocks writes outside the lane's own folders; a12 F2) |
+| `add_dirs` | lane | no | folders outside the worktree the agent may use; `{handoff_dir}`, `{work_dir}`, `{worktree}`, `{state_dir}`, `{vault}` are filled in. The default is the handoff and work folders only: a lane cannot read the round's INTAKE.md and DECISIONS.md, other lanes' handoffs, or the prompt library's format files (`checkpoint.md`, `next-pr.md`, `decision-sheet.md`) unless you add `{state_dir}` and `{vault}/PAI/prompts` here (the guard still blocks writes outside the lane's own folders; a12 F2). `[run] add_round_docs = true` in round.toml adds the state folder and the prompt library to every lane ([ROUND.md](ROUND.md)) |
 | `overrides` | lane | no | the owner's temporary rules for this round, shown last in the L2 |
 
 `pai round new` refuses the file, listing every problem at once, when: a scope path is absolute, uses `..` or
 backslashes, points into `.git` or has a `{placeholder}`; `items` are not full IDs of the lane's prefix; two lanes share a
 prefix; a key is unknown (a typo such as `scope.wirte` is an error, not ignored); `agent` is not claude or codex.
+
+### Overlapping write scopes (a warning)
+
+When two lanes of the file may write one file, the `pai round new` preview prints one `warning     lanes: ...` line per
+pair of entries, and `--json` lists the same texts under `lane_warnings`. Nothing is refused and the exit code does not
+change; `--write` prints the lines too and creates the round.
+
+Reported: the same path in two lanes' `scope.write`, or in one lane's `scope.write` and another's `scope.append_only`;
+the same path spelled with `./` or repeated slashes, or differing only in case (one file on Windows and macOS); a folder
+in one lane that holds a path of another. Not reported: entries that are `append_only` in both lanes, and `scope.read`.
+All lanes of the file are compared, also those `--lane` leaves out. Paths are compared as text: `*`, `?` and `[` are not
+expanded, and symbolic links are not followed. So an overlap that only a wildcard makes is **not** reported
+(`swarm/*.py` in one lane and `swarm/round.py` in another): no warning does not mean the lanes cannot collide,
+and the acceptance check still counts a file that matches such a pattern as inside that lane's scope.
 
 ## What it becomes
 

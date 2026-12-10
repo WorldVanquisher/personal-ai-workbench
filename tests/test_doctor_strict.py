@@ -77,6 +77,16 @@ class StrictDoctor(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("project.practice.base_brnch: unknown field (did you mean base_branch?)", out)
 
+    def test_round_run_add_round_docs(self):  # a12 F2: off unless round.toml says so
+        with open(self.paths["round"], "a", encoding="utf-8") as f:
+            f.write("\n[run]\nadd_round_docs = true\n")
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 0, out)
+        self.edit(self.paths["round"], "\nadd_round_docs = true", '\nadd_round_docs = "yes"')
+        code, out = self.doctor("practice")
+        self.assertEqual(code, 1)
+        self.assertIn("run.add_round_docs", out)
+
     def test_wrong_workbench_field(self):
         Path(self.paths["workbench"]).write_text('[project]\nname = "practice"\n[run]\nworkerz = 2\n')
         code, out = self.doctor("practice")

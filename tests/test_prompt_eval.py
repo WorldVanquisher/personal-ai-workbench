@@ -465,5 +465,40 @@ class OutNames(unittest.TestCase):
         self.assertEqual(prompteval.out_names(["/v/a/cp-A/HANDOFF.md", "/v/a/cp-B/HANDOFF.md"], "x"),
                          ["cp-A.HANDOFF.x.json", "cp-B.HANDOFF.x.json"])
 
+
+class IdsCheck(unittest.TestCase):
+    """The `ids` check type: distinct matches of `pattern`, at least `min` (default 1)."""
+
+    def run_ids(self, text, **k):
+        c = {"checks": [dict({"id": "ids", "type": "ids", "pattern": r"R9-DOC-\d{3}"}, **k)]}
+        r = prompteval.run_checks(text, c)[0]
+        return r["ok"], r["detail"]
+
+    def test_repeats_count_once_and_detail_lists_them_sorted(self):
+        ok, detail = self.run_ids("R9-DOC-002 then R9-DOC-001 and R9-DOC-002 again", min=2)
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "2 distinct (R9-DOC-001, R9-DOC-002), need 2")
+        ok, detail = self.run_ids("R9-DOC-001 R9-DOC-001 R9-DOC-001", min=2)
+        self.assertFalse(ok)
+        self.assertTrue(detail.startswith("1 distinct"), detail)
+
+    def test_min_defaults_to_one(self):
+        self.assertTrue(self.run_ids("only R9-DOC-007")[0])
+        ok, detail = self.run_ids("no ids here")
+        self.assertFalse(ok)
+        self.assertEqual(detail, "0 distinct (), need 1")
+
+    def test_detail_names_at_most_six(self):
+        text = " ".join("R9-DOC-%03d" % n for n in range(9, 0, -1))
+        ok, detail = self.run_ids(text, min=9)
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "9 distinct (%s), need 9" % ", ".join("R9-DOC-%03d" % n for n in range(1, 7)))
+
+    def test_a_bad_pattern_is_a_failed_check_not_a_crash(self):
+        ok, detail = self.run_ids("R9-DOC-001", pattern="R9-(")
+        self.assertFalse(ok)
+        self.assertTrue(detail.startswith("check error:"), detail)
+
+
 if __name__ == "__main__":
     unittest.main()

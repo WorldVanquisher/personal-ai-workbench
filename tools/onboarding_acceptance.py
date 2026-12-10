@@ -29,7 +29,8 @@ with a fresh HOME there and nothing inherited from your environment except a min
 
 Agents, gh and ssh are this checkout's test fakes (swarm/tests); no real agent, network or
 account is used, and nothing outside WORK is touched (the tmux server has its own socket in
-WORK). Writes WORK/onboarding-results.json; exit 0 only if every check passed.
+WORK; when that path is too long for a Unix socket, in a private temporary folder under /tmp,
+removed at the end). Writes WORK/onboarding-results.json; exit 0 only if every check passed.
 """
 import argparse
 import http.client
@@ -43,11 +44,25 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "swarm", "tests")
 RESULTS, TIMES, PROMPTS, META = [], {}, [], {}
+# The longest socket path used: a Unix socket's path holds 107 bytes on Linux and 103 on macOS.
+SOCKET_PATH_MAX = 100
 
 
 def check(name, ok, detail=""):
@@ -88,6 +103,15 @@ def jsonl(path):
 def pai_missing(rc):
     """True when a fresh shell could not find `pai` (exit status 127, whatever it printed)."""
     return rc == COMMAND_NOT_FOUND
+
+
+def socket_path(work):
+    """WORK/tmux.sock, or, when tmux could not open that ("File name too long": a deep WORK, a long
+    TMPDIR), a socket of the same name in a new private folder under /tmp, which finish() removes."""
+    path = os.path.join(work, "tmux.sock")
+    if len(os.fsencode(path)) <= SOCKET_PATH_MAX:
+        return path
+    return os.path.join(tempfile.mkdtemp(prefix="pai-oa-", dir="/tmp"), "tmux.sock")
 
 
 def sh(argv, env, cwd=None, timeout=180, input=None):
@@ -286,7 +310,7 @@ def main(argv=None):
     if os.path.exists(work):
         raise SystemExit("--work %s exists; give a new directory" % work)
     os.makedirs(work)
-    sock = os.path.join(work, "tmux.sock")
+    sock = socket_path(work)
     env0 = version = None
     try:
         t0 = time.time()
@@ -312,7 +336,7 @@ def main(argv=None):
                 "FAKE_RC_DIR": ctl, "CLAUDE_CONFIG_DIR": os.path.join(work, "claude-config"),
                 "CODEX_HOME": os.path.join(work, "codex-home"), "FAKE_GH_STATE": os.path.join(work, "gh.json"),
                 "FAKE_GH_REMOTE": os.path.join(work, "origin.git"), "PAI_SWARM_GH": os.path.join(work, "fakebin", "gh"),
-                "PAI_JEV_CREDENTIAL_STORE": "none", "GIT_CONFIG_NOSYSTEM": "1"}
+                "PAI_JEV_CREDENTIAL_STORE": "none", **GIT_ISOLATION}
         os.makedirs(env0["CLAUDE_CONFIG_DIR"])
 
         def fresh(cmd, cwd=None, timeout=180):
@@ -388,6 +412,8 @@ def main(argv=None):
                                          GIT_AUTHOR_EMAIL="new@example.org", GIT_COMMITTER_NAME="New User",
                                          GIT_COMMITTER_EMAIL="new@example.org"), cwd=cwd)
         git("init", "-q", "--bare", "-b", "main", origin)
+        for key, value in QUIET_BARE:
+            git("-C", origin, "config", key, value)
         git("clone", "-q", origin, repo)
         write(os.path.join(repo, "README.md"), "demo\n")
         git("add", "README.md", cwd=repo)
@@ -505,6 +531,8 @@ def main(argv=None):
 def finish(work, sock, env0, version):
     if env0 and os.path.exists(sock):
         sh(["tmux", "-S", sock, "kill-server"], env0)
+    if os.path.dirname(sock) != work:
+        shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
     res = {"version": version, **META, "checks": RESULTS, "seconds": TIMES, "prompts": PROMPTS,
            "manual_prompts_answered_with_text": sum(1 for p in PROMPTS if p["typed"]),
            "passed": bool(RESULTS) and all(r["ok"] is not False for r in RESULTS),

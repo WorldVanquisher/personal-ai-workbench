@@ -67,7 +67,7 @@ class LoopTwoLanes(unittest.TestCase):
         self.env = {"PAI_CONFIG": os.path.join(self.tmp, "core.toml"), "HOME": self.home, "PATH": os.pathsep.join(dict.fromkeys(tools + ["/usr/bin", "/bin"])), "LANG": "C.UTF-8",
                     "TERM": "xterm", "PAI_ROUND_CLAUDE": self.claude, "PAI_ROUND_SHELL": shutil.which("bash"),
                     "FAKE_ROUND_DIR": self.fake, "PAI_SWARM_TMUX": shutil.which("tmux"), "PYTHONPATH": ROOT,
-                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                    **helpers.GIT_ISOLATION, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
                     "GIT_AUTHOR_NAME": "Loop Test", "GIT_AUTHOR_EMAIL": "loop@example.invalid",
                     "GIT_COMMITTER_NAME": "Loop Test", "GIT_COMMITTER_EMAIL": "loop@example.invalid"}
         old = {k: os.environ.get(k) for k in self.env}

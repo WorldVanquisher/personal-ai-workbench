@@ -52,6 +52,17 @@ import tempfile
 import time
 import zipfile
 
+# git's own isolation for the repositories this tool builds: no system configuration and no automatic maintenance (a
+# `git commit` otherwise starts `git maintenance run --auto --quiet --detach`, a process that can outlive the folder).
+# The same as GIT_ISOLATION in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+                 "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+
+# A push to a LOCAL bare repository runs `receive-pack` inside it, and a local transport does not pass the variables above
+# on (measured with trace2: one detached `git maintenance run --auto` per push), so the bare repository this tool makes also
+# says so itself. The same as QUIET_BARE in swarm/tests/helpers.py; swarm/tests/test_git_isolation.py checks that they agree.
+QUIET_BARE = (("receive.autogc", "false"), ("maintenance.auto", "false"), ("gc.auto", "0"))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 results = []
 
@@ -145,7 +156,7 @@ def home_env(work, name):
            "PAI_WORKBENCH_DATA": os.path.join(h, "data"), "PAI_SWARM_HOME": os.path.join(h, "state"),
            "CLAUDE_CONFIG_DIR": os.path.join(h, "claude"), "CODEX_HOME": os.path.join(h, "codex"),
            "FAKE_RC_DIR": os.path.join(h, "ctl"), "PAI_DISPATCH_SETTLE": "0.5", "PAI_JEV_CREDENTIAL_STORE": "none",
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Check",
+           "GIT_CONFIG_GLOBAL": os.devnull, **GIT_ISOLATION, "GIT_AUTHOR_NAME": "Check",
            "GIT_AUTHOR_EMAIL": "check@example.invalid", "GIT_COMMITTER_NAME": "Check",
            "GIT_COMMITTER_EMAIL": "check@example.invalid", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
     fake = os.path.join(ROOT, "swarm", "tests", "fake_claude_rc.py")
@@ -158,6 +169,8 @@ def home_env(work, name):
 def sample_project(h, env, pai):
     repo, origin, tasks = (os.path.join(h, d) for d in ("repo", "origin.git", "tasks"))
     run(["git", "init", "-q", "--bare", "-b", "main", origin], env=env)
+    for key, value in QUIET_BARE:
+        run(["git", "-C", origin, "config", key, value], env=env)
     run(["git", "init", "-q", "-b", "main", repo], env=env)
     with open(os.path.join(repo, "README.md"), "w") as f:
         f.write("# sample\n")

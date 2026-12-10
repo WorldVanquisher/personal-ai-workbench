@@ -11,9 +11,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import lane_l2  # noqa: E402
+from helpers import GIT_ISOLATION  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "lanes-R7-20261123.toml")
-ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+ENV = dict(os.environ, **GIT_ISOLATION, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.invalid")
 
 
@@ -200,6 +201,10 @@ class ChooseTarget(unittest.TestCase):
             lane_l2.choose_target("gemini", entry())
 
 
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+@needs_git
 class PlanAndWrite(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()

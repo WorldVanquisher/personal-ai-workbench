@@ -8,6 +8,9 @@ written to the worktree, to the repository or to anyone's global settings. The f
     git/gh writes and anything touching .git are blocked; writes outside the worktree are blocked, except in the lane's
     own handoff and work folders (a worker must write its handoff and queue there) and scratch space; and, when the lane
     definition has a scope, writes inside the worktree outside scope.write + scope.append_only are blocked.
+    and deletes and kills follow the lane policy (swarm/guard.py check_destructive): only literal paths inside the worktree, the
+    lane's own folders or a private TMPDIR inside them (the shared /tmp can be written to, not deleted from); no pkill/killall/kill $(...);
+    tmux kill-server/kill-session only with -S and a socket inside the lane.
 Fail closed: a bug here blocks the call (exit 2, the reason goes to the model).
 
     python3 round_guard.py bash|edit --root WORKTREE [--extra DIR ...] [--allow PATH ...]     the hook (stdin: Claude's JSON)
@@ -113,7 +116,10 @@ def hook(argv):
     try:
         if not rest or rest[0] not in ("bash", "edit"):
             guard.block("round_guard: first argument must be bash or edit")
-        guard.hook_main(rest[0], rest[1:])
+        # the lane policy for deleting and killing (guard.check_destructive): literal paths inside the worktree, the lane's
+        # own folders or a private TMPDIR; no pkill/killall; tmux kill-* only with -S inside the lane
+        lane_args = ["--strict-destructive"] + [x for d in extra for x in ("--lane-dir", d)]
+        guard.hook_main(rest[0], rest[1:] + lane_args)
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001  fail closed

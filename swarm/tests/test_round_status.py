@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ sys.path.insert(0, os.path.dirname(SWARM))
 import rc  # noqa: E402
 import round as rnd  # noqa: E402
 import round_status as rs  # noqa: E402
+from helpers import GIT_ISOLATION  # noqa: E402
 
 SCREENS = os.path.join(HERE, "fixtures", "round_screens")
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -154,7 +156,7 @@ class Status(unittest.TestCase):
         with open(self.claude, "w") as f:
             f.write(FAKE)
         os.chmod(self.claude, 0o755)
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **IDENT)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, **GIT_ISOLATION, **IDENT)
         self.wt = os.path.join(self.tmp, "wt")
         subprocess.run(["git", "init", "-q", "-b", "main", self.wt], check=True, env=env)
         open(os.path.join(self.wt, "a"), "w").close()
@@ -231,6 +233,82 @@ class Status(unittest.TestCase):
         data = json.loads(json.dumps(rs.as_json(self.r, rows)))
         self.assertEqual(data["format"], "pai-round-status")
         self.assertEqual([x["state"] for x in data["lanes"]], ["running", "blocked-on-dialog", "idle", "exited", "no-window"])
+
+    def test_open_review_notes_are_counted_and_named_per_lane(self):  # PN-005 (A7)
+        folder = os.path.join(self.tmp, "Agent Inbox", "R9")  # a space, as in a real vault
+        nd = os.path.join(folder, "_notes", "alpha", "cp-A")
+        os.makedirs(nd)
+        for i, used in enumerate((False, False, True)):
+            with open(os.path.join(nd, "2026120%dT000000Z-1.md" % (i + 1)), "w") as f:
+                f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-A\nauthor: owner\nat: 2026-12-0%dT00:00:00Z\n---\n\nnote %d\n" % (i + 1, i))
+        with open(os.path.join(folder, "_notes", "alpha", "USED.jsonl"), "w") as f:
+            f.write(json.dumps({"note": "20261203T000000Z-1", "in": "cp-B"}) + "\n")
+        path = os.path.join(folder, "ROUND.json")
+        r = dict(self.r, format="pai-round", version=1, state_dir=folder)
+        with open(path, "w") as f:
+            json.dump(r, f)
+        r["_path"] = path
+        rows = rs.status(r, tmux=self.tmux)
+        self.assertEqual({x["lane"]: x["notes_open"] for x in rows}["alpha"], 2)
+        self.assertEqual(sum(x["notes_open"] for x in rows), 2)
+        text = rs.render(r, rows)
+        self.assertIn("2 open review note(s): pai agents notes draft ", text)
+        # the command the flag prints must run as printed, from any folder (the round id alone does not name a folder)
+        cmd = shlex.split(text.split("2 open review note(s): ", 1)[1].split("\n", 1)[0].split("; ")[0])
+        self.assertEqual(cmd[:4], ["pai", "agents", "notes", "draft"])
+        p = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(SWARM), "bin", "pai.py")] + cmd[1:],
+                           capture_output=True, text=True, cwd=self.tmp)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Review notes for lane alpha (2 open", p.stdout)
+        self.assertNotIn("review note", rs.render(self.r, rs.status(self.r, tmux=self.tmux)))  # no state folder, no line
+
+    def round_with_notes(self, notes_in, state_in):
+        """A round whose ROUND.json is in one folder and whose state_dir is another; one open note in NOTES_IN."""
+        folders = {n: os.path.join(self.tmp, n) for n in ("copy", "vault")}
+        nd = os.path.join(folders[notes_in], "_notes", "alpha", "cp-A")
+        os.makedirs(nd)
+        with open(os.path.join(nd, "20261201T000000Z-1.md"), "w") as f:
+            f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-A\nauthor: owner\n"
+                    "at: 2026-12-01T00:00:00Z\n---\n\nnote\n")
+        os.makedirs(folders["copy"], exist_ok=True)
+        path = os.path.join(folders["copy"], "ROUND.json")
+        r = dict(self.r, format="pai-round", version=1, state_dir=folders[state_in])
+        with open(path, "w") as f:
+            json.dump(r, f)
+        r["_path"] = path
+        return r
+
+    def test_review_notes_are_counted_where_they_are_written_not_beside_round_json(self):
+        """pai-101 review R3: `pai agents notes add` and the rules page use state_dir; the count used the folder of
+        ROUND.json, which differs when the file was copied or the vault moved."""
+        r = self.round_with_notes(notes_in="vault", state_in="vault")
+        self.assertEqual(rs.notes_open(r), {"alpha": 1}, "the note is in the state folder, ROUND.json is elsewhere")
+
+    def test_a_note_beside_round_json_but_not_in_the_state_folder_is_not_counted(self):
+        r = self.round_with_notes(notes_in="copy", state_in="vault")
+        self.assertEqual(rs.notes_open(r), {})
+        self.assertIsNone(rs.notes_problem(r), "nothing is wrong; there is just no note where notes are written")
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a folder that this user cannot read")
+    def test_review_notes_that_cannot_be_read_are_said_not_shown_as_zero(self):
+        """pai-101 review R4: a notes folder that cannot be read made every lane show no open notes, in silence."""
+        r = self.round_with_notes(notes_in="vault", state_in="vault")
+        locked = os.path.join(self.tmp, "vault", "_notes", "alpha", "cp-A")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o755)
+        self.assertEqual(rs.notes_open(r), {})
+        self.assertIn("Permission", rs.notes_problem(r))
+        text = rs.render(r, rs.status(r, tmux=self.tmux))
+        self.assertIn("review notes cannot be read", text)
+        data = rs.as_json(r, rs.status(r, tmux=self.tmux))
+        self.assertIn("Permission", data["review_notes_error"])
+        os.chmod(locked, 0o755)
+        self.assertIsNone(rs.notes_problem(r))
+        self.assertIsNone(rs.as_json(r, rs.status(r, tmux=self.tmux))["review_notes_error"])
+        self.assertNotIn("cannot be read", rs.render(r, rs.status(r, tmux=self.tmux)))
+
+    def test_a_round_without_a_state_folder_has_no_notes_and_no_problem(self):
+        self.assertEqual((rs.notes_open(self.r), rs.notes_problem(self.r)), ({}, None))
 
     def test_cli_json(self):
         path = os.path.join(self.tmp, "ROUND.json")

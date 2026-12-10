@@ -168,3 +168,40 @@ class Optimize(Base):
         from io import StringIO
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             cli.main(["prompt", "optimize"])
+
+    def test_split_candidates_masks_short_parts_tables_and_indent(self):
+        """promptopt.split_candidates on its own: only list items of SPLIT_MIN characters or more with a
+        `;`/`；` outside quotes, brackets and code are split; a part under 6 characters, a table row or a
+        heading-like item keeps the line; the indent is kept and a numbered item stays numbered."""
+        import types
+        from pai import promptopt
+
+        def split(*lines):
+            return promptopt.split_candidates(types.SimpleNamespace(body="\n".join(lines)))
+        long_a, long_b = "Write the status line before you stop the session", "run the brief for the next one"
+        item = "  - %s; %s." % (long_a, long_b)
+        self.assertGreaterEqual(len(item.strip()) - 2, promptopt.SPLIT_MIN)
+        self.assertEqual(split(item), [(item, ["  - %s。" % long_a, "  - %s。" % long_b])],
+                         "indent kept, trailing period dropped, each part a sibling item")
+        self.assertEqual(split("3. %s；%s" % (long_a, long_b)),
+                         [("3. %s；%s" % (long_a, long_b), ["3. %s。" % long_a, "3. %s。" % long_b])])
+        self.assertEqual(split("- short; %s; %s" % (long_a, long_b)), [], "one part under 6 characters: no split")
+        self.assertEqual(split("- %s; %s; ab" % (long_a, long_b)), [], "a short last part keeps the whole line")
+        self.assertEqual(split("- a; b"), [], "under SPLIT_MIN")
+        for masked in ("`%s; %s`" % (long_a, long_b), "(%s; %s)" % (long_a, long_b),
+                       "“%s; %s”" % (long_a, long_b), "（%s；%s）" % (long_a, long_b)):
+            self.assertEqual(split("- note " + masked), [], "a semicolon inside %s is not a cut" % masked[0])
+        self.assertEqual(split("- | %s; %s |" % (long_a, long_b)), [], "a table row is left alone")
+        self.assertEqual(split("%s; %s" % (long_a, long_b)), [], "prose that is not a list item")
+
+    def test_budget_counts_down_and_never_goes_negative(self):
+        from pai import promptopt
+        b = promptopt.Budget(2)
+        self.assertEqual([b.take() for _ in range(4)], [True, True, False, False])
+        self.assertEqual((b.left, b.used), (0, 2))
+        z = promptopt.Budget(0)
+        self.assertFalse(z.take())
+        self.assertEqual((z.left, z.used), (0, 0))
+        f = self.fake()
+        self.assertIsNone(promptopt.score("rule", "heading", z), "no budget: no JEV call, no score")
+        self.assertEqual(f.states, [], "no budget: the (fake) JEV client is never asked")

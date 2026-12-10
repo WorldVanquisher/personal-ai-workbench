@@ -46,6 +46,10 @@ Stale data (refused): a lane whose queue (<work_dir>/queue.log) records a checkp
   `tools/verify.py` (tests/ and swarm/tests strictly, and the rest this machine can run); otherwise it
   stops and prints the command that sets one. The summary and exit code are kept; verify's full logs
   stay in .../verify/ (another check's output is in test.out).
+  The copy is an export of the base, so installed dependencies are not in it. The project setting
+  review.integrate_copy_dirs (such as ["node_modules"]) names folders copied from the main clone
+  into the copy before the check: a real copy, never a link, and nothing is installed. A folder
+  that a link in the main clone leads out of the repository is copied too, with a warning.
 --write
   INTEGRATION.md (a managed note, kind integration/1) and INTEGRATION.json in the round's state
   folder: patch sha256s, order, conflicts, hot files, test results, open dependencies, and a merge
@@ -66,6 +70,9 @@ import wbconfig
 import round_status as rs
 
 LINE_SETS = ("release/allowlist.txt",)  # files that are a set of lines: a conflict is merged as a union
+DEP_MANIFESTS = ("package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+                 "bun.lockb", "requirements.txt", "pyproject.toml", "poetry.lock", "uv.lock", "go.mod", "go.sum", "Cargo.toml",
+                 "Cargo.lock", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock")
 HOT = ("pai/launch.py", "pai/cli.py", "swarm/workbench.py", "release/allowlist.txt", "pyproject.toml")
 DEP_RE = re.compile(r"前提|依赖|等 ?core|等 ?docs|等 ?prompts|depends|requires|\bafter\b|blocked", re.I)
 IDENT = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -484,6 +491,104 @@ def test_command(r, tree):
     return " ".join(str(x) for x in argv), [str(x) for x in argv]
 
 
+def copy_dirs_setting(r):
+    """(the folders review.integrate_copy_dirs names, the project file). A file that cannot be read names none: test_command
+    then decides what that means for the check."""
+    path = wbconfig.project_path(r["project"])
+    try:
+        dirs = wbconfig.get(wbconfig.load(path), "review", "integrate_copy_dirs")
+    except Exception:  # noqa: BLE001  the same rule as test_command
+        dirs = None
+    return list(dirs or []), path
+
+
+def _copy_entry(raw, path):
+    parts = [x for x in str(raw).split("/") if x not in ("", ".")]
+    if not parts or str(raw).startswith(("/", "~")) or "\\" in str(raw) or ".." in parts or ".git" in parts:
+        raise rnd.RoundError("--test: review.integrate_copy_dirs in %s: %r is not a folder inside the repository (give a "
+                             "relative path such as node_modules or web/node_modules; no '..', no .git)" % (path, raw))
+    return "/".join(parts)
+
+
+def _under(path, parent):
+    return gitprep.under(os.path.realpath(path), os.path.realpath(parent))
+
+
+def copy_dependencies(r, tree, out_dir, items, log):
+    """a12 F10: the merged copy is an export of the base, so installed dependencies are not in it. Copy each folder the
+    project's review.integrate_copy_dirs names from the main clone into the copy. A real copy, never a link to the folder:
+    a check that writes there must not change the clone. Nothing is installed and nothing is fetched. Returns
+    (copied, warnings)."""
+    dirs, path = copy_dirs_setting(r)
+    wanted = [_copy_entry(x, path) for x in dirs]
+    copied, warnings = [], []
+    for rel in dict.fromkeys(wanted):
+        src, dst = os.path.join(r["repo"], rel), os.path.join(tree, rel)
+        walk = tree
+        for part in rel.split("/"):
+            walk = os.path.join(walk, part)
+            if os.path.islink(walk):
+                raise rnd.RoundError("--test: cannot copy %s: %s in the merged copy is a link (a patch or the base made it), so the "
+                                     "check would use whatever it points at" % (rel, os.path.relpath(walk, tree)))
+        skip = None
+        if os.path.lexists(dst):
+            skip = "skipped: already in the merged copy"
+        elif not os.path.isdir(src):
+            have = [ln["name"] for ln in r["lanes"] if os.path.isdir(os.path.join(ln.get("worktree") or "", rel))]
+            raise rnd.RoundError("--test: %s (review.integrate_copy_dirs) is not a folder in the main clone %s; install "
+                                 "the dependencies there, then run again%s" % (
+                                     rel, r["repo"], " (it exists in the worktree of: %s)" % ", ".join(have) if have else ""))
+        elif not os.path.isdir(os.path.dirname(dst)):
+            skip = "skipped: its parent folder is not in the merged copy"
+        if skip:
+            copied.append({"dir": rel, "result": skip, "files": 0, "bytes": 0, "links_outside": []})
+        else:
+            if _under(out_dir, src):
+                raise rnd.RoundError("--test: cannot copy %s: the integration folder %s is inside it" % (rel, out_dir))
+            try:
+                shutil.copytree(src, dst, symlinks=True, ignore=_specials)
+            except (OSError, shutil.Error) as e:
+                raise rnd.RoundError("--test: could not copy %s from the main clone: %s" % (rel, str(e)[:300]))
+            files, size, outside = 0, 0, []
+            for folder, subdirs, names in os.walk(dst):
+                for n in subdirs + names:
+                    p = os.path.join(folder, n)
+                    if os.path.islink(p):
+                        if not _under(p, tree):
+                            outside.append(os.path.relpath(p, tree))
+                    elif n in names:
+                        files += 1
+                        size += os.path.getsize(p)
+            copied.append({"dir": rel, "result": "copied", "files": files, "bytes": size, "links_outside": sorted(outside)})
+            if not _under(src, r["repo"]):  # the folder or a level above it is a link in the main clone: copy, but say so
+                warnings.append("%s in the main clone resolves to a folder outside the repository (it is, or goes through, a "
+                                "link); the contents of that folder were copied: %s" % (rel, os.path.realpath(src)))
+            if outside:
+                warnings.append("%d link(s) in the copied %s point outside the merged copy, so the check reads (and could "
+                                "write) the original there, not the merged code: %s%s" % (
+                                    len(outside), rel, ", ".join(sorted(outside)[:5]), " ..." if len(outside) > 5 else ""))
+        c = copied[-1]
+        log("  deps      %-30s %s%s" % (rel, c["result"], " from the main clone (%d files, %d bytes)" % (c["files"], c["bytes"])
+                                       if c["result"] == "copied" else ""))
+    if any(c["result"] == "copied" for c in copied):
+        changed = sorted({p for it in items for p in it.get("paths") or [] if os.path.basename(p) in DEP_MANIFESTS})
+        if changed:
+            warnings.append("the patches change %s, but the copied dependencies are the ones installed in the main clone: "
+                            "a new or changed dependency is not in them" % ", ".join(changed))
+    for w in warnings:
+        log("  WARNING   %s" % w)
+    return copied, warnings
+
+
+def copy_hint(r, tree, log):
+    """After a failed check with nothing declared: say so when the main clone has node_modules and the merged copy has none."""
+    dirs, path = copy_dirs_setting(r)
+    if not dirs and os.path.isdir(os.path.join(r["repo"], "node_modules")) and \
+            not os.path.lexists(os.path.join(tree, "node_modules")):
+        log("  note      the main clone has node_modules and the merged copy does not; if the check failed for that, set "
+            "review.integrate_copy_dirs = [\"node_modules\"] in %s (pai config edit)" % path)
+
+
 def run_check(tree, out_dir, label, argv, timeout=3600):
     """A project's own approved test command on the merged copy: exit code, seconds, output tail."""
     env = dict(_git_env(tree), **IDENT)
@@ -684,10 +789,14 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
     leftover = [p for p in glob.glob(os.path.join(glob.escape(tree), "**", "__pycache__"), recursive=True)]
     if test:
         check = test_command(r, tree)  # after the patches: tools/verify.py may come from one of them
+        copied, warnings = copy_dependencies(r, tree, out_dir, items, log)
         log("  running %s on the merged copy (this takes a while)" % check[0])
         report["test"] = run_tests(tree, out_dir) if check[0] == "tools/verify.py" else run_check(tree, out_dir, *check)
         log("  %s exit %s in %ss%s" % (check[0], report["test"]["exit"], report["test"]["seconds"], "  (WARNING: %d conflict(s) were "
             "applied partially; failures may come from that)" % len(report["conflicts"]) if report["conflicts"] else ""))
+        report["test"].update(copied=copied, warnings=warnings)
+        if report["test"]["exit"] != 0:
+            copy_hint(r, tree, log)
     report["pycache_before_tests"] = len(leftover)
     with open(os.path.join(out_dir, "INTEGRATION.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, ensure_ascii=False)
@@ -737,6 +846,12 @@ def render(r, rep):
         if rep["conflicts"]:
             L += ["", "> [!warning] 副本里还有 %d 个冲突：有冲突的补丁只打上了一部分（--reject），测试失败可能只是部分打上造成的，"
                   "不代表合并后的真实结果。先解决冲突，或者换一个不含冲突补丁的 --order 再测。" % len(rep["conflicts"])]
+        if t.get("copied"):
+            L += ["", "依赖目录（`review.integrate_copy_dirs`，从主 clone 复制进合并副本）："]
+            L += ["- `%s`：%s%s" % (c(x["dir"]), c(x["result"]), "（%d 个文件，%d 字节）" % (x["files"], x["bytes"])
+                                   if x["result"] == "copied" else "") for x in t["copied"]]
+        for w in t.get("warnings") or []:
+            L += ["", "> [!warning] %s" % c(w)]
         L += ["", "| 步骤 | 结果 | 说明 |", "|---|---|---|"]
         L += ["| %s | %s | %s |" % (c(k), c(v.get("status")), c(v.get("summary") or v.get("reason") or "")) for k, v in t["steps"].items()] \
             or ["| （没有步骤报告） | | |"]

@@ -71,6 +71,8 @@ class Collect(unittest.TestCase):
         self.usage = os.path.join(self.tmp, "jev-usage.jsonl")
         env = {"TYPESAFE_API_KEY": KEY, "TYPESAFE_BASE_URL": "http://127.0.0.1:%d" % self.srv.server_address[1],
                "PAI_ROUND_JEV_USAGE": self.usage, "PAI_ROUND_TMUX_SOCKET": os.path.join(self.tmp, "none"),
+               "PAI_SWARM_HOME": os.path.join(self.tmp, "swarm"),  # PT-JEV: the usage ledger too, never the user's
+               "PAI_JEV_USAGE_LOG": os.path.join(self.tmp, "ledger.jsonl"),
                "PAI_ROUND_CONFIG": ""}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
@@ -242,7 +244,8 @@ class Route(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         env = {"TYPESAFE_API_KEY": KEY, "TYPESAFE_BASE_URL": "http://127.0.0.1:%d" % srv.server_address[1],
-               "PAI_ROUND_JEV_USAGE": os.path.join(tmp, "u.jsonl")}
+               "PAI_ROUND_JEV_USAGE": os.path.join(tmp, "u.jsonl"),
+               "PAI_SWARM_HOME": os.path.join(tmp, "swarm"), "PAI_JEV_USAGE_LOG": os.path.join(tmp, "ledger.jsonl")}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])

@@ -48,7 +48,8 @@ def manual_module(fake):
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "PAI Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
            "GIT_COMMITTER_NAME": "PAI Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
-           "GIT_CONFIG_NOSYSTEM": "1"}
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto",
+           "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 MACHINE = re.compile(r"/srv/|/mnt/|/media/|/opt/|/var/|/tmp/|worldvanquisher|example\.invalid")
 
 
@@ -482,6 +483,15 @@ class Sandbox(unittest.TestCase):
             os.makedirs(d)
         env = {k: v for k, v in os.environ.items() if k not in PAI_VARS}
         env.update(GIT_ENV, HOME=self.home, USERPROFILE=self.home)  # Windows' expanduser reads USERPROFILE, not HOME
+        # `pai init` makes its own bare practice remote and pushes into it, and a local push runs receive-pack there without
+        # GIT_ENV's variables (a local transport does not pass them on), so each push would start a detached
+        # `git maintenance run --auto`. receive-pack does read the global configuration: GIT_CONFIG_GLOBAL names a file with
+        # the same settings, in the test's own folder. (swarm/tests/test_git_isolation.py counts the maintenance of a push.)
+        settings = {"maintenance.auto": "false", "gc.auto": "0", "receive.autogc": "false"}
+        gitconfig = os.path.join(self.t, "gitconfig")
+        with open(gitconfig, "w") as f:
+            f.write("".join("[%s]\n\t%s = %s\n" % (k.split(".")[0], k.split(".")[1], v) for k, v in settings.items()))
+        env["GIT_CONFIG_GLOBAL"] = gitconfig
         if self.use_home:
             env["PAI_HOME"] = self.pai_home
         patcher = mock.patch.dict(os.environ, env, clear=True)
@@ -538,6 +548,27 @@ class RepoStep(Sandbox):
         self.assertTrue(git(bare, "rev-parse", "--verify", "refs/heads/main").stdout.strip())
         with self.assertRaises(initcfg.InitStop):
             initcfg.make_local_remote(d, bare, "main")  # never over an existing folder
+
+    @needs_git
+    def test_the_first_push_into_the_practice_remote_starts_no_git_maintenance(self):
+        """The practice remote is made by pai init itself, so no test helper can write into it: what keeps a push into it
+        quiet is the isolation of the sandbox (the global git configuration file it names, which a local push's receive-pack
+        does read)."""
+        trace = os.path.join(self.t, "trace2")
+        os.makedirs(trace)
+        d = initcfg.create_repo(self.folder())
+        bare = os.path.join(self.t, "remotes", "practice.git")
+        initcfg.make_local_remote(d, bare, "main")
+        Path(d, "README.md").write_text("# p\n")
+        with mock.patch.dict(os.environ, {"GIT_TRACE2_EVENT": trace}):
+            self.assertIsNone(initcfg.first_commit(d, ["README.md"], "main", push=True))
+        started = []
+        for n in os.listdir(trace):
+            with open(os.path.join(trace, n)) as f:
+                started += [e for e in map(json.loads, f) if e.get("event") == "child_start" and "maintenance" in e.get("argv", [])]
+        self.assertEqual(started, [])
+        self.assertTrue(git(bare, "rev-parse", "--verify", "refs/heads/main").stdout.strip())
+        self.assertTrue(os.listdir(trace), "the trace saw the push at all")
 
     @needs_git
     def test_no_identity_no_commit(self):
@@ -643,6 +674,7 @@ class Flow(Sandbox):
         git(src, "commit", "-qm", "src")
         bare = os.path.join(self.t, "origin.git")
         git(self.t, "clone", "-q", "--bare", src, bare)
+        git(bare, "config", "receive.autogc", "false")  # a local push does not pass GIT_CONFIG_COUNT on to receive-pack
         d = self.folder("dest")
         code, out = self.init(d, clone=bare)
         self.assertEqual(code, 0, out)
@@ -787,6 +819,7 @@ class FlowEdges(Sandbox):
     @needs_git
     def test_refusals_before_anything_is_written(self):
         git(self.t, "init", "-q", "--bare", os.path.join(self.t, "bare.git"))
+        git(os.path.join(self.t, "bare.git"), "config", "receive.autogc", "false")
         with self.assertRaises(initcfg.InitStop) as cm:
             self.init(os.path.join(self.t, "bare.git"))
         self.assertEqual(cm.exception.code, 2)

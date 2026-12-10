@@ -29,7 +29,7 @@ section 4.
 | 2 | `$PAI_CONFIG` | `$PAI_ROUND_CONFIG`, else `$PAI_ROUND_HOME/round.toml` | `$PAI_WORKBENCH_HOME` |
 | 3 | `$PAI_HOME/config.toml` | `$PAI_HOME/round.toml` | `$PAI_HOME/workbench` |
 | 4 | `pai.config` in the repository's Git configuration | `pai.roundconfig` there | `pai.workbenchhome` there |
-| 5 | `pai.local.toml` beside a pai checkout (when it has none: `~/.config/pai/config.toml`), or `~/.config/pai/config.toml` for an installed pai | `~/.config/pai/round.toml` | `~/.config/pai-workbench` |
+| 5 | `pai.local.toml` beside a pai checkout (when it has none: `~/.config/pai/config.toml`), or `~/.config/pai/config.toml` for an installed pai | `~/.config/pai/round.toml` (`$XDG_CONFIG_HOME/pai/round.toml` when that is set) | `~/.config/pai-workbench` |
 
 Rows 3 and 4 are new in R7: `pai init` writes the row-4 keys into the repository's own Git
 configuration, which every worktree of it shares, so a worker in a lane finds the same files without
@@ -164,7 +164,7 @@ With `$PAI_ROUND_HOME` set, the defaults of `trusted_root` and `work_root` are
 `$PAI_ROUND_HOME/workers/{round}` and `$PAI_ROUND_HOME/cache/{project}-{round}`. `pai init` writes
 both explicitly either way (F13).
 
-### `[routing]`, `[routing.kinds.KIND]`, `[routing.lanes.LANE]`, `[budget]`, `[headless]`
+### `[routing]`, `[routing.kinds.KIND]`, `[routing.lanes.LANE]`, `[budget]`, `[headless]`, `[run]`
 
 | field | type | default | what it is |
 |---|---|---|---|
@@ -176,8 +176,12 @@ both explicitly either way (F13).
 | `routing.lanes.LANE.model` | model name | `routing.default_model` | this lane's model (LANES.toml wins) |
 | `routing.lanes.LANE.effort` | effort | `routing.default_effort` | this lane's effort (LANES.toml wins) |
 | `budget.jev_usd_per_mtok` | number, 0–1000 | 0.042 | JEV price per million tokens, in USD |
+| `budget.pause_at_usd` | number, 0.01–1000000 | unset (off) | pause the round (as `pai round pause --write`) once the round's recorded spending reaches this many USD; one line fires once |
 | `headless.max_budget_usd` | number, 0.01–1000 | none: give `--max-budget-usd` | cap of one `pai round launch LANE --headless` run, in USD; the owner decides it |
-| `headless.allowed_tools` | list of strings | none | Claude Code allow rules of headless runs, for example `"Bash(go test:*)"`; the owner decides them; a rule for every command is refused |
+| `headless.allowed_tools` | list of strings | none (the four read-only defaults still apply) | Claude Code allow rules of headless runs, for example `"Bash(go test:*)"`; the owner decides them; they are passed before the built-in read-only defaults (O14: `Bash(git apply --check:*)`, `Bash(git status:*)`, `Bash(git log:*)`, `Bash(git show:*)`; a default listed here too is passed once; to stop a default, add it to `disallowed_tools` and the preview marks it `(default; also denied: no effect)`); a rule for every command is refused; an empty rule or one starting with `-` is refused (`pai doctor` says so too); a rule that is also denied, or narrower than a deny rule's `Tool(prefix:*)`, has no effect (deny wins), and the launch preview marks it `(also denied: no effect)` or `(covered by deny RULE: no effect)` |
+| `headless.mcp_config` | absolute path (or `~/…`) | none: no MCP server loads | the one JSON file of MCP servers headless runs may load (`--mcp-config`); `--strict-mcp-config` is always on and has no switch; a missing or non-JSON file refuses the run, and `pai doctor` reports it |
+| `headless.disallowed_tools` | list of strings | none | deny rules **added** to the built-in 20-rule list (the NAS runner's) that every headless run passes as `--disallowedTools`; a built-in rule cannot be removed; the window launch is not affected; not a sandbox: an allowed interpreter (`Bash(python3:*)`), `git fetch` or `gh` can still reach the network |
+| `run.add_round_docs` | true/false | false | give every lane `pai round launch` starts `--add-dir` for the round's state folder (INTAKE.md, DECISIONS.md, and with them every lane's handoffs and the review notes) and the prompt library; the guard's writable folders do not change |
 
 ## Workbench project file (`projects/NAME.toml`)
 
@@ -204,6 +208,7 @@ them with line numbers. Edit with `pai config edit`; change single values with `
 | `review.checks` | table `NAME = [command]` | none | approved checks; only these ever run |
 | `review.required_checks` | list | none | checks that always run before `pr open` |
 | `review.check_timeout_min` | whole number | 45 | minutes before a check is stopped |
+| `review.integrate_copy_dirs` | list of folders relative to the repository | none | installed dependencies (such as `node_modules`) that `pai round integrate --test` copies from the main clone into the merged copy |
 | `review.strip_trailers` | list | none | trailer keys removed from PR text |
 | `logs.tail` | whole number | 60 | `pai logs --tail` |
 | `agents.AGENT.mode` | that agent's modes | the agent's default | launch mode |

@@ -30,10 +30,15 @@ budget [--remaining USD] [--per-item USD] [--add LANE USD --note TEXT] [--no-wri
   tokens (<work_dir>/jev-usage.jsonl and the round's), items done (queue). With --remaining it
   suggests how many items the next batch can take: remaining / cost per item (measured, else
   --per-item, else 0.5 USD).
+  `[budget] pause_at_usd = N` in round.toml (off when unset): once the total has reached N, after a headless run is
+  recorded and on every `budget` that writes, the round is paused as `pai round pause --write` does it, with
+  pause.reason "budget"; one line fires once (ROUND.json `budget_pause`), a higher line fires again; headless runs of
+  unknown cost are counted and said, not priced (pause_if_over).
 
 route KIND [--text TEXT --jev]
   The model and effort for a kind of work, from [routing] in round.toml (defaults follow the
-  mastermind's routing table). --jev adds JEV's tier for TEXT as a suggestion only.
+  mastermind's routing table). --jev adds JEV's tier for TEXT as a suggestion only; its usage goes to
+  the one ledger (kind route) and, when set, to $PAI_ROUND_JEV_USAGE.
 """
 import json
 import os
@@ -76,8 +81,9 @@ def usage_path(r):
     return os.environ.get("PAI_ROUND_JEV_USAGE") or os.path.join(r["work_root"], "jev-usage.jsonl")
 
 
-def jev_ask(state, questions, usage_file, what, timeout=None):
-    """(answers, usage dict). One request, never retried; the usage line is appended either way."""
+def jev_ask(state, questions, usage_file, what, timeout=None, kind="collect"):
+    """(answers, usage dict). One request, never retried; the usage line is appended either way: to the one ledger
+    as KIND, and to USAGE_FILE when there is one."""
     import jev
     key = jev.api_key()[0]
     if not key:
@@ -103,11 +109,12 @@ def jev_ask(state, questions, usage_file, what, timeout=None):
     rec.update({k: v for k, v in usage.items() if isinstance(v, (int, float))})
     # F28: also the one ledger (PAI_JEV_USAGE_LOG, else $PAI_SWARM_HOME/jev-usage.jsonl) that `pai jev usage` reads.
     # This file's own lines stay: the per-lane and round totals read them.
-    jev.record_usage("collect", usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
+    jev.record_usage(kind, usage, rec["seconds"], rec.get("http"), "ok" if data is not None else
                      ("timeout" if rec.get("error") in ("timeout", "TimeoutError") else "error"))
-    os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
-    with open(usage_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    if usage_file:
+        os.makedirs(os.path.dirname(usage_file) or ".", exist_ok=True)
+        with open(usage_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
     if data is None:
         raise rnd.RoundError("JEV request failed: %s" % rec.get("error"))
     return data.get("answers") or {}, usage
@@ -383,6 +390,62 @@ def lane_usage(r, ln, jev_usd_per_mtok):
     return u
 
 
+PAUSE_LINE_MIN, PAUSE_LINE_MAX = 0.01, 1000000.0  # pai/config.py: float:0.01:1000000
+
+
+def pause_line(cfg):
+    """(threshold, problem) of `[budget] pause_at_usd`: None, None when it is not set (off, the default)."""
+    v = (cfg.get("budget") or {}).get("pause_at_usd")
+    if v is None:
+        return None, None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not PAUSE_LINE_MIN <= v <= PAUSE_LINE_MAX:  # the range `pai doctor` checks
+        return None, "[budget] pause_at_usd %r ignored: a number from %g to %g (USD), or leave it out" % (
+            v, PAUSE_LINE_MIN, PAUSE_LINE_MAX)
+    return float(v), None
+
+
+def round_total(r, cfg):
+    """(USD of the round as `pai round budget` counts it, headless runs whose cost is unknown): the same sum as
+    budget_main's total."""
+    price = float((cfg.get("budget") or {}).get("jev_usd_per_mtok", 0.042))
+    total = round(sum(lane_usage(r, ln, price)["usd"] for ln in r["lanes"]), 4) if r["lanes"] else 0.0
+    unknown = sum(int((ln.get("headless") or {}).get("unknown_cost_runs") or 0) for ln in r["lanes"])
+    return total, unknown
+
+
+def pause_if_over(r, cfg, log, total=None):
+    """The budget line (Z1): when the round's total has reached `[budget] pause_at_usd`, pause the round the way
+    `pai round pause --write` does (same lock, same stop request) with `pause.reason` "budget". One threshold fires
+    once: ROUND.json keeps `budget_pause.threshold_usd`, and only a higher line fires again. Nothing fires while the
+    round is paused or not open. A run of unknown cost adds nothing to the total. -> "paused", "failed" (a pause was
+    due and was not recorded) or None. A round without a file has nothing to pause."""
+    line, problem = pause_line(cfg)
+    if problem:
+        log("  budget   %s" % problem)
+    if line is None or not r.get("_path"):
+        return None
+    import round_pause
+    cur = rnd.load_round(r["_path"])
+    if cur.get("status", "open") != "open" or round_pause.record(cur):
+        return None
+    fired = (cur.get("budget_pause") or {}).get("threshold_usd")
+    if isinstance(fired, (int, float)) and fired >= line:
+        return None
+    total, unknown = round_total(cur, cfg)
+    if total < line:
+        return None
+    log("  budget   %.4f USD reached the %g USD line ([budget] pause_at_usd)%s: pausing the round" % (
+        total, line, "; %d run(s) of unknown cost are not in it" % unknown if unknown else ""))
+    try:
+        code = round_pause.pause(r, write=True, log=log, trigger={
+            "reason": "budget", "total_usd": total, "threshold_usd": line, "unknown_cost_runs": unknown})
+    except rnd.RoundError as e:
+        log("  budget   NOT PAUSED: %s" % e)
+        return "failed"
+    r.update(rnd.load_round(r["_path"]))
+    return "paused" if round_pause.record(r) else "failed"
+
+
 def budget_main(a, r, out, cfg=None):
     cfg = cfg if cfg is not None else rnd.load_config(None)[0]
     price = float((cfg.get("budget") or {}).get("jev_usd_per_mtok", 0.042))
@@ -417,8 +480,12 @@ def budget_main(a, r, out, cfg=None):
             "total_usd": round(total, 4), "items_done": done, "items_left": todo, "usd_per_item": round(per_item, 4),
             "per_item_source": "measured" if measured else ("--per-item" if a.per_item else "default 0.5"),
             "remaining_usd": a.remaining, "suggested_items": suggest}
+    unknown = sum(int((ln.get("headless") or {}).get("unknown_cost_runs") or 0) for ln in r["lanes"])
+    data["unknown_cost_runs"] = unknown
     if a.json:
         print(json.dumps(data, indent=1), file=out)
+        if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=sys.stderr)) == "failed":
+            return 1  # a pause was due and not recorded: a script must see that the brake did not take hold
         return 0
     print("pai round budget %s" % r["round"], file=out)
     for x in rows:
@@ -431,8 +498,12 @@ def budget_main(a, r, out, cfg=None):
             x["usd_status"] if x["tokens_found"] else "UNKNOWN (no conversation folder found)"), file=out)
     print("  round JEV (collect/route): %d request(s), %d token(s)" % (data["round_jev_requests"], data["round_jev_tokens"]), file=out)
     print("  total %.4f USD for %d item(s): %.4f USD per item (%s)" % (total, done, per_item, data["per_item_source"]), file=out)
+    if unknown:
+        print("  %d headless run(s) of unknown cost (no result from claude): not in the total" % unknown, file=out)
     if suggest is not None:
         print("  remaining %.2f USD -> next batch: about %d item(s) of the %d left" % (a.remaining, suggest, todo), file=out)
+    if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=out)) == "failed":
+        return 1
     return 0
 
 
@@ -458,8 +529,7 @@ def route_main(a, cfg, out):
             raise rnd.RoundError("--jev needs --text (the item to judge)")
         import jev
         ans, _ = jev_ask("TITLE: %s\n\n%s" % (a.text[:120], a.text), {"tier": jev.TRIAGE_QUESTIONS["tier"]},
-                         os.environ.get("PAI_ROUND_JEV_USAGE") or os.path.join(os.path.expanduser("~"), ".cache", "pai-round-jev-usage.jsonl"),
-                         "route %s" % a.kind)
+                         os.environ.get("PAI_ROUND_JEV_USAGE"), "route %s" % a.kind, kind="route")  # no round, so no round file
         t = ans.get("tier") or {}
         print("  JEV suggests %s (confidence %s); the table above stays the rule" % (t.get("choice"), t.get("confidence")), file=out)
     return 0

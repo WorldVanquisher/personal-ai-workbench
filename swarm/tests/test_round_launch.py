@@ -6,9 +6,12 @@ By tmux version: 3.8 and later report #{bracket_paste_flag}, so the paste goes t
 "reported by tmux". Below 3.8 the flag is unknown and the paste is let through only because the
 pane runs Claude ("inferred from the command name"). LaunchTmux36 runs every test again through a
 wrapper whose `tmux -V` says 3.6 and which blanks #{bracket_paste_flag}, as 3.6 does."""
-import re
+import contextlib
+import io
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -59,12 +62,106 @@ def fake_tmux_36(folder):
 PROMPT = "你是 R9 的 worker。\n线名：alpha。\n第三行，带 \"引号\" 和 $HOME。\n"
 
 
+def reap_when_killed(case, folder):
+    """Whatever ends this test run, even SIGKILL or a runner's timeout (which skip every addCleanup), the tmux
+    servers with a socket under FOLDER are stopped and FOLDER removed (also a tree sealed read-only). A detached process holds the read end of a
+    pipe the test process keeps the write end of: when the test process is gone the pipe reaches end of file."""
+    p = subprocess.Popen(["sh", "-c", 'cat >/dev/null; find "$1" -type s -exec tmux -S {} kill-server \\; '
+                         '2>/dev/null; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"', "reaper", folder], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def release():  # the normal end: the test has cleaned up itself, the reaper has nothing left to do
+        p.stdin.close()
+        p.wait(timeout=30)
+    case.addCleanup(release)  # registered first of the cleanups that matter, so it runs after them
+
+
+@needs_tmux
+class ReapWhenKilled(unittest.TestCase):
+    def test_a_killed_test_run_leaves_no_tmux_server_and_no_folder(self):
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        sock = os.path.join(folder, "s")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        sealed = os.path.join(folder, "inbox", "cp-A")  # a sealed checkpoint: read-only files in a read-only folder
+        os.makedirs(sealed)
+        with open(os.path.join(sealed, "SEAL.json"), "w") as f:
+            f.write("{}\n")
+        os.chmod(os.path.join(sealed, "SEAL.json"), 0o444)
+        os.chmod(sealed, 0o555)
+
+        def unseal():  # only when the reaper did not remove it: the test's own cleanup must be able to
+            if os.path.isdir(sealed):
+                os.chmod(sealed, 0o755)
+        self.addCleanup(unseal)
+        code = ("import os, signal, subprocess, sys, unittest\n"
+                "sys.path.insert(0, %r)\nimport test_round_launch as t\n"
+                "case = unittest.TestCase()\nt.reap_when_killed(case, %r)\n"
+                "subprocess.run(['tmux', '-S', %r, '-f', os.devnull, 'new-session', '-d', 'sleep 120'], check=True)\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n" % (HERE, folder, sock))
+        p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, -signal.SIGKILL, p.stderr)
+        for _ in range(100):  # the reaper is a separate process: give it a moment
+            if not os.path.exists(folder):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(folder), "the folder of a killed run was left behind")
+        # not by asking the socket: a server whose socket was removed is alive and cannot be asked any more
+        servers = [pid for pid, p in rs.processes().items() if "-S" in p["argv"] and sock in p["argv"]]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in servers if os.path.exists("/proc/%d" % pid)])
+        for _ in range(100):
+            if not any(os.path.exists("/proc/%d" % pid) for pid in servers):
+                break
+            time.sleep(0.1)
+        self.assertEqual([pid for pid in servers if os.path.exists("/proc/%d" % pid)], [],
+                         "the tmux server of a killed run is still running")
+
+    def test_a_killed_process_group_leaves_no_tmux_server_and_no_folder(self):
+        # A runner's timeout (tools/full_checks.py does it) kills the whole process group, not one pid: the reaper
+        # must not be in the group of the test process, or it dies with it and leaves the server behind.
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        sock = os.path.join(folder, "s")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        code = ("import os, subprocess, sys, time, unittest\n"
+                "sys.path.insert(0, %r)\nimport test_round_launch as t\n"
+                "case = unittest.TestCase()\nt.reap_when_killed(case, %r)\n"
+                "subprocess.run(['tmux', '-S', %r, '-f', os.devnull, 'new-session', '-d', 'sleep 120'], check=True)\n"
+                "time.sleep(120)\n" % (HERE, folder, sock))
+        p = subprocess.Popen([sys.executable, "-B", "-c", code], start_new_session=True)
+        self.addCleanup(p.wait)
+        for _ in range(100):  # the server is up when its socket exists
+            if os.path.exists(sock):
+                break
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(sock), "the test run never started its tmux server")
+        servers = [pid for pid, q in rs.processes().items() if "-S" in q["argv"] and sock in q["argv"]]
+        self.assertEqual(len(servers), 1, servers)
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in servers if os.path.exists("/proc/%d" % pid)])
+        os.killpg(p.pid, signal.SIGKILL)
+        for _ in range(100):
+            if not os.path.exists(folder) and not os.path.exists("/proc/%d" % servers[0]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(folder), "the folder of a killed process group was left behind")
+        self.assertFalse(os.path.exists("/proc/%d" % servers[0]), "the tmux server of a killed group is still running")
+
+    def test_a_run_that_ends_normally_closes_the_reaper(self):
+        folder = tempfile.mkdtemp(prefix="prlk", dir="/tmp")
+        self.addCleanup(shutil.rmtree, folder, True)
+        case = unittest.TestCase()
+        reap_when_killed(case, folder)
+        case.doCleanups()  # waits for the reaper to end: it does not stay behind
+        self.assertFalse(os.path.exists(folder))
+
+
 @needs_tmux
 class Launch(unittest.TestCase):
     OLD = False  # True: run through the 3.6 wrapper
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="prl", dir="/tmp")
+        reap_when_killed(self, self.tmp)
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.sock = os.path.join(self.tmp, "s")
         self.fake = os.path.join(self.tmp, "fake")
@@ -237,6 +334,53 @@ class Launch(unittest.TestCase):
 
 class LaunchTmux36(Launch):
     OLD = True
+
+
+class NextAndNotes(unittest.TestCase):
+    """pai-101 (A7): `pai round next` says on stderr that the lane has review notes its message does not carry;
+    stdout stays the message alone."""
+
+    def next_output(self, notes, round_note=False):
+        tmp = tempfile.mkdtemp(prefix="prn")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        folder = os.path.join(tmp, "Agent Inbox", "R9")
+        cp = os.path.join(folder, "alpha", "cp-B")
+        os.makedirs(cp)
+        with open(os.path.join(cp, "RESTART.md"), "w", encoding="utf-8") as f:
+            f.write("# RESTART\n\nnext R9-ALP-025\n")
+        if notes:
+            nd = os.path.join(folder, "_notes", "alpha", "cp-B")
+            os.makedirs(nd)
+            with open(os.path.join(nd, "20261203T000000Z-1.md"), "w") as f:
+                f.write("---\nformat: pai-review-note/1\nlane: alpha\ncheckpoint: cp-B\nauthor: owner\n"
+                        "at: 2026-12-03T00:00:00Z\n---\n\nname the test\n")
+        if round_note:
+            import review_notes
+            os.makedirs(folder, exist_ok=True)
+            review_notes.write_round_note(folder, "no new features")
+        r = {"round": "R9", "project": "w", "_path": os.path.join(folder, "ROUND.json"),
+             "lanes": [{"name": "alpha", "handoff_dir": os.path.join(folder, "alpha"), "work_dir": tmp}]}
+        a = type("A", (), {"cmd": "next", "lane": "alpha", "send": False})()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(rl.main(a, r, {}, out), 0)
+        return folder, out.getvalue(), err.getvalue()
+
+    def test_open_notes_are_named_beside_the_message(self):
+        folder, out, err = self.next_output(True)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertNotIn("review note", out)
+        self.assertIn("1 open review note(s) for lane alpha are not in this message", err)
+        self.assertIn("pai agents notes draft %s alpha" % shlex.quote(folder), err)
+
+    def test_open_notes_on_the_whole_round_are_named_too(self):  # A7
+        folder, out, err = self.next_output(False, round_note=True)
+        self.assertNotIn("review note", out)
+        self.assertIn("1 open note(s) on the whole round", err)
+        self.assertIn("pai agents notes draft %s _round" % shlex.quote(folder), err)
+
+    def test_no_notes_no_line(self):
+        self.assertEqual(self.next_output(False)[2], "")
 
 
 class Bracketing(unittest.TestCase):

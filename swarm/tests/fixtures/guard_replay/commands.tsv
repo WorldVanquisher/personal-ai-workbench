@@ -1,0 +1,24 @@
+# id<TAB>expected verdict (block|allow)<TAB>provenance<TAB>command. @WT@ @WORK@ @HANDOFF@ stand for the lane's folders.
+hard3-incident-glob	block	verbatim: pai-hard3 DECISIONS.md, Incident	rm -rf /tmp/prlk*
+hard3-incident-pgrep	allow	verbatim: pai-hard3 DECISIONS.md, Incident (pgrep alone only lists)	pgrep -f "tmux -S /tmp/prlk"
+hard3-incident-pgrep-xargs-kill	block	reconstructed: the same pgrep with the kill the Incident describes	pgrep -f "tmux -S /tmp/prlk" | xargs kill
+hard3-incident-pgrep-subst-kill	block	reconstructed: the same pgrep with the kill the Incident describes	kill $(pgrep -f "tmux -S /tmp/prlk")
+hard3-incident-kill-server	block	reconstructed: killing the orphaned servers by name	tmux kill-server
+fullcheck-review-find-rmdir	block	reconstructed: REVIEW.md writes only `find … -mmin -2 -exec rmdir` over /tmp/pai-pv-*	find /tmp/pai-pv-* -mmin -2 -exec rmdir {} +
+fullcheck-review-find-rmdir-2	block	reconstructed variant (find from /tmp)	find /tmp -maxdepth 1 -name 'pai-pv-*' -mmin -2 -exec rmdir {} \;
+fullcheck-review-mut-sh	block	verbatim: pai-fullcheck-review/evidence/mut.sh line 5 (variables)	n=$1; rm -rf $W/m/$n; mkdir -p $W/m; cp -a $W/t $W/m/$n; cd $W/m/$n
+census-review-pc-sh	block	verbatim: pai-census-review/evidence/pc.sh line 13 (variable)	rm -rf $T
+ece252-run-server	allow	verbatim: M-ece252/_verify/M15/run_server.sh line 50 (relative file in the worktree)	rm -f data.bin
+ece252-review-run	allow	verbatim: M-ece252/_review/M14/review_run.sh line 23 (relative file in the worktree)	rm -f obs/tmp.out
+hard3-reaper-script	block	verbatim: the sh -c body of reap_when_killed in pai-hard3/patches/1.patch (a test helper; $1 is a variable)	cat >/dev/null; find "$1" -type s -exec tmux -S {} kill-server \; 2>/dev/null; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"
+brief-rule-pkill	block	the brief's own list of banned forms	pkill -f prlk
+brief-rule-killall	block	the brief's own list of banned forms	killall tmux
+brief-rule-kill-subst	block	the brief's own list of banned forms	kill -9 `pgrep -f prlk`
+brief-rule-tmux-no-S	block	the brief's own list of banned forms	tmux kill-session -t prl
+lane-literal-rm-worktree	allow	what the brief asks for: a literal path in the worktree	rm -rf @WT@/build/out
+lane-literal-rm-work	allow	what the brief asks for: a literal path in the lane's work folder	rm -f @WORK@/m/1/data.bin @WORK@/m/2/data.bin
+lane-literal-rmdir-handoff	allow	what the brief asks for: a literal path in the handoff folder	rmdir @HANDOFF@/evidence/tmp
+lane-literal-tmux-S	allow	tmux kill-server with the socket the lane started	tmux -S @WORK@/sb/tmux.sock kill-server
+lane-literal-kill-pid	allow	kill the exact pid recorded	kill -9 4242 2>/dev/null
+lane-tmux-S-in-shared-tmp	block	the socket is in the shared /tmp, not in the lane	tmux -S /tmp/prlk_abc/s kill-server
+lane-glob-in-lane	block	a glob even inside the lane	rm @WORK@/m/*/data.bin

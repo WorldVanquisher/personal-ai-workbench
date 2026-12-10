@@ -6,9 +6,15 @@
     pai round prompt render LANE [--print] [--write]  a lane's worker prompt in one step, checked
     pai round launch LANE [--paste-prompt] [--write]   start a lane's Claude Code session in tmux
     pai round launch LANE --headless --max-budget-usd N [--write]  one `claude -p` run with the guard and a cap
-    pai round next LANE [--send]                 a short resume message from the lane's RESTART.md
+    pai round launch L1 L2 ... --headless --detach --write  several lanes at once, all or none
+    pai round launch LANE --headless --detach --write  the same run in the background; returns once it has started
+    pai round wait [LANE ...] [--timeout S] [--refusals [--full]] [--strict-handoff]  wait for headless runs to end, print each one's summary (reads only)
+    pai round next LANE [--send]               a short resume message from the lane's RESTART.md
     pai round inject LANE --file F [--dry-run]   one message into a lane, only when it is safe
     pai round stop LANE [--write]                end a sealed, idle lane: /exit, wait for the process, close the window
+    pai round pause [--now] [--write]            open nothing new, ask working lanes to stop after their Block; --now also
+                                                 stops sealed, idle lanes
+    pai round resume [--write]                   end the pause and print the order to continue in
     pai round answer LANE --trust yes|no [--write]  the owner answers a lane's folder-trust dialog (no tmux needed)
     pai round metrics [LANE] [--json]            deterministic behaviour metrics of each sealed checkpoint (no JEV)
     pai round brief                              a 1-2k token handover package for a fresh mastermind
@@ -23,9 +29,13 @@
     pai round report [--short]                   the owner's report in at most 10 lines
     pai round web                                the read-only board in the browser (loopback only)
 
+Every command that reads a round takes its ROUND.json (or state folder) both ways: positionally (`status ROUND.json`,
+`next LANE ROUND.json`) or as --round-file; both given and different is a usage error (exit 2). Without either: $PAI_ROUND,
+else the newest open round in the vault. Only new, receipt and route take no round file.
+
 A round is described by one file, ROUND.json (format pai-round/1, see docs/ROUND.md), kept with
 the round's other state in the vault: <vault>/Agent Inbox/<ROUND>/. Every command reads that file;
-only `new --write`, `log`, `collect` (the board) and `close --write` write anything, and none of
+only `new --write`, `log`, `collect` (the board), `pause --write`, `resume --write` and `close --write` write anything, and none of
 them commits, pushes, deletes a branch or answers a folder-trust prompt.
 
 Standard library only (tomllib: Python 3.11+, as the workbench itself).
@@ -57,6 +67,7 @@ INBOX = "Agent Inbox"
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 LANE_LINE_RE = re.compile(r"^线名：([A-Za-z0-9_-]+)。")
 LANE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+SCP_RE = re.compile(r"(?:[^/@\s]+@)?[^/:\s]{2,}:")  # git's host:path form of a remote (a one-letter "host" is a drive)
 ROUND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 SKIP_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".cache", ".npm", ".local", ".cargo", ".rustup"}
@@ -122,10 +133,25 @@ def default_roots():
     return "~/workspace/{project}-workers/{round}", "~/.cache/{project}-{round}"
 
 
+def default_config():
+    """round.toml when neither PAI_ROUND_CONFIG nor PAI_ROUND_HOME says: ${XDG_CONFIG_HOME:-~/.config}/pai/round.toml,
+    not expanded (messages show it as written). pai/config.py round_config_path and pai/initcfg.py paths agree
+    (tests/test_round_config_xdg.py); a headless worker's XDG_CONFIG_HOME is a private empty folder (round_headless)."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    # Unset: the same string as before XDG was read, on every platform. The file itself is default_file().
+    return os.path.join(xdg, "pai", "round.toml") if xdg else "~/.config/pai/round.toml"
+
+
+def default_file():
+    """The file default_config() names, joined with the platform separator (as pai/config.py round_config_path
+    and pai/initcfg.py build it), so all three give the same path on Windows too."""
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join("~", ".config"), "pai", "round.toml")
+
+
 def config_path(explicit=None):
     h = round_home()
     return expand(explicit or os.environ.get("PAI_ROUND_CONFIG")
-                  or (os.path.join(h, "round.toml") if h else os.path.join("~", ".config", "pai", "round.toml")))
+                  or (os.path.join(h, "round.toml") if h else default_file()))
 
 
 def load_config(explicit=None):
@@ -226,6 +252,20 @@ def read_base(repo, branch="main", explicit=None, timeout=30):
     if not sha:
         raise RoundError("cannot read origin/%s with git ls-remote: %s" % (branch, why))
     return sha, "git ls-remote origin refs/heads/%s" % branch
+
+
+def repo_label(origin_url, github):
+    """What {{REPO_URL}} shows in a lane's prompt (a12 F11): the GitHub or other remote address, without a user name or
+    password; for an origin that is a folder on this machine, its name only, since the full path says who the user is and
+    the worktree can print it itself."""
+    if not origin_url:
+        return "https://github.com/%s" % github
+    local = origin_url.startswith("file://") or ("://" not in origin_url and not SCP_RE.match(origin_url))
+    if local:
+        name = os.path.basename(origin_url.rstrip("/")) or "origin"
+        return "本地仓库 %s，完整地址：git remote get-url origin" % name
+    url = gitprep.redact_url(origin_url)
+    return url[url.split(":", 1)[0].rfind("@") + 1:] if "://" not in url else url
 
 
 # -- the vault -------------------------------------------------------------------------------
@@ -402,7 +442,7 @@ def plan_new(a, cfg):
                          "[project.%s] in %s; a local or non-GitHub remote: origin_url = \"URL\" there, or --origin-url URL" % (
                              a.project, getattr(a, "config", None) or os.environ.get("PAI_ROUND_CONFIG")
                              or (os.path.join(os.environ["PAI_ROUND_HOME"], "round.toml") if os.environ.get("PAI_ROUND_HOME")
-                                 else "~/.config/pai/round.toml")))
+                                 else default_config())))
     roots = a.search or cfg.get("search") or ["~", "/srv"]
     repo, repo_how = pick_clone(github, roots, a.repo, depth=int(cfg.get("search_depth") or 5), origin_url=origin_url)
     branch = a.base_branch or pc.get("base_branch") or "main"
@@ -438,7 +478,7 @@ def plan_new(a, cfg):
                 raise RoundError("--set %r: NAME=VALUE with NAME in upper case" % kv)
             values[k] = v
         # R7-RUL-027 (F9): the per-lane placeholders worker-base uses are filled lane by lane, after the split
-        repo_url = origin_url or "https://github.com/%s" % github
+        repo_url = repo_label(origin_url, github)
         miss = set()
         for ln, text in lane_prompts(raw, a.project).items():
             lane_values = {"LANE": ln, "WORKTREE": os.path.join(trusted, ln), "BRANCH": "worker/%s/%s" % (a.round, ln),
@@ -521,7 +561,8 @@ def plan_new(a, cfg):
     if core["state"] != "skipped":
         r["core_config"] = {"path": core["path"], "project": core["project"]}
     return {"round": r, "prompts": prompts, "missing": missing, "actions": actions, "core": core, "queues": queues,
-            "conflicts": clashes, "allow_conflicts": bool(getattr(a, "allow_conflicts", False))}
+            "conflicts": clashes, "allow_conflicts": bool(getattr(a, "allow_conflicts", False)),
+            "lane_warnings": ldoc["warnings"] if ldoc else []}
 
 
 def plan_refused(p):
@@ -537,20 +578,31 @@ def status_watch(a, out, sleep=None, count=None, cfg=None):
     import time
     import round_status
     import round_vault
+    import round_pause
     sleep = sleep or time.sleep
+    held = None  # A18: the paused_at of the pause the watch is holding for
     if a.watch <= 0:
         raise RoundError("--watch SECONDS: a positive number")
     n = 0
     try:
         while True:
             r = _round(a, cfg=cfg)
-            rows = round_status.status(r)
-            res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
-            tally = {}
-            for v in res.values():
-                tally[v.split()[0]] = tally.get(v.split()[0], 0) + 1
-            print("%s  refreshed %d note(s): %s; lanes: %s" % (now(), len(res), ", ".join("%s %d" % kv for kv in sorted(tally.items())),
-                  ", ".join("%s %s" % (x["lane"], x["state"]) for x in rows)), file=out, flush=True)
+            rows = round_status.status(r, cfg=cfg)
+            rec = round_pause.record(r)
+            idle = bool(rec) and not round_pause.pending_and_done(r, rows)[0]  # paused and no lane works any more
+            if not (idle and held == rec.get("paused_at")):
+                if held and not rec:
+                    print("%s  resumed: refreshing again" % now(), file=out, flush=True)
+                res = round_vault.write_vault(r, rows, round_vault.last_collect(r), lambda s: None, touch_after=min(300, max(60, a.watch)))
+                tally = {}
+                for v in res.values():
+                    tally[v.split()[0]] = tally.get(v.split()[0], 0) + 1
+                print("%s  refreshed %d note(s): %s; lanes: %s" % (now(), len(res), ", ".join("%s %d" % kv for kv in sorted(tally.items())),
+                      ", ".join("%s %s" % (x["lane"], x["state"]) for x in rows)), file=out, flush=True)
+                held = rec.get("paused_at") if idle else None
+                if held:
+                    print("%s  round paused since %s and no lane is working: holding, no refresh until pai round resume --write"
+                          % (now(), held), file=out, flush=True)
             n += 1
             if count and n >= count:
                 return 0
@@ -634,6 +686,22 @@ def worktree_actions(r):
     return out
 
 
+def write_round(path, r):
+    """Replace ROUND.json with `r` under its lock, keeping the pause record that is on disk now (A18): `r` may have been
+    read before a `pai round pause` or `resume` that ran meanwhile."""
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if os.path.exists(path):
+            cur = load_round(path)
+            if "pause" in cur:
+                r["pause"] = cur["pause"]
+            else:
+                r.pop("pause", None)
+        write_atomic(path, dump_round(r))
+
+
 def apply_new(p, log):
     r = p["round"]
     if p["missing"]:
@@ -644,6 +712,18 @@ def apply_new(p, log):
     if p.get("conflicts") and not p.get("allow_conflicts"):
         raise RoundError("CONFLICT: the worker prompt states a rule two ways: %s; nothing was written (fix LANES.toml or "
                          "the lane text; --allow-conflicts when the check is wrong)" % "; ".join(p["conflicts"]))
+    path = round_path(r["vault"], r["round"])
+    if not os.path.exists(path):
+        return _apply_new(p, log)
+    import round_pause
+    existing = load_round(path)
+    with round_pause.dispatch_lock(existing, "pai round new --write"):  # no pause lands while lanes are added
+        round_pause.refuse(existing, "pai round new --write")  # a paused round gets no new lanes, and keeps its record
+        return _apply_new(p, log)
+
+
+def _apply_new(p, log):
+    r = p["round"]
     if p.get("core"):  # before any worktree: a project the core config cannot take refuses the whole write
         core_apply(p["core"], log)
     path = round_path(r["vault"], r["round"])
@@ -696,7 +776,7 @@ def apply_new(p, log):
         else:
             log("  queue       %s  %s: %s" % (q["path"], q["state"], q["why"]))
     p["l2_refused"] = [] if getattr(p.get("args"), "no_l2", False) else l2_write_all(r, log)  # R7-RUL-010
-    write_atomic(path, dump_round(r))
+    write_round(path, r)
     r["_path"] = path
     import round_board
     round_board.write_board(r, None, log)
@@ -759,7 +839,7 @@ def l2_main(a, out, cfg=None):
         plan, res = lane_l2.write_lane(r, a.lane, refresh_def=True)
     except lane_l2.L2Error as e:
         raise RoundError("REFUSED: %s" % e)
-    write_atomic(path, dump_round(r))
+    write_round(path, r)
     print("%s %s (sha256 %s); ROUND.json updated%s" % ("wrote" if res["written"] else "unchanged", plan["target"]["path"],
                                                        plan["sha256"][:12], "; previous copy kept in %s" % res["backup"]
                                                        if res["backup"] else ""), file=out)
@@ -818,6 +898,7 @@ def render_new(p, write):
     if r.get("lanes_file"):
         lines.append("  lanes       %s  sha256 %s  (%s)" % (r["lanes_file"]["path"], r["lanes_file"]["sha256"][:16],
                                                           r["lanes_file"]["how"]))
+    lines += ["  warning     lanes: %s" % w for w in p.get("lane_warnings") or []]
     import lane_l2
     l2 = lane_l2.preview_lines(r)
     by = {x["lane"]: x for x in p["actions"]}
@@ -837,10 +918,94 @@ def render_new(p, write):
 
 
 # -- command line ----------------------------------------------------------------------------
+# Every command that reads a round takes its ROUND.json both ways (O5, "accept both, change nothing"): as a positional
+# argument and as --round-file. The two land in private dests; RoundParser merges them into `round_file` after parsing.
+ROUND_FILE_POS, ROUND_FILE_OPT = "_round_file_pos", "_round_file_opt"
+# the positional lists that may hold the round file among lane names (the rule of `wait`: ends in .json, or a round folder)
+ROUND_FILE_IN_LISTS = ("more_lanes", "targets")
+
+
+def round_file_args(p, positional=True):
+    """Add the round file to subcommand parser `p`: an optional positional ROUND.json (unless the command's own positional
+    list takes it, see ROUND_FILE_IN_LISTS) and --round-file. Both end up in `round_file` (RoundParser)."""
+    if positional:
+        p.add_argument(ROUND_FILE_POS, nargs="?", metavar="ROUND.json",
+                       help="the round's ROUND.json or state folder (the same as --round-file)")
+    p.add_argument("--round-file", dest=ROUND_FILE_OPT, metavar="ROUND.json",
+                   help="the round's ROUND.json or state folder (the same as the positional ROUND.json)")
+
+
+def is_round_file_arg(t):
+    """A positional that names a round file rather than a lane: it ends in .json, or it is a folder with a ROUND.json."""
+    return t.endswith(".json") or os.path.isfile(os.path.join(expand(t), "ROUND.json"))
+
+
+def _same_round_file(x, y):
+    def norm(t):
+        t = expand(t)
+        return t if t.endswith(".json") else os.path.join(t, "ROUND.json")
+    return norm(x) == norm(y)
+
+
+def merge_round_file(a):
+    """Move the round file from its private dests (and from a lane slot or lane list) into a.round_file.
+    Returns an error message (two different round files) or None. A namespace without the dests is left alone."""
+    if not (hasattr(a, ROUND_FILE_POS) or hasattr(a, ROUND_FILE_OPT)):
+        return None
+    pos, opt = vars(a).pop(ROUND_FILE_POS, None), vars(a).pop(ROUND_FILE_OPT, None)
+    found = [pos] if pos is not None else []
+    for name in ROUND_FILE_IN_LISTS:
+        items = getattr(a, name, None)
+        if items:
+            setattr(a, name, [t for t in items if not is_round_file_arg(t)])
+            found += [t for t in items if is_round_file_arg(t)]
+    lane_ = getattr(a, "lane", None)
+    if lane_ and is_round_file_arg(lane_):
+        # ROUND.json written first (as `status` takes it): the next positional is the lane
+        if pos is not None and not is_round_file_arg(pos):
+            found, a.lane = [t for t in found if t is not pos], pos
+        elif getattr(a, "more_lanes", None):
+            a.lane = a.more_lanes.pop(0)
+        else:
+            a.lane = None
+        found.insert(0, lane_)
+        if a.lane is None and a.cmd != "metrics":
+            return "%s is the round file; the lane is missing" % lane_
+    for t in found[1:]:
+        if not _same_round_file(found[0], t):
+            return "two round files given (%s and %s)" % (found[0], t)
+    if found and opt is not None and not _same_round_file(found[0], opt):
+        return "two different round files given: %s (positional) and --round-file %s; give one of them" % (found[0], opt)
+    a.round_file = opt if opt is not None else (found[0] if found else None)
+    return None
+
+
+class RoundParser(argparse.ArgumentParser):
+    """The `pai round` parser: parses as argparse does, then merges the two forms of the round file (merge_round_file);
+    two different round files are a usage error (exit 2) of the subcommand."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        a, rest = super().parse_known_args(args, namespace)
+        err = merge_round_file(a)
+        if err:
+            self._subcommand_parser(a).error(err)
+        return a, rest
+
+    def _subcommand_parser(self, a):
+        p = self
+        for dest in ("cmd", "pcmd"):
+            sp = [x for x in p._actions if isinstance(x, argparse._SubParsersAction) and x.dest == dest]
+            if not sp or getattr(a, dest, None) not in sp[0].choices:
+                break
+            p = sp[0].choices[getattr(a, dest)]
+        return p
+
+
 def parser():
-    ap = argparse.ArgumentParser(prog="pai round", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG or ~/.config/pai/round.toml)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = RoundParser(prog="pai round", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG, $PAI_ROUND_HOME/round.toml or "
+                    "${XDG_CONFIG_HOME:-~/.config}/pai/round.toml)")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=argparse.ArgumentParser)
     n = sub.add_parser("new", help="open a round: main clone, base, vault, worktrees, prompts, board (preview unless --write)")
     n.add_argument("project")
     n.add_argument("round")
@@ -872,7 +1037,7 @@ def parser():
     l2 = sub.add_parser("l2", help="preview, --write or --check one lane's L2 (after AGENTS.md or LANES.toml changed, or "
                         "the worktree was recreated)")
     l2.add_argument("lane")
-    l2.add_argument("--round-file")
+    round_file_args(l2)
     l2g = l2.add_mutually_exclusive_group()
     l2g.add_argument("--write", action="store_true", help="write it (re-reads the lane from LANES.toml first)")
     l2g.add_argument("--check", action="store_true", help="exit 1 when it is missing, stale, edited or dirty")
@@ -880,12 +1045,12 @@ def parser():
     prs = pr.add_subparsers(dest="pcmd", required=True)
     rn = prs.add_parser("render", help="render LANE's worker prompt, check it, record it (preview unless --write)")
     rn.add_argument("lane")
-    rn.add_argument("--round-file")
+    round_file_args(rn)
     rn.add_argument("--print", action="store_true", help="print the whole prompt (to stdout; the report goes to stderr)")
     rn.add_argument("--allow-conflicts", action="store_true", help="write despite a reported conflict (the check is wrong)")
     rn.add_argument("--write", action="store_true", help="write prompt_file and record its sha256 in ROUND.json")
     s = sub.add_parser("status", help="one line per lane (reads tmux, /proc and files; no model)")
-    s.add_argument("round_file", nargs="?")
+    round_file_args(s)
     s.add_argument("--json", action="store_true")
     s.add_argument("--board", action="store_true", help="also rewrite the board's generated block")
     s.add_argument("--write-vault", action="store_true", help="also write PAI/rounds/<ROUND>/, PAI/decisions/ and PAI/Home.md")
@@ -893,7 +1058,10 @@ def parser():
                    "the notes' `updated` never gets older than 5 minutes while it runs)")
     la = sub.add_parser("launch", help="start a lane's Claude Code session in tmux (preview unless --write)")
     la.add_argument("lane")
-    la.add_argument("--round-file")
+    la.add_argument("more_lanes", nargs="*", metavar="LANE|ROUND.json", help="more lanes, all started at once: needs --headless "
+                    "--detach --write; none starts when one would be refused (name the lanes before the options); an argument "
+                    "ending in .json, or a round folder, is the round file")
+    round_file_args(la, positional=False)
     la.add_argument("--paste-prompt", action="store_true", help="paste the lane's prompt once the input box is ready")
     la.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the input box (with --paste-prompt)")
     la.add_argument("--write", action="store_true")
@@ -908,9 +1076,13 @@ def parser():
                     "max_budget_usd under [headless] in round.toml)")
     la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
+    la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "
+                    "SIGKILL of the run (default 30)")
+    la.add_argument("--detach", action="store_true", help="with --headless --write: run it in a session of its own and return once it "
+                    "has started (pai round wait LANE waits for it)")
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
-    nx.add_argument("--round-file")
+    round_file_args(nx)
     nx.add_argument("--send", action="store_true", help="send it with the same checks as pai round inject")
     nx.add_argument("--no-enter", action="store_true", help="with --send: paste only, do not press Enter")
     nx.add_argument("--queue-ok", action="store_true", help="with --send: let a busy Claude queue it")
@@ -922,7 +1094,7 @@ def parser():
     ij.add_argument("--clear-draft", action="store_true", help="instead of a message: clear unsent text left in the input box (Ctrl-U once; "
                     "preview unless --write)")
     ij.add_argument("--write", action="store_true", help="with --clear-draft: do it")
-    ij.add_argument("--round-file")
+    round_file_args(ij)
     ij.add_argument("--queue-ok", action="store_true", help="allow it while Claude is working (Claude queues it); "
                     "an owner draft in the input box still refuses")
     ij.add_argument("--dry-run", action="store_true", help="show what would be sent and to whom; send nothing")
@@ -933,36 +1105,53 @@ def parser():
                     "claude, node or codex (each line may then be entered on its own)")
     sp = sub.add_parser("stop", help="end a sealed, idle lane's session: /exit, wait, close the window (preview unless --write)")
     sp.add_argument("lane")
-    sp.add_argument("--round-file")
+    round_file_args(sp)
     sp.add_argument("--write", action="store_true", help="do it (the default only previews)")
     sp.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the lane to become ready for /exit")
     sp.add_argument("--exit-wait", type=float, default=30.0, help="seconds to wait for Claude to exit after /exit")
+    pz = sub.add_parser("pause", help="open nothing new until resume, and ask working lanes to stop after their Block "
+                        "(preview unless --write)")
+    round_file_args(pz)
+    pz.add_argument("--now", action="store_true", help="also run pai round stop for every lane whose Claude runs (it ends "
+                    "sealed, idle sessions; a working lane is never interrupted)")
+    pz.add_argument("--write", action="store_true", help="record the pause (the default only previews)")
+    pz.add_argument("--no-stop-message", action="store_true", help="do not ask the working lanes to stop after their current "
+                    "Block (by default each is sent that request once)")
+    pz.add_argument("--lock-wait", type=float, default=60.0, help="seconds to wait for a command that is starting or sending "
+                    "something (the round's dispatch lock) before giving up")
+    pz.add_argument("--wait", type=float, default=10.0, help="seconds to wait for a lane to become ready for the stop request or, "
+                    "with --now, for /exit")
+    pz.add_argument("--exit-wait", type=float, default=30.0, help="with --now: seconds to wait for Claude to exit after /exit")
+    rm = sub.add_parser("resume", help="end a pause and print the order to continue in (preview unless --write)")
+    round_file_args(rm)
+    rm.add_argument("--write", action="store_true", help="end the pause (the default only previews)")
+    rm.add_argument("--lock-wait", type=float, default=60.0, help="seconds to wait for the round's dispatch lock before giving up")
     an = sub.add_parser("answer", help="the owner's answer to a lane's folder-trust dialog (preview unless --write)")
     an.add_argument("lane")
     an.add_argument("--trust", required=True, choices=("yes", "no"))
-    an.add_argument("--round-file")
+    round_file_args(an)
     an.add_argument("--write", action="store_true", help="press the keys (the default only previews)")
     an.add_argument("--wait", type=float, default=10.0, help="seconds to wait for the dialog to go away after the keys")
     mt = sub.add_parser("metrics", help="behaviour metrics of each checkpoint: stop, placeholders, Totals vs queue, labelled numbers, "
                         "NEXT-PR readable (deterministic; no JEV)")
     mt.add_argument("lane", nargs="?")
-    mt.add_argument("--round-file")
+    round_file_args(mt)
     mt.add_argument("--json", action="store_true")
     b = sub.add_parser("brief", help="a 1-2k token package for a fresh mastermind")
-    b.add_argument("round_file", nargs="?")
+    round_file_args(b)
     b.add_argument("--out", help="also write it to this file")
     b.add_argument("--max-tokens", type=int, default=2000)
     lg = sub.add_parser("log", help="append one decision to COORDINATOR-LOG.md")
     lg.add_argument("decision")
     lg.add_argument("--why", required=True)
-    lg.add_argument("--round-file")
+    round_file_args(lg)
     c = sub.add_parser("close", help="acceptance checklist, then reclaim clean idle worktrees (preview unless --write)")
-    c.add_argument("round_file", nargs="?")
+    round_file_args(c)
     c.add_argument("--only-re", help="only worktree paths matching this regular expression are candidates")
     c.add_argument("--all-worktrees", action="store_true", help="also old worktrees of the repository, not only this round's")
     c.add_argument("--write", action="store_true")
     bu = sub.add_parser("budget", help="usage per lane and a suggested next batch")
-    bu.add_argument("round_file", nargs="?")
+    round_file_args(bu)
     bu.add_argument("--remaining", type=float, help="remaining budget in USD")
     bu.add_argument("--no-write", action="store_true", help="do not record each lane's Claude tokens in ROUND.json")
     bu.add_argument("--per-item", type=float, help="assumed USD per item (default: measured, else 0.5)")
@@ -970,7 +1159,7 @@ def parser():
     bu.add_argument("--note", help="with --add: where the number comes from")
     bu.add_argument("--json", action="store_true")
     co = sub.add_parser("collect", help="verify each lane's handoff and update the board")
-    co.add_argument("round_file", nargs="?")
+    round_file_args(co)
     co.add_argument("--jev", action="store_true", help="ask JEV whether each handoff's claims match its evidence")
     co.add_argument("--json", action="store_true")
     co.add_argument("--write", action="store_true", help="write COLLECT.json and the board")
@@ -988,7 +1177,7 @@ def parser():
     import round_accept
     round_accept.receipt_arguments(rcp)
     rp = sub.add_parser("report", help="the report for the owner in at most 10 lines: done, acceptable, what to do")
-    rp.add_argument("round_file", nargs="?")
+    round_file_args(rp)
     rp.add_argument("--short", action="store_true", help="the short form (the only one; accepted so the manual's command reads as meant)")
     rt = sub.add_parser("route", help="the model and effort for a kind of work ([routing] in round.toml)")
     rt.add_argument("kind")
@@ -996,13 +1185,13 @@ def parser():
     rt.add_argument("--jev", action="store_true")
     pp = sub.add_parser("prplan", help="a lane's NEXT-PR.md as a pai worktree publish preview plan (reads only)")
     pp.add_argument("lane")
-    pp.add_argument("--round-file")
+    round_file_args(pp)
     pp.add_argument("--commit", type=int, default=1)
     pp.add_argument("--next-pr", help="default: NEXT-PR.md of the lane's newest checkpoint")
     pp.add_argument("--offline", action="store_true", help="do not ask the remote or GitHub")
     pp.add_argument("--out", help="write the plan (a new file)")
     ig = sub.add_parser("integrate", help="every lane's patch on a scratch copy of the base: conflicts, hot files, tests")
-    ig.add_argument("round_file", nargs="?")
+    round_file_args(ig)
     ig.add_argument("--plan", action="store_true", help="apply the lanes' patches (and proposals) in order and report")
     ig.add_argument("--test", action="store_true", help="also run tools/verify.py on the merged copy")
     ig.add_argument("--order", help="lane order, comma-separated (default: ROUND.json's)")
@@ -1010,8 +1199,19 @@ def parser():
                     "to the scratch copy (default none: nobody has approved them)")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
+    wt = sub.add_parser("wait", help="wait for headless runs to end and print each one's summary (reads only)")
+    wt.add_argument("targets", nargs="*", metavar="LANE|ROUND.json", help="lanes to wait for (default: every lane with a headless run "
+                    "going); an argument ending in .json, or a round folder, is the round file")
+    round_file_args(wt, positional=False)
+    wt.add_argument("--timeout", type=float, metavar="SECONDS", help="stop waiting after SECONDS (exit 2)")
+    wt.add_argument("--refusals", action="store_true",
+                    help="after each summary, list every tool call the run was refused: kind, whole reason, the command")
+    wt.add_argument("--full", action="store_true",
+                    help="with the refusals, show each refused command whole (default: a here-document's body is left out)")
+    wt.add_argument("--strict-handoff", action="store_true",
+                    help="exit 1 when a lane's handoff folder is incomplete (default: only a line is printed)")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
-    w.add_argument("round_file", nargs="?")
+    round_file_args(w)
     w.add_argument("--port", type=int, default=0)
     w.add_argument("--no-browser", action="store_true")
     return ap
@@ -1030,7 +1230,8 @@ def main(argv=None):
             p = plan_new(a, cfg)
             if a.json and not a.write:
                 print(json.dumps({"round": p["round"], "actions": p["actions"], "missing": p["missing"],
-                                  "conflicts": p["conflicts"], "note": size_note(p)}, indent=1,
+                                  "conflicts": p["conflicts"], "lane_warnings": p["lane_warnings"],
+                                  "note": size_note(p)}, indent=1,
                                  ensure_ascii=False))
                 return 1 if plan_refused(p) else 0
             print(render_new(p, a.write))
@@ -1049,7 +1250,7 @@ def main(argv=None):
         if a.cmd == "status":
             import round_status
             r = _round(a, cfg=cfg)
-            rows = round_status.status(r)
+            rows = round_status.status(r, cfg=cfg)
             if a.board:
                 import round_board
                 round_board.write_board(r, rows, lambda s: None)
@@ -1070,6 +1271,23 @@ def main(argv=None):
             import round_stop
             r = load_round(find_round(a.round_file, cfg=cfg))
             return round_stop.main(a, r, cfg, out)
+        if a.cmd in ("pause", "resume"):
+            import round_pause
+            return round_pause.main(a, _round(a, cfg=cfg), out, cfg)
+        if a.cmd == "launch" and a.more_lanes:
+            if not (a.headless and a.detach and a.write):
+                raise RoundError("several lanes (%s) go with --headless --detach --write (the foreground cannot run more than "
+                                 "one); nothing was started" % " ".join([a.lane] + a.more_lanes))
+            import round_headless
+            r = load_round(find_round(a.round_file, cfg=cfg))
+            return round_headless.batch(r, [a.lane] + a.more_lanes, a, cfg, lambda s: print(s, flush=True))
+        if a.cmd == "launch" and a.detach:
+            if not (a.headless and a.write):
+                raise RoundError("--detach goes with --headless --write (a preview starts nothing; a window launch has no "
+                                 "background run); nothing was started")
+            import round_headless
+            r = load_round(find_round(a.round_file, cfg=cfg))
+            return round_headless.detach(r, lane(r, a.lane), a, cfg, lambda s: print(s, flush=True))
         if a.cmd in ("launch", "next", "inject"):
             import round_launch
             r = load_round(find_round(a.round_file, cfg=cfg))
@@ -1113,6 +1331,9 @@ def main(argv=None):
         if a.cmd == "integrate":
             import round_integrate
             return round_integrate.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "wait":
+            import round_wait
+            return round_wait.main(a, cfg, out)
         if a.cmd == "web":
             import round_web
             return round_web.main(find_round(a.round_file, cfg=cfg), a.port, a.no_browser, out=out)

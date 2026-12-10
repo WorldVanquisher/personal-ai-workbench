@@ -34,6 +34,8 @@ The summary also gives each step's wall time and every test the suites skipped, 
 with `"ci": "yes"|"no"` per step: whether a workflow in .github/workflows runs that step's command too.
 Nothing here pushes, publishes or touches your configuration: every step works in WORK. The caller's agent-session and
 pai configuration variables are dropped first, and Ctrl-C is restored if the run was started with it ignored.
+Every step runs behind the isolation guard of tools/strict_unittest.py (empty HOME and PAI_SWARM_HOME, sentinel claude,
+codex and gh): a step that writes into one of those folders or calls one of those commands fails, even when it exits 0.
 Not covered: native Windows and macOS (CI), real agents (docs/1.0/REAL-AGENT-SMOKE.md), WSL.
 """
 import argparse
@@ -48,9 +50,14 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from strict_unittest import default_sigint, drop_caller_env  # noqa: E402
+from strict_unittest import Guard, default_sigint, describe_leaks, drop_caller_env, unexcused  # noqa: E402
 
 SKIP_RE = re.compile(r"""^(test\S+) \((\S+)\)(?: \S+)? \.\.\. skipped (?:'(.*)'|"(.*)")$""")
+
+
+def log_name(step_name):
+    """The log file name for a step: one flat, portable name even for tests:<nested/folder> steps."""
+    return re.sub(r"[^A-Za-z0-9._-]", lambda m: "~%02x" % ord(m.group(0)), step_name) + ".log"
 
 
 def groups():
@@ -148,6 +155,31 @@ def ci_covers(step, runs):
         sigs = ("strict_unittest.py " + step[6:],)
     return "yes" if sigs and any(sg in runs for sg in sigs) else "no"
 PY = [sys.executable, "-B"]
+# Known leaks of a step, in the form of strict_unittest.KNOWN_LEAKS but keyed by step name. Empty if you can.
+KNOWN_STEP_LEAKS = {}
+
+
+def run_guarded(argv, cwd, env, log, timeout, name="step"):
+    """Run one step behind its own isolation guard, its output going to the open file LOG. Returns the exit code, a
+    "timeout after ..." text, or, for a step that exits 0 but leaked, an "isolation guard" text; leaks are listed in LOG."""
+    guard = Guard()
+    try:
+        env = dict(env)
+        guard.apply(env)
+        try:
+            rc = subprocess.run(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout after %ds" % timeout
+        leaks = unexcused([(name, kind, value) for kind, value in guard.take()], KNOWN_STEP_LEAKS)
+        if leaks:
+            log.write("\nverify: isolation guard: %d leak(s) in this step:\n%s\n"
+                      % (len(leaks), "\n".join(describe_leaks(guard, leaks))))
+            if rc == 0:
+                rc = "isolation guard: %d leak(s)" % len(leaks)
+        return rc
+    finally:
+        guard.close()
 
 
 SOCKET_MAX = 107  # sun_path is 108 bytes on Linux, with the closing NUL
@@ -213,7 +245,7 @@ def main(argv=None):
         lacking = [x for x in missing(*needs)] + [x for x in needs_extra(name)]
         failed_before = [d for d in after if state.get(d) != "PASS"]
         t0 = time.time()
-        log = os.path.join(logs, name + ".log")
+        log = os.path.join(logs, log_name(name))
         if lacking:
             res, why = "SKIPPED", "not installed: %s" % ", ".join(lacking)
         elif failed_before:
@@ -224,12 +256,7 @@ def main(argv=None):
             print("... %-10s %s" % (name, " ".join(shown)), flush=True)
             t0 = time.time()
             with open(log, "w") as f:
-                try:
-                    p = subprocess.run(argv, cwd=cwd, env=dict(env, **(extra_env or {})), stdout=f, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, timeout=timeout)
-                    rc = p.returncode
-                except subprocess.TimeoutExpired:
-                    rc = "timeout after %ds" % timeout
+                rc = run_guarded(argv, cwd, dict(env, **(extra_env or {})), f, timeout, name)
             res = "PASS" if rc == 0 else "FAIL"
             why = "%.0fs" % (time.time() - t0) + ("" if rc == 0 else "; exit %s; see %s" % (rc, log))
             if res == "FAIL":

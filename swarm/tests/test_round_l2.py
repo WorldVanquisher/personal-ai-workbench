@@ -274,6 +274,14 @@ class LaunchL2(unittest.TestCase):
     jsonl = trl.Launch.jsonl
     wait_until = trl.Launch.wait_until
 
+    def started(self, n=1, timeout=30.0):
+        """The fake claude's starts. `launch` returns once the process shows under the pane, which can be before the
+        fake has run far enough to write its record (a slow Python start on a busy machine): wait for it."""
+        got = self.wait_until(lambda: len(self.jsonl("starts.jsonl")) >= n, timeout)
+        rows = self.jsonl("starts.jsonl")
+        self.assertTrue(got, "the fake claude wrote %d start record(s) in %gs, %d expected: %r" % (len(rows), timeout, n, rows))
+        return rows
+
     def lane(self):
         t = os.path.join(self.tmp, "l2")
         os.makedirs(t)
@@ -287,13 +295,53 @@ class LaunchL2(unittest.TestCase):
         lane_l2.write_l2(lane_l2.plan_l2(r, "alpha"))
         return r, ln
 
+    def docs_lane(self):
+        r, ln = self.lane()
+        r["vault"] = os.path.join(self.tmp, "vault")
+        library = os.path.join(r["vault"], "PAI", "prompts")
+        os.makedirs(library)
+        with open(os.path.join(library, "worker-base.md"), "w") as f:
+            f.write("x\n")
+        os.makedirs(r["state_dir"])
+        return r, ln, library
+
+    def test_round_docs_are_added_only_when_round_toml_says_so(self):  # a12 F2
+        r, ln, library = self.docs_lane()
+        for cfg in (None, {}, {"run": {"add_round_docs": False}}):
+            lines = []
+            self.assertEqual(trl.rl.launch(r, ln, False, False, 1.0, lines.append, tmux=self.tmux, cfg=cfg), 0, lines)
+            command = [l for l in lines if l.startswith("  command")][0]
+            self.assertNotIn(library, command)
+            self.assertNotIn("--add-dir %s " % r["state_dir"], command + " ")
+        lines = []
+        cfg = {"run": {"add_round_docs": True}}
+        self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux, cfg=cfg), 0, lines)
+        argv = self.started()[0]["argv"]
+        dirs = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
+        self.assertEqual(dirs, [ln["handoff_dir"], ln["work_dir"], r["state_dir"], library])
+        self.assertIn("add_round_docs", "\n".join(lines))
+        settings = argv[argv.index("--settings") + 1]
+        with open(settings) as f:  # the guard's writable folders do not grow
+            self.assertNotIn("--extra %s " % r["state_dir"], f.read().replace('"', " "))
+
+    def test_round_docs_without_the_guard_are_warned_and_a_bad_value_is_refused(self):  # a12 F2
+        r, ln, library = self.docs_lane()
+        lines = []
+        cfg = {"run": {"add_round_docs": True}}
+        self.assertEqual(trl.rl.launch(r, ln, False, False, 1.0, lines.append, tmux=self.tmux, cfg=cfg, guard=False), 0, lines)
+        self.assertIn("WARNING", "\n".join(lines))
+        for bad in ("yes", 1):
+            with self.assertRaises(trl.rl.rnd.RoundError) as cm:
+                trl.rl.launch(r, ln, False, False, 1.0, lines.append, tmux=self.tmux, cfg={"run": {"add_round_docs": bad}})
+            self.assertIn("add_round_docs", str(cm.exception))
+
     def test_round_launch_passes_add_dir(self):
         r, ln = self.lane()
         self.assertEqual(lane_l2.l2_add_dirs(r, "alpha"), [ln["handoff_dir"], ln["work_dir"],
                                                            os.path.join(r["state_dir"], "x")])
         lines = []
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux), 0, lines)
-        starts = self.jsonl("starts.jsonl")
+        starts = self.started()
         self.assertEqual(starts[0]["argv"], ["--remote-control", "--name", "W R9 alpha", "--add-dir", ln["handoff_dir"],
                                              "--add-dir", ln["work_dir"],
                                              "--settings", os.path.join(ln["work_dir"], "guard-settings.json")])
@@ -311,7 +359,7 @@ class LaunchL2(unittest.TestCase):
         lines = []
         self.assertEqual(trl.rl.launch(r, ln, True, False, 10.0, lines.append, tmux=self.tmux, allow_stale_l2=True), 0)
         self.assertIn("ALLOWED  L2 stale-l0", "\n".join(lines))
-        self.assertEqual(len(self.jsonl("starts.jsonl")), 1)
+        self.assertEqual(len(self.started()), 1)
 
     def test_a_pre_r7_lane_is_launched_without_l2_checks_but_with_its_two_folders(self):  # R7-RUL-029 (F10)
         lines = []

@@ -2,7 +2,7 @@ name: CI
 
 # Synthetic tests and release-bundle smoke checks on Windows, macOS and Linux, the workbench
 # suite (swarm/tests) and the headless fake-claude script on Linux, plus
-# lightweight runs in Debian, Ubuntu, Fedora and Alpine userspaces.
+# lightweight runs in Debian (with git), Ubuntu, Fedora and Alpine (python3 only) userspaces.
 # Nothing is published: no release, tag, package upload or secret is used. The uv check
 # installs uv from PyPI and builds the package with setuptools from PyPI.
 
@@ -285,8 +285,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # debian also gets git, so the tests under tests/ that need it run once in a container as the
+          # unprivileged user (swarm/tests is not run here); the other images stay python3-only (those tests skip there, as on a machine without git)
           - image: debian:stable-slim
-            setup: apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+            setup: apt-get update -qq && apt-get install -y -qq python3 git > /dev/null
           - image: ubuntu:24.04
             setup: apt-get update -qq && apt-get install -y -qq python3 > /dev/null
           - image: fedora:latest
