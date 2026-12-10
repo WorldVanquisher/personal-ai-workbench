@@ -221,6 +221,10 @@ def check_config(r, path, only=None):
 # The rules `pai round launch --headless` refuses in [headless] allowed_tools: one that allows every command. Copied from
 # swarm/round_headless.BROAD_RULES (doctor does not import swarm); tests/test_doctor_headless.py keeps the two equal.
 BROAD_ALLOW_RULES = ("Bash", "Bash()", "Bash(*)", "Bash(:*)", "*")
+# O14: the read-only rules every headless run allows besides the owner's. Copied from swarm/round_headless.DEFAULT_ALLOW
+# (named in a hint only); tests/test_doctor_headless.py keeps the two equal.
+DEFAULT_ALLOW_RULES = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
+                       "Bash(git show:*)")
 
 
 def _rule_shape_ok(x):
@@ -244,7 +248,8 @@ def _rule_problems(r, rpath, table):
                           f"fix or remove it in {rpath}")
             elif key == "allowed_tools" and x.strip() in BROAD_ALLOW_RULES:
                 r.problem(f"[headless] {key}: {x!r} allows every command",
-                          f"name the commands (for example Bash(go test:*)) in {rpath}")
+                          f"name the commands (for example Bash(go test:*)) in {rpath}; these read-only rules are "
+                          f"allowed by default and need no entry: {', '.join(DEFAULT_ALLOW_RULES)}")
 
 
 def _read_toml(path):

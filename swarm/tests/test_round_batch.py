@@ -256,8 +256,11 @@ class Batch(L2Fixture):
         self.assertTrue(listed[0].split(". ", 1)[1].startswith("guard: "))
         self.assertIn("permission: Permission to use Bash has been denied", listed[1])
         self.assertTrue(listed[2].split(". ", 1)[1].startswith("classifier: "))
+        # O14 (PAIR12 wisoallow): the preview's allow and command lines name the default `Bash(git apply --check:*)`
+        # rule, so "git apply" is looked for in what the run reported, not in those two lines
+        reported = "\n".join(x for x in out.splitlines() if not x.startswith(("  allow ", "  command ")))
         for secret in ("SECRET-COMMAND", "SECRET-PATH", "git apply"):
-            self.assertNotIn(secret, out)  # the refusal text only, not the command
+            self.assertNotIn(secret, reported)  # the refusal text only, not the command
         ev = self.lane()["events"][-1]
         self.assertEqual({k: ev["refused"][k] for k in ("guard", "permission", "classifier")},
                          {"guard": 2, "permission": 1, "classifier": 1})

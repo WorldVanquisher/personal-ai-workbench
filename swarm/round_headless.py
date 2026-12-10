@@ -13,9 +13,11 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
   guard    always on: the same hooks as an interactive launch (swarm/round_guard.py); --no-guard is refused
   budget   required: --max-budget-usd, or `max_budget_usd` under [headless] in round.toml; passed to claude, which
            stops the run when it is reached. A budget is the owner's decision (manual §6)
-  allow    nothing by default. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a lane may
-           be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
-           [headless] allowed_tools in round.toml; a rule that allows every command is refused
+  allow    by default only the read-only rules of DEFAULT_ALLOW (O14: git apply --check, git status, git diff, git log,
+           git show), after the owner's. In a mode that asks (acceptEdits), claude -p refuses what needs approval, so a
+           lane may be unable to run its checks, `pai queue` or `pai handoff seal`. The owner may list rules under
+           [headless] allowed_tools in round.toml; a rule that allows every command is refused; a default that a deny
+           rule covers is marked in the preview (deny wins)
   mcp      always `--strict-mcp-config`, with no switch to turn it off: only the servers of the one file the owner names
            under [headless] mcp_config in round.toml (an absolute path to a JSON object, passed as `--mcp-config`) load;
            without that key no MCP server loads at all, whatever the user's own Claude settings list. A file that is
@@ -623,6 +625,13 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
     "Bash(printenv:*)", "Bash(env)")
 
+# O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's [headless] allowed_tools. In
+# 12-08 runs claude's permission layer refused mostly `git apply --check`, and a lane handed in a patch that did not apply.
+# Only commands that read: nothing that writes, commits, pushes or reaches the network. The guard hooks still judge each
+# call (an allow rule only skips claude's prompt). A deny rule (built-in or round.toml) still wins; the preview marks it.
+DEFAULT_ALLOW = ("Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
+                 "Bash(git show:*)")
+
 
 def headless_of(cfg):
     """The [headless] table of round.toml ({} when there is none); a value that is not a table is refused, nothing started."""
@@ -641,13 +650,19 @@ def rule_shape_ok(x):
 
 
 def allowed_of(cfg):
+    """The owner's [headless] allowed_tools as written, then each DEFAULT_ALLOW rule the owner did not list."""
+    rules = owner_allowed_of(cfg)
+    return rules + [x for x in DEFAULT_ALLOW if x not in rules]
+
+
+def owner_allowed_of(cfg):
     rules = headless_of(cfg).get("allowed_tools") or []
     if not isinstance(rules, list) or not all(rule_shape_ok(x) for x in rules):
         raise rnd.RoundError("[headless] allowed_tools in round.toml: a list of Claude Code permission rules")
     for x in rules:
         if x.strip() in BROAD_RULES:
             raise rnd.RoundError("[headless] allowed_tools: %r allows every command; name the commands" % x)
-    return rules
+    return list(rules)
 
 
 def deny_of(cfg):
@@ -710,24 +725,28 @@ def denied_by(rule, denied):
     return None
 
 
-def permission_lines(ln, mode, rules, denied=DENY):
+def permission_lines(ln, mode, rules, denied=DENY, owner=None):
     """What the launch preview says about permissions, so a lane that cannot run anything is seen before it costs money.
+    `rules` is what allowed_of gives, `owner` the owner's part of it (None: every rule that is not in DEFAULT_ALLOW).
     A rule that is also on the deny list, or narrower than a deny rule's prefix, is marked: claude lets a deny rule win,
-    so that allow does nothing."""
-    if rules:
-        shown = []
-        for x in rules:
-            d = denied_by(x, denied)
-            shown.append(x if d is None else "%s (also denied: no effect)" % x if d == x else
-                         "%s (covered by deny %s: no effect)" % (x, d))
-        return ["  allow    %d rule(s) from round.toml [headless] allowed_tools: %s" % (len(rules), ", ".join(shown))]
-    if mode == "auto":
-        return []
+    so that allow does nothing; a built-in default is marked `default;` there."""
+    owner = [x for x in rules if x not in DEFAULT_ALLOW] if owner is None else owner
+    shown = []
+    for x in rules:
+        d = denied_by(x, denied)
+        tag = "" if x in owner else "default; "
+        shown.append(x if d is None else "%s (%salso denied: no effect)" % (x, tag) if d == x else
+                     "%s (%scovered by deny %s: no effect)" % (x, tag, d))
+    lines = ["  allow    %d built-in read-only rule(s) and %d from round.toml [headless] allowed_tools: %s" % (
+        len(rules) - len(owner), len(owner), ", ".join(shown))] if rules else []
+    if owner or mode == "auto":
+        return lines
     checks = [c[1] for c in (ln.get("def") or {}).get("checks") or [] if isinstance(c, (list, tuple)) and len(c) == 2]
-    return ["  WARNING  permission mode %s and no allow rule: unless your own Claude settings allow them, claude -p refuses "
-            "commands that need approval (%s) and reads outside the worktree, handoff and work folders. Rules are the "
-            "owner's decision: [headless] allowed_tools in round.toml" % (
-                mode, ", ".join(checks + ["pai queue", "pai handoff seal"]))]
+    return lines + [
+        "  WARNING  permission mode %s and no allow rule in round.toml (only the read-only defaults): unless your own "
+        "Claude settings allow them, claude -p refuses commands that need approval (%s) and reads outside the worktree, "
+        "handoff and work folders. Rules are the owner's decision: [headless] allowed_tools in round.toml" % (
+            mode, ", ".join(checks + ["pai queue", "pai handoff seal"]))]
 
 
 BEAT_FILE = "headless.beat.json"  # <work_dir>: one record, the run that holds (or last held) the lane's lock
@@ -954,13 +973,13 @@ def launch(r, ln, a, cfg, log):
     st = rl.launch_settings(r, ln, cfg)
     session, text = prompt_text(r, ln, a.resume)
     gpath = round_guard.settings_path(ln)
-    rules = allowed_of(cfg)
+    rules, owner_rules = allowed_of(cfg), owner_allowed_of(cfg)
     deny, mcp = deny_of(cfg), mcp_of(cfg)
     argv = command(ln, add_dirs, st, budget, gpath, session, rules, deny, mcp)
     log("  guard    %s (swarm/guard.py hooks, as an interactive launch)" % gpath)
     log("  budget   %g USD for this run (%s)" % (budget, budget_from))
     log("  model    %s, effort %s" % (st["model"] or "(claude's default)", st["effort"] or "(claude's default)"))
-    for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules, deny):
+    for line in permission_lines(ln, argv[argv.index("--permission-mode") + 1], rules, deny, owner_rules):
         log(line)
     log("  MCP      %s" % ("%s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp if mcp
                            else "none: --strict-mcp-config, no server loads"))

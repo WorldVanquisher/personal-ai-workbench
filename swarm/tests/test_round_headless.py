@@ -91,6 +91,8 @@ RUNNER_DENY = [  # the deny list of the NAS runner (bench runner.py), copied her
     "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
     "Bash(printenv:*)", "Bash(env)"]
+# O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's; written out here on purpose
+DEFAULTS = ["Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
 
 
 @needs_git
@@ -189,12 +191,13 @@ class Headless(L2Fixture):
         r = rnd.load_round(self.file)
         self.assertAlmostEqual(round_collect.lane_usage(r, r["lanes"][0], 0.0)["claude_p_usd"], 0.4)
 
-    def test_without_allow_rules_the_preview_warns_and_passes_none(self):
+    def test_without_allow_rules_the_preview_warns_and_passes_only_the_read_only_defaults(self):
         code, out, err = self.go("--max-budget-usd", "1")
         self.assertEqual(code, 0, out + err)
         self.assertIn("WARNING  permission mode acceptEdits and no allow rule", out)
+        self.assertIn("  allow    5 built-in read-only rule(s) and 0 from round.toml [headless] allowed_tools: " + ", ".join(DEFAULTS), out)
         self.assertEqual(self.go("--max-budget-usd", "1", "--write")[0], 0)
-        self.assertNotIn("--allowedTools", self.calls()[-1]["argv"])
+        self.assertEqual(self.argv_groups(self.calls()[-1]["argv"])[0]["--allowedTools"], DEFAULTS)
 
     def test_the_owners_allow_rules_are_passed_and_a_rule_for_everything_is_refused(self):
         import round_headless
@@ -204,7 +207,7 @@ class Headless(L2Fixture):
         argv = round_headless.command(ln, [], st, 1.0, "s.json", None, round_headless.allowed_of(
             {"headless": {"allowed_tools": rules}}))
         i = argv.index("--allowedTools")
-        self.assertEqual(argv[i + 1:i + 4], rules + ["--disallowedTools"])  # S1: a flag follows the variadic values
+        self.assertEqual(argv[i + 1:i + 9], rules + DEFAULTS + ["--disallowedTools"])  # S1: a flag follows the variadic values
         for bad in ("Bash", "Bash(*)", "--dangerously-skip-permissions"):
             with self.assertRaises(rnd.RoundError):
                 round_headless.allowed_of({"headless": {"allowed_tools": [bad]}})
@@ -271,7 +274,7 @@ class Headless(L2Fixture):
                 self.assertLess(end, len(argv), (flag, argv))  # a flag follows: nothing runs on after the values
             self.assertEqual(groups["--mcp-config"], [mcp])
             self.assertIn("--strict-mcp-config", argv)
-            self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)"])
+            self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)"] + DEFAULTS)
             self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])
         self.assertEqual(self.argv_groups(second["argv"])[0]["--resume"], ["s-1"])
 
@@ -347,8 +350,8 @@ class Headless(L2Fixture):
                 with self.assertRaises(rnd.RoundError, msg=(fn.__name__, bad)) as cm:
                     fn(cfg)
                 self.assertIn("[headless]", str(cm.exception))
-        self.assertEqual(round_headless.allowed_of({"headless": {}}), [])  # a table (even empty) and no table are fine
-        self.assertEqual(round_headless.allowed_of({}), [])
+        self.assertEqual(round_headless.allowed_of({"headless": {}}), DEFAULTS)  # a table (even empty) and no table are fine
+        self.assertEqual(round_headless.allowed_of({}), DEFAULTS)
         self.assertIsNone(round_headless.mcp_of(None))
         for extra in ((), ("--write",)):
             code, out, err = self.go_cfg("headless = 5\n", *extra)
@@ -365,14 +368,14 @@ class Headless(L2Fixture):
         self.assertEqual(code, 0, out + err)
         allow = [x for x in out.splitlines() if x.startswith("  allow ")]
         self.assertEqual(len(allow), 1, out)
-        self.assertIn("allow    4 rule(s)", allow[0])
+        self.assertIn("allow    5 built-in read-only rule(s) and 4 from round.toml", allow[0])
         self.assertIn("Bash(go test:*),", allow[0])  # a rule that is only allowed carries no note
         self.assertNotIn("Bash(go test:*) (also denied", allow[0])
         for rule in ("Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"):
             self.assertIn("%s (also denied: no effect)" % rule, allow[0])
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
-        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"])
+        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"] + DEFAULTS)
         self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
         code, out, err = self.go_cfg('[headless]\nallowed_tools = ["Bash(go test:*)"]\n')
         self.assertNotIn("also denied", out)
@@ -404,7 +407,54 @@ class Headless(L2Fixture):
         self.assertNotIn("Bash(go test:*) (", allow[0])
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
-        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl https://x:*)"])
+        self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl https://x:*)"] + DEFAULTS)
+
+    # ---- O14 (PAIR12 wisoallow I3): read-only allow rules by default ----
+
+    def test_the_default_allow_list_is_read_only_git_and_sits_next_to_deny(self):
+        import round_headless
+        self.assertEqual(list(round_headless.DEFAULT_ALLOW), DEFAULTS)
+        for x in DEFAULTS:  # nothing that writes, pushes or reaches the network; none is denied by the built-in list
+            self.assertTrue(x.startswith("Bash(git ") and x.endswith(":*)"), x)
+            self.assertIsNone(round_headless.denied_by(x, round_headless.DENY), x)
+            self.assertNotIn(x.strip(), round_headless.BROAD_RULES)
+            for word in ("push", "fetch", "pull", "clone", "remote", "commit", "reset", "checkout", "rm "):
+                self.assertNotIn(word, x)
+
+    def test_owner_rules_come_first_and_a_default_the_owner_also_lists_appears_once(self):
+        import round_headless
+        got = round_headless.allowed_of({"headless": {"allowed_tools": ["Bash(git diff:*)", "Bash(go test:*)"]}})
+        self.assertEqual(got, ["Bash(git diff:*)", "Bash(go test:*)"] + [x for x in DEFAULTS if x != "Bash(git diff:*)"])
+        lines = round_headless.permission_lines({}, "acceptEdits", got, owner=["Bash(git diff:*)", "Bash(go test:*)"])
+        self.assertEqual(len(lines), 1, lines)  # an owner rule: no warning
+        self.assertIn("4 built-in read-only rule(s) and 2 from round.toml [headless] allowed_tools", lines[0])
+
+    def test_a_default_covered_by_a_deny_rule_is_marked_and_still_passed_as_written(self):
+        import round_headless
+        deny = round_headless.deny_of({"headless": {"disallowed_tools": ["Bash(git log:*)", "Bash(git diff:*)"]}})
+        lines = round_headless.permission_lines({}, "default", round_headless.allowed_of({}), deny)
+        allow = [x for x in lines if x.startswith("  allow ")]
+        self.assertEqual(len(allow), 1, lines)
+        self.assertIn("Bash(git log:*) (default; also denied: no effect)", allow[0])
+        self.assertIn("Bash(git diff:*) (default; also denied: no effect)", allow[0])
+        self.assertIn("Bash(git status:*),", allow[0])
+        self.assertIn("WARNING  permission mode default and no allow rule", "\n".join(lines))
+        lines = round_headless.permission_lines({}, "default", round_headless.allowed_of({}), list(deny) + ["Bash(git:*)"])
+        self.assertIn("Bash(git status:*) (default; covered by deny Bash(git:*): no effect)", lines[0])
+        body = '[headless]\ndisallowed_tools = ["Bash(git show:*)"]\n'
+        code, out, err = self.go_cfg(body)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Bash(git show:*) (default; also denied: no effect)", out)
+        self.assertEqual(self.go_cfg(body, "--write")[0], 0)
+        groups = self.argv_groups(self.calls()[-1]["argv"])[0]
+        self.assertEqual(groups["--allowedTools"], DEFAULTS)  # deny wins in claude; both lists stay as written
+        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(git show:*)"])
+
+    def test_auto_mode_with_only_the_defaults_has_no_warning(self):
+        import round_headless
+        lines = round_headless.permission_lines({}, "auto", round_headless.allowed_of({}))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("  allow    5 built-in read-only rule(s)"), lines)
 
     def test_the_window_launch_is_not_changed(self):
         import round_launch

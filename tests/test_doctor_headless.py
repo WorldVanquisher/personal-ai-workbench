@@ -74,6 +74,7 @@ class HeadlessDoctor(base.StrictDoctor):
             code, out = self.doctor("practice")
             self.assertEqual(code, 1, (bad, out))
             self.assertIn("allows every command", out)
+            self.assertIn("allowed by default and need no entry: Bash(git apply --check:*), Bash(git status:*)", out)  # O14
             self.edit(self.paths["round"], '\n[headless]\nallowed_tools = ["%s"]\n' % bad, "")
         # the same text is fine as a deny rule: a broad deny is harmless, and launch accepts it
         self.headless('disallowed_tools = ["Bash"]\nallowed_tools = ["Bash(go test:*)", "Read(//a folder/**)"]\n')
@@ -83,6 +84,7 @@ class HeadlessDoctor(base.StrictDoctor):
         sys.path.insert(0, str(base.ROOT / "swarm"))
         import round_headless
         self.assertEqual(tuple(base.doctor.BROAD_ALLOW_RULES), tuple(round_headless.BROAD_RULES))
+        self.assertEqual(tuple(base.doctor.DEFAULT_ALLOW_RULES), tuple(round_headless.DEFAULT_ALLOW))  # O14
 
     def test_doctor_and_launch_judge_the_shape_of_a_rule_alike(self):  # F4: " -x" included, in both keys, both directions
         sys.path.insert(0, str(base.ROOT / "swarm"))
