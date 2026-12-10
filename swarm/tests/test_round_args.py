@@ -198,5 +198,23 @@ class Dispatch(unittest.TestCase):
                     self.assertIn(missing, runs[0][1] + runs[0][2])
 
 
+
+class DocsUsage(unittest.TestCase):
+    """docs/ROUND*.md: a usage line that shows the round file shows both forms, with the metavar ROUND.json."""
+
+    def test_usage_lines_show_both_forms(self):
+        docs = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs")
+        for name in ("ROUND.md", "ROUND.zh-CN.md"):
+            with open(os.path.join(docs, name), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            for n, line in enumerate(lines, 1):
+                if not line.startswith("pai round ") or "[" not in line:
+                    continue  # only synopsis lines; the plain examples show one form each on purpose
+                with self.subTest(doc=name, line=n):
+                    if "--round-file" in line:
+                        self.assertIn("--round-file ROUND.json", line)
+                    if "[ROUND.json" in line:
+                        self.assertIn("--round-file ROUND.json", line)
+
 if __name__ == "__main__":
     unittest.main()

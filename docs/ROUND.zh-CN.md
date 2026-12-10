@@ -195,7 +195,7 @@ pai round prompt render LANE [--write] [--print] [--allow-conflicts] [ROUND.json
 ## pai round status
 
 ```
-pai round status [ROUND.json | STATE_DIR] [--json] [--board]
+pai round status [ROUND.json | STATE_DIR | --round-file ROUND.json] [--json] [--board]
 ```
 
 每条 lane 一行。它只读 tmux、/proc 和文件，从不问模型：
@@ -335,7 +335,7 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write   # 一次开多条线，全开或全不开
-pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
+pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` 来自这条 lane 的 `model` / `effort`（LANES.toml），否则是 `[routing.lanes.<lane>]`，再否则是

@@ -235,7 +235,7 @@ One step from the round's record to the text a worker gets; nothing is assembled
 ## pai round status
 
 ```
-pai round status [ROUND.json | STATE_DIR] [--json] [--board]
+pai round status [ROUND.json | STATE_DIR | --round-file ROUND.json] [--json] [--board]
 ```
 
 One line per lane. It reads tmux, /proc and files only, and never asks a model:
@@ -405,7 +405,7 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
-pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
+pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
