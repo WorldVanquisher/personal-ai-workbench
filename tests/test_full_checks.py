@@ -448,10 +448,12 @@ class FullChecks(unittest.TestCase):
     def test_a_step_starts_with_the_default_signals_whatever_the_caller_ignored(self):
         self.control("verify.py", "import re\nm = open('/proc/self/status').read()\n"
                                   "print('STEP-SIGIGN', re.search(r'SigIgn:\\s+(\\w+)', m).group(1))\n")
-        self.run_checks(preexec=lambda: [signal.signal(s, signal.SIG_IGN) for s in (signal.SIGHUP, signal.SIGTERM)])
-        self.assertEqual(self.environment()["ignored_signals"], ["SIGHUP", "SIGTERM"])
+        caller = (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM)  # SIGHUP and SIGQUIT: what `nohup cmd &` leaves
+        self.run_checks(preexec=lambda: [signal.signal(s, signal.SIG_IGN) for s in caller])
+        self.assertEqual(self.environment()["ignored_signals"], ["SIGHUP", "SIGQUIT", "SIGTERM"])
         got = int(next(l for l in self.log("verify").splitlines() if l.startswith("STEP-SIGIGN")).split()[1], 16)
-        self.assertEqual(got & (1 << (signal.SIGHUP - 1) | 1 << (signal.SIGTERM - 1) | 1 << (signal.SIGINT - 1)), 0)
+        for sig in caller + (signal.SIGINT,):
+            self.assertEqual(got & (1 << (sig - 1)), 0, signal.Signals(sig).name)
 
     def test_a_failure_in_a_different_environment_gets_a_hint_line(self):
         self.run_checks()

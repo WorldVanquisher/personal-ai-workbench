@@ -296,8 +296,9 @@ def differs(now, before):
 
 
 def default_signals():
-    """In a step's process before it runs: the signals a caller may have ignored act as usual again."""
-    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    """In a step's process before it runs: the signals a caller may have ignored act as usual again (SIGHUP and
+    SIGQUIT are what `nohup cmd &` in a script leaves ignored; SIGINT and SIGTERM what other callers do)."""
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         signal.signal(sig, signal.SIG_DFL)
 
 
