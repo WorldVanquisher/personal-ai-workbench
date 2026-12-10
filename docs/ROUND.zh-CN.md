@@ -100,7 +100,7 @@ pai round launch LANE --round-file ROUND.json --write
 
 ## 配置：`round.toml`（可选）
 
-`$PAI_ROUND_CONFIG`；没有的话，在设置了 `PAI_ROUND_HOME` 时用 `$PAI_ROUND_HOME/round.toml`；再没有就用 `~/.config/pai/round.toml`。
+`$PAI_ROUND_CONFIG`；没有的话，在设置了 `PAI_ROUND_HOME` 时用 `$PAI_ROUND_HOME/round.toml`；再没有就用 `${XDG_CONFIG_HOME:-~/.config}/pai/round.toml`（没设 `XDG_CONFIG_HOME` 时就是 `~/.config/pai/round.toml`，和以前一样；PAIR12 起它和 pai 自己的 config.toml 一样跟随 `XDG_CONFIG_HOME`，所以 `XDG_CONFIG_HOME` 是私有空目录的无头 worker 读不到它）。
 由 `PAI_ROUND_CONFIG` / `--config` 指名的文件如果不存在，是一个错误，并指向 `pai init`（它会写出一份带注释的样例）。
 `PAI_ROUND_HOME`（R7-RUL-032）是一轮私有区域的唯一文件夹：默认的 `trusted_root` 变成
 `$PAI_ROUND_HOME/workers/{round}`，`work_root` 变成 `$PAI_ROUND_HOME/cache/{project}-{round}`；显式的 `--trusted-root`、
@@ -427,6 +427,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 预算 | 必须给：`--max-budget-usd N`，或 round.toml 的 `[headless] max_budget_usd`；传给 claude。数字由 owner 定 |
 | 权限模式 | lane 的 `permission_mode`，否则 `acceptEdits`；绝不加绕过权限的参数 |
 | MCP | 总是 `--strict-mcp-config`，**没有关掉它的开关**：不加载任何 MCP 服务器，不管用户自己的 Claude 设置里配了什么。round.toml 的 `[headless] mcp_config = "/绝对/路径.json"`（owner 写的、只列允许的服务器的文件）会加 `--mcp-config` 指向这一个文件；文件不存在、不是 JSON、不是对象，就在启动任何东西之前拒绝 |
+| allow 规则 | PAIR12 起（O14）每次无头运行默认放行五条只读规则，即 `swarm/round_headless.py` 里 `DENY` 旁边的 `DEFAULT_ALLOW`：`Bash(git apply --check:*)`、`Bash(git status:*)`、`Bash(git diff:*)`、`Bash(git log:*)`、`Bash(git show:*)`（没有写、提交、推送或联网的命令；守卫 hook 照样判每一次调用）。round.toml `[headless] allowed_tools` 里 owner 的规则在前，后面接 owner 没写的默认规则（一起以 `--allowedTools` 传；预览一行是 `allow    N built-in read-only rule(s) and M from round.toml [headless] allowed_tools: …`，被 deny 覆盖的默认规则标 `(default; also denied: no effect)` 或 `(default; covered by deny RULE: no effect)`；要停掉某条默认规则，就把它加进 `disallowed_tools`）。除了默认规则，owner 不写就没有别的放行；round.toml 一条放行规则都没写时预览会警告（`no allow rule in round.toml (only the read-only defaults)`） |
 | deny 规则 | 总是 `--disallowedTools`，带内置的 20 条，和 NAS runner 一样：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合、或比 deny 的 `Tool(prefix:*)` 更窄的规则（`Bash(curl https://x:*)` 对 `Bash(curl:*)`）不起作用（deny 优先），预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)`；比 deny 更宽的规则不标。**只管无头**：有窗口的 launch（owner 看着的）不变 |
 | 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
@@ -434,7 +435,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | `--timeout` | 默认 7200 秒；必须是大于 0 且不超过 2000000（约 23 天；更大的值在 claude 起来之后才报错）的数（`-1`、`0`、`nan`、`inf` 在开跑前就被拒，退出码 2；一次多条时一条都不开）；超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
 | `--grace` | 默认 30 秒（0 = 不等；负数或非有限数在开跑前就被拒，退出码 2）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
-| worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude |
+| worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude。PAIR12 起 claude 还会拿到私有的 `PAI_SWARM_HOME=<本次运行的 TMPDIR>/pai-swarm`（worker 里的 pai 绝不用真实的 `~/.cache/pai-swarm`：JEV 用量账本和 worktree 锁）和空的 `XDG_CONFIG_HOME=<本次运行的 TMPDIR>/xdg`（0700），所以它跑的 pai 读不到 `~/.config/pai/round.toml` 和 `config.toml`；两者在运行结束时随 TMPDIR 一起删掉。`HOME` 不变（其他跟随 `XDG_CONFIG_HOME` 的工具，例如 git 的 `~/.config/git/config` 和 gh，也看到空目录） |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
 
