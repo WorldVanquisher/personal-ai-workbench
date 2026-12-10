@@ -242,6 +242,7 @@ class Files(unittest.TestCase):
         out = self.assert_refused("next", "alpha", "--send", *f)
         self.assertIn("R9-ABC-001", out)  # the message is still printed; only sending is refused
 
+    @_tl.needs_tmux  # the preview of an interactive launch looks for tmux first (env-matrix nogit has none)
     def test_reading_and_previews_still_work_and_say_so(self):
         with open(os.path.join(self.load()["lanes"][0]["work_dir"], "RESTART.md"), "w") as f:
             f.write("下一个是 R9-ABC-001\n")

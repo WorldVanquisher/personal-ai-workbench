@@ -45,6 +45,7 @@ class Schema(unittest.TestCase):
 
 
 @needs_311
+@helpers.needs_tmux  # pai run starts real tmux and git: skipped where they are missing (env-matrix nogit)
 class ProjectFile(WB):
     """Set in the project file, the keys reach the Claude argv of `pai run` (fake Claude, real tmux)."""
 
