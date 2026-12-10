@@ -459,7 +459,7 @@ def paths(name, repo, env=None):
         core = os.path.join(config_root, "config.toml")  # not inside a pai checkout; found through pai.config
     round_home = exp(env["PAI_ROUND_HOME"]) if env.get("PAI_ROUND_HOME") else home
     round_cfg = exp(env["PAI_ROUND_CONFIG"]) if env.get("PAI_ROUND_CONFIG") else (
-        os.path.join(round_home, "round.toml") if round_home else exp("~/.config/pai/round.toml"))
+        os.path.join(round_home, "round.toml") if round_home else os.path.join(xdg_config, "pai", "round.toml"))
     wb_home = exp(env["PAI_WORKBENCH_HOME"]) if env.get("PAI_WORKBENCH_HOME") else (
         os.path.join(home, "workbench") if home else os.path.join(xdg_config, "pai-workbench"))
     return {

@@ -23,6 +23,7 @@ CALLER = {"PAI_ROUND_HOME": "/nonexistent/round-home", "PAI_ROUND_CONFIG": "/non
           "PAI_CONFIG": "/nonexistent/pai.toml", "PAI_VAULT_DIR": "/nonexistent/vault", "PAI_SWARM_HOME": "/nonexistent/swarm",
           "VAULT": "/nonexistent/VAULT", "PAI_FOO": "1", "PAI_ROUND": "R0", "PAI_BUILD": "b-42"}
 GONE = [k for k in CALLER if k != "PAI_BUILD"]
+PRIVATE = ("PAI_SWARM_HOME",)  # set again by the launch, to a folder of the run's own
 
 FAKE = '''#!%s
 import json, os, subprocess, sys
@@ -45,7 +46,9 @@ judged = {
     "bash_outside": hook("Bash", {"tool_name": "Bash", "cwd": wt, "tool_input": {"command": "echo x > " + OUTSIDE}}),
 }
 with open(os.path.join(d, "seen.jsonl"), "a") as f:
-    f.write(json.dumps({"env": dict(os.environ), "judged": judged}) + "\\n")
+    dirs = {v: [os.path.isdir(os.environ[v]), oct(os.stat(os.environ[v]).st_mode & 0o777), sorted(os.listdir(os.environ[v]))]
+            for v in ("PAI_SWARM_HOME", "XDG_CONFIG_HOME") if v in os.environ and os.path.isdir(os.environ[v])}
+    f.write(json.dumps({"env": dict(os.environ), "judged": judged, "dirs": dirs}) + "\\n")
 print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}), flush=True)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "s-1", "num_turns": 1,
                   "total_cost_usd": 0.25, "result": "done"}), flush=True)
@@ -68,7 +71,8 @@ class WorkerEnv(L2Fixture):
         cfg = os.path.join(self.tmp, "caller-round.toml")  # the launcher itself still needs its configuration
         with open(cfg, "w") as f:
             f.write("[run]\n")
-        env = mock.patch.dict(os.environ, dict(CALLER, PAI_ROUND_CONFIG=cfg, PAI_ROUND_CLAUDE=prog, FAKE_WORKER=self.fake,
+        env = mock.patch.dict(os.environ, dict(CALLER, PAI_ROUND_CONFIG=cfg, XDG_CONFIG_HOME="/nonexistent/caller-xdg",
+                                               PAI_ROUND_CLAUDE=prog, FAKE_WORKER=self.fake,
                                                PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "no-tmux.sock")))
         env.start()
         self.addCleanup(env.stop)
@@ -92,14 +96,24 @@ class WorkerEnv(L2Fixture):
 
     def check(self, seen):
         self.check_env(seen["env"])
+        # PAIR12 wisoallow I1/I2: the private folders exist, are empty and only the user's when claude starts
+        self.assertEqual(seen["dirs"], {"PAI_SWARM_HOME": [True, "0o700", []], "XDG_CONFIG_HOME": [True, "0o700", []]})
         self.assertTrue(seen["env"]["PAI_RUN_ID"].startswith("alpha/"))
         # the guard hook judges as before, with none of those variables to help it
         self.assertEqual(seen["judged"], {"edit_inside": 0, "edit_outside": 2, "bash_inside": 0, "bash_outside": 2})
 
     def check_env(self, env):
         for k in GONE:
-            self.assertNotIn(k, env)
-        self.assertEqual([k for k in env if k.startswith("PAI_") and k not in ("PAI_RUN_ID", "PAI_BUILD")], [])
+            if k in PRIVATE:
+                self.assertNotEqual(env.get(k), CALLER[k])
+            else:
+                self.assertNotIn(k, env)
+        self.assertEqual([k for k in env if k.startswith("PAI_") and k not in ("PAI_RUN_ID", "PAI_BUILD", "PAI_SWARM_HOME")], [])
+        # PAIR12 wisoallow I1/I2: a private PAI_SWARM_HOME (never the real ~/.cache/pai-swarm: JEV ledger, wtlock) and a
+        # private, empty XDG_CONFIG_HOME (so pai in the worker never reads ~/.config/pai), both inside the run's TMPDIR
+        self.assertEqual(env["PAI_SWARM_HOME"], os.path.join(env["TMPDIR"], "pai-swarm"))
+        self.assertEqual(env["XDG_CONFIG_HOME"], os.path.join(env["TMPDIR"], "xdg"))
+        self.assertEqual(env["HOME"], os.environ["HOME"])  # HOME is not changed
         self.assertNotIn("PAI_ROUND_CLAUDE", env)
         self.assertIn("/", env["PAI_RUN_ID"])
         self.assertEqual(env["PAI_BUILD"], "b-42")  # the one other variable that is kept
@@ -144,6 +158,18 @@ class WorkerEnv(L2Fixture):
         got = round_headless.worker_env(dict(CALLER, PATH="/bin", HOME="/h", CLAUDECODE="1", TMUX="x", PAI_RUN_ID="old"))
         self.assertEqual(sorted(got), ["HOME", "PAI_BUILD", "PAI_RUN_ID", "PATH"])
         self.assertEqual(round_headless.WORKER_KEEP, ("PAI_RUN_ID", "PAI_BUILD"))
+
+    def test_private_dirs_are_made_empty_and_0700_inside_the_run_tmpdir(self):
+        tmpdir = os.path.join(self.tmp, "run.tmp")
+        os.makedirs(tmpdir)
+        old = os.umask(0o022)
+        try:
+            got = round_headless.private_dirs(tmpdir)
+        finally:
+            os.umask(old)
+        self.assertEqual(got, {"PAI_SWARM_HOME": os.path.join(tmpdir, "pai-swarm"), "XDG_CONFIG_HOME": os.path.join(tmpdir, "xdg")})
+        for d in got.values():
+            self.assertEqual((stat.S_IMODE(os.stat(d).st_mode), os.listdir(d)), (0o700, []))
 
 
 if __name__ == "__main__":

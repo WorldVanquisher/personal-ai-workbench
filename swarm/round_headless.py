@@ -34,7 +34,9 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            made before that left .json (one result object); both are read by result_in
   isolate  every run gets a private TMPDIR <work_dir>/headless/<run name>.tmp/ (and a TMUX_TMPDIR: the same, or a short
            folder this run makes in /tmp when a tmux socket would not fit in the path) and PAI_RUN_ID=<lane>/<run
-           name> in its environment, which every child inherits. When the run ends (normally, by --timeout, by an
+           name> in its environment, which every child inherits, plus a private PAI_SWARM_HOME (<TMPDIR>/pai-swarm: never
+           the real ~/.cache/pai-swarm) and an empty XDG_CONFIG_HOME (<TMPDIR>/xdg: the pai it runs reads no ~/.config/pai;
+           HOME is unchanged). The caller's PAI_* variables (but PAI_RUN_ID, PAI_BUILD) and VAULT are not passed on. When the run ends (normally, by --timeout, by an
            interrupt) the processes of this user whose /proc/PID/environ carries that exact PAI_RUN_ID are ended
            (SIGTERM, then SIGKILL; never matched by name or command line), tmux servers whose socket lies in that TMPDIR
            are stopped with `tmux -S <that socket> kill-server`, and the folders (exact paths this run made) are
@@ -116,6 +118,24 @@ def worker_env(environ):
     """`environ` as the claude process gets it: no session, tmux or PAI configuration variable of the caller."""
     return {k: v for k, v in environ.items()
             if k not in AGENT_VARS + TMUX_VARS + WORKER_DROP and (not k.startswith("PAI_") or k in WORKER_KEEP)}
+
+
+# PAIR12 wisoallow I1/I2: folders of the run's own inside its TMPDIR, set after worker_env and removed with the TMPDIR.
+# PAI_SWARM_HOME: worker_env drops the caller's, and without one pai falls back to the real ~/.cache/pai-swarm (the
+# owner's JEV ledger, the worktree lock). XDG_CONFIG_HOME: empty, so the pai the worker runs reads no ~/.config/pai
+# (round.toml, config.toml). HOME is not changed.
+PRIVATE_DIRS = (("PAI_SWARM_HOME", "pai-swarm"), ("XDG_CONFIG_HOME", "xdg"))
+
+
+def private_dirs(tmpdir):
+    """{variable: folder} of PRIVATE_DIRS, made empty and 0700 under the run's TMPDIR."""
+    out = {}
+    for var, name in PRIVATE_DIRS:
+        d = os.path.join(tmpdir, name)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)  # makedirs' mode is cut by the umask
+        out[var] = d
+    return out
 
 
 RUN_ID_VAR = "PAI_RUN_ID"
@@ -978,6 +998,7 @@ def launch(r, ln, a, cfg, log):
         os.makedirs(tmpdir, mode=0o700, exist_ok=True)
         tmux_dir, _short = tmux_dir_for(tmpdir)
         env.update({"TMPDIR": tmpdir, "TMUX_TMPDIR": tmux_dir, RUN_ID_VAR: run_id})
+        env.update(private_dirs(tmpdir))
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
                                         "effort": st["effort"], "guard": gpath, "output": out_path,
                                         "strict_mcp": True, "mcp_config": mcp, "deny_builtin": len(DENY),

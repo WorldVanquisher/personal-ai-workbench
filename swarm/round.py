@@ -133,10 +133,17 @@ def default_roots():
     return "~/workspace/{project}-workers/{round}", "~/.cache/{project}-{round}"
 
 
+def default_config():
+    """round.toml when neither PAI_ROUND_CONFIG nor PAI_ROUND_HOME says: ${XDG_CONFIG_HOME:-~/.config}/pai/round.toml,
+    not expanded (messages show it as written). pai/config.py round_config_path and pai/initcfg.py paths agree
+    (tests/test_round_config_xdg.py); a headless worker's XDG_CONFIG_HOME is a private empty folder (round_headless)."""
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join("~", ".config"), "pai", "round.toml")
+
+
 def config_path(explicit=None):
     h = round_home()
     return expand(explicit or os.environ.get("PAI_ROUND_CONFIG")
-                  or (os.path.join(h, "round.toml") if h else os.path.join("~", ".config", "pai", "round.toml")))
+                  or (os.path.join(h, "round.toml") if h else default_config()))
 
 
 def load_config(explicit=None):
@@ -427,7 +434,7 @@ def plan_new(a, cfg):
                          "[project.%s] in %s; a local or non-GitHub remote: origin_url = \"URL\" there, or --origin-url URL" % (
                              a.project, getattr(a, "config", None) or os.environ.get("PAI_ROUND_CONFIG")
                              or (os.path.join(os.environ["PAI_ROUND_HOME"], "round.toml") if os.environ.get("PAI_ROUND_HOME")
-                                 else "~/.config/pai/round.toml")))
+                                 else default_config())))
     roots = a.search or cfg.get("search") or ["~", "/srv"]
     repo, repo_how = pick_clone(github, roots, a.repo, depth=int(cfg.get("search_depth") or 5), origin_url=origin_url)
     branch = a.base_branch or pc.get("base_branch") or "main"
@@ -988,7 +995,8 @@ class RoundParser(argparse.ArgumentParser):
 
 def parser():
     ap = RoundParser(prog="pai round", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG or ~/.config/pai/round.toml)")
+    ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG, $PAI_ROUND_HOME/round.toml or "
+                    "${XDG_CONFIG_HOME:-~/.config}/pai/round.toml)")
     sub = ap.add_subparsers(dest="cmd", required=True, parser_class=argparse.ArgumentParser)
     n = sub.add_parser("new", help="open a round: main clone, base, vault, worktrees, prompts, board (preview unless --write)")
     n.add_argument("project")

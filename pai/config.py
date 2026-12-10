@@ -202,7 +202,8 @@ def round_config_path(cwd=None, env=None):
     home = env.get("PAI_ROUND_HOME") or (found.get("PAI_ROUND_HOME") or (None,))[0]
     if home:
         return os.path.join(os.path.expanduser(home), "round.toml"), "$PAI_ROUND_HOME" if env.get("PAI_ROUND_HOME") else "PAI_HOME"
-    return os.path.expanduser(os.path.join("~", ".config", "pai", "round.toml")), "built-in default"
+    base = env.get("XDG_CONFIG_HOME") or os.path.join("~", ".config")  # as swarm/round.py default_config
+    return os.path.expanduser(os.path.join(base, "pai", "round.toml")), "built-in default"
 
 
 def workbench_home(cwd=None, env=None):
