@@ -214,13 +214,22 @@ class Run(L2Fixture):
     def start(self, *extra):
         p = subprocess.Popen([sys.executable, "-B", rnd.__file__, "launch", "alpha", "--round-file", self.file, "--headless",
                               "--max-budget-usd", "1", "--write", *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(p.kill)
+        self.addCleanup(self.end, p)
         beat = round_headless.beat_path(self.lane())
         deadline = time.time() + 20
         while time.time() < deadline and not os.path.exists(os.path.join(self.fake, "calls.jsonl")):
             time.sleep(0.05)
         self.assertTrue(os.path.exists(os.path.join(self.fake, "calls.jsonl")), "claude did not start")
         return p, beat
+
+    @staticmethod
+    def end(p):
+        """Clean-up of a launcher the test started: killed if it still runs, and always waited for. A kill alone leaves the
+        process unreaped (a case that failed before its own p.wait, e.g. "claude did not start" under load), and the
+        strict runner then reports it as a leaked subprocess."""
+        if p.poll() is None:
+            p.kill()
+        p.wait()
 
     def status(self):
         code, out, err = self.run_round("status", self.file, "--json")
@@ -311,9 +320,24 @@ class Run(L2Fixture):
             seen.append(k.get("cfg"))
             return real(r, *a, **k)
 
-        with mock.patch.object(round_status, "status", spy), mock.patch("time.sleep", side_effect=KeyboardInterrupt):
+        # Ctrl-C at the watch's own pause only. A patched time.sleep would also go off inside the status: subprocess's
+        # wait(timeout) polls with time.sleep, so when a `git status` child had not ended at the first poll (under load)
+        # the KeyboardInterrupt came from there and that child was never waited for (a leaked subprocess).
+        stops = []
+
+        def ctrl_c(seconds):
+            stops.append(seconds)
+            raise KeyboardInterrupt
+
+        real_watch = rnd.status_watch
+
+        def watch(a, out, **k):
+            return real_watch(a, out, **dict(k, sleep=ctrl_c))
+
+        with mock.patch.object(round_status, "status", spy), mock.patch.object(rnd, "status_watch", watch):
             code, out, err = self.run_round("--config", other, "status", self.file, "--watch", "1")
         self.assertEqual(code, 0, out + err)
+        self.assertEqual(stops, [1.0], "the watch did not end at its own pause")
         self.assertTrue(seen, "the watch never looked at the status")
         self.assertEqual([(c or {}).get("headless", {}).get("quiet_after_s") for c in seen], [7] * len(seen))
 
