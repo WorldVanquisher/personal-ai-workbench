@@ -33,7 +33,6 @@ lane. It covers `pai round` commands only, on one machine.
 """
 import collections
 import contextlib
-import fcntl
 import json
 import os
 import time
@@ -81,6 +80,7 @@ def dispatch_lock(r, what, lane=None, timeout=None, refused="nothing was started
     if not r.get("_path"):
         yield lambda: None
         return
+    import fcntl  # POSIX only, imported where it is used (as in round_launch), so importers of this module load on Windows
     path = lock_path(r)
     timeout = LOCK_WAIT if timeout is None else max(0.0, timeout)
     f = open(path, "a", encoding="utf-8")
@@ -359,6 +359,7 @@ def status_lines(r, rows):
 def _update(r, change):
     """Locked read-modify-write of ROUND.json (the pattern of round_launch.record_event). change(cur) returns False to
     leave the file alone."""
+    import fcntl
     path = r["_path"]
     with open(path + ".lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
