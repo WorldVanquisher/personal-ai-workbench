@@ -103,6 +103,10 @@ def check_git_args(args, env_assigned=False):
         return _check_archive(args[i + 1:], env_assigned)
     if sub == "apply":
         return _check_apply(args[i + 1:])
+    if sub == "config" and _config_reads(args[i + 1:]):
+        return None
+    if sub == "worktree" and _worktree_lists(args[i + 1:]):
+        return None
     if sub in READ_ONLY_GIT:
         rest = args[i + 1:]
         # `git diff --output=f` etc. write plain files, not the repo; fine.
@@ -114,6 +118,32 @@ def check_git_args(args, env_assigned=False):
         return None
     return ("`git %s` changes the repository. Workers must not run git write commands; "
             "the human reviews and commits. Read-only git (status/diff/log/show) is fine." % sub)
+
+
+# `git config` only reads with one of CONFIG_READS and nothing but CONFIG_READ_MODS besides: no --add, --unset, --edit,
+# --replace-all, --rename-section, --file (which file it reads does not matter, but it is not needed), no `NAME VALUE` to set.
+# `--get NAME [VALUE-PATTERN]` takes at most two operands, `--list` none. The newer `git config get|list` is not read (refused).
+CONFIG_READS = {"--get": 2, "--get-all": 2, "--get-regexp": 2, "--list": 0, "-l": 0}
+CONFIG_READ_MODS = {"--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--null", "-z",
+                    "--name-only", "--includes", "--no-includes", "--bool", "--int", "--path", "--bool-or-int"}
+CONFIG_SUBCOMMANDS = {"get", "set", "unset", "list", "edit", "rename-section", "remove-section", "add", "replace-all"}
+# `git worktree list` with its display options only (not --expire, which is about pruning)
+WORKTREE_LIST_OPTS = {"--porcelain", "-v", "--verbose", "-z"}
+
+
+def _config_reads(rest):
+    reads = [a for a in rest if a in CONFIG_READS]
+    if len(reads) != 1:
+        return False
+    operands = [a for a in rest if not a.startswith("-")]
+    if operands and operands[0] in CONFIG_SUBCOMMANDS:
+        return False  # newer git reads `config unset X` as a subcommand: not a name to read
+    return (all(a in CONFIG_READS or a in CONFIG_READ_MODS or re.fullmatch(r"--type=(bool|int|bool-or-int|path|expiry-date|color)", a)
+                or not a.startswith("-") for a in rest) and len(operands) <= CONFIG_READS[reads[0]])
+
+
+def _worktree_lists(rest):
+    return rest[:1] == ["list"] and all(a in WORKTREE_LIST_OPTS for a in rest[1:])
 
 
 def _long_prefix(arg, names, least=3):
@@ -274,11 +304,50 @@ def _in_git_repository(path):
         d = parent
 
 
+TAR_UNPACK_LONG = ("--no-same-owner", "--no-same-permissions")
+
+
+def _archive_stage(words):
+    """G4: WORDS are `git [-C DIR] archive ...` that only prints the tar stream (read-only, no -o, no redirection)."""
+    return (bool(words) and words[0] == "git" and not any(set(w) <= set("<>&|") for w in words)
+            and "archive" in words and check_git_args(words[1:]) is None and not _git_archive_output(words)
+            and words[1:words.index("archive")] in ([], ["-C", words[2] if len(words) > 2 else ""])
+            and _archive_opts_plain(words[words.index("archive") + 1:]))
+
+
+def _archive_opts_plain(rest):
+    """Only the options that cannot put a file the tree does not have into the stream (--add-file, --add-virtual-file
+    could add a `.git` that makes the unpacked copy a repository; --prefix moves it)."""
+    for a in rest:
+        if a == "--":
+            return True
+        if a.startswith("-") and a not in ("--format=tar", "-v", "--verbose"):
+            return False
+    return True
+
+
+def _untar_dir(words):
+    """G4: the folder of `tar -x [-f -] -C DIR` (DIR literal), the only form trusted after `git archive |`; None otherwise."""
+    if not words or words[0] != "tar" or any(set(w) <= set("<>&|") for w in words):
+        return None
+    for w in words[1:]:
+        if w.startswith("--") and w not in TAR_UNPACK_LONG and not w.startswith("--directory="):
+            return None
+        if w.startswith("-") and not w.startswith("--") and w != "-" and not re.fullmatch(r"-[xCfvpm]+", w):
+            return None
+    if not any(w.startswith("-") and not w.startswith("--") and "x" in w for w in words[1:]):
+        return None
+    targets = _tar_targets(words)
+    if len(targets) != 1 or set(targets[0]) & VAR_VALUE_BAD or not targets[0] or targets[0] == ".":
+        return None
+    return targets[0]
+
+
 def scratch_applies(command, root, allowed, cwd):
     """The set of `git apply` argument tuples (the words after `git`) that the command runs only in a scratch copy: see above."""
     if "`" in command or GIT_ASSIGN_RE.search(command) or any(k in os.environ for k in GIT_REPO_ENV):
         return set()
-    resolved = resolve_variables(command)
+    resolved = resolve_variables(command, cwd or root)
     text = _strip_heredocs(resolved) if resolved is command else resolved
     lex = shlex.shlex(FD_REDIRECT_RE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -292,14 +361,24 @@ def scratch_applies(command, root, allowed, cwd):
         if t in (";", "&&", "||"):
             seq.append((cur, t))
             cur = []
+        elif t == "|" and "|" not in cur and _archive_stage(cur):
+            cur.append(t)  # G4: `git archive ... | tar -x -C DIR`, checked below as one step
         elif t in SEQUENCE_BREAKERS and (not cur or t in "()|&$|&;;"):
             return set()
         else:
             cur.append(t)
     seq.append((cur, ";"))
-    here, table, tainted = cwd or root, {}, False
+    here, table, tainted, unpacked = cwd or root, {}, False, []
     for words, sep in seq:
         if not words:
+            continue
+        if "|" in words:
+            p = words.index("|")
+            d = _untar_dir(words[p + 1:])
+            if d is None or (here is None and not os.path.isabs(d)):
+                tainted = True
+            else:
+                unpacked.append(os.path.normpath(os.path.join(here or "/", d)))
             continue
         if words[0] in SEQUENCE_BREAKERS or SCRATCH_ENV_NAMES.match(words[0]) or re.search(r"\bCDPATH\b", words[0]):
             return set()
@@ -314,6 +393,9 @@ def scratch_applies(command, root, allowed, cwd):
                 here = None
             elif here is not None or os.path.isabs(os.path.expanduser(d)):
                 here = os.path.join(here or "/", os.path.expanduser(d))
+            if here is not None and unpacked and (".." in d.split("/") or any(
+                    _under(os.path.normpath(here), u) and os.path.normpath(here) != u for u in unpacked)):
+                here = None  # below an unpacked tree: the archive may hold a symbolic link (G4)
         elif plain[0] == "git" and plain[1:2] == ["apply"]:
             redirects_ok = all(words[k] == "<" or (words[k] == ">&" and k + 1 < len(words) and (words[k + 1].isdigit() or words[k + 1] == "-"))
                                for k in ops)
@@ -348,6 +430,146 @@ def touches_dot_git(tok):
 
 WRITERS = {"rm", "mv", "cp", "chmod", "chown", "ln", "touch", "truncate", "tee", "dd",
            "install", "rsync", "sed", "perl", "unlink", "rmdir", "mkdir", "shred"}
+# `.git` as a word that does not touch .git (G2): the value of an exclude option of these programs, and an operand of a program
+# that only reads. Not inside a command substitution (`cp x $(ls -d .git)/y`: the output names .git for a writer).
+DOT_GIT_EXCLUDERS = {"diff", "tar", "gtar", "bsdtar", "rsync", "grep", "egrep", "fgrep"}
+DOT_GIT_EXCLUDE_OPTS = ("--exclude=", "--exclude-dir=")
+DOT_GIT_READERS = {"cat", "ls", "head", "tail", "stat", "find", "sed", "wc", "file"}
+FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+
+
+SED_READ_OPTS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-z", "--null-data", "-s", "--separate",
+                 "-u", "--unbuffered", "--posix", "--debug"}
+
+
+def _sed_reads(words):
+    """True when `sed WORDS` surely only prints: no option outside SED_READ_OPTS and -e (so no -i, --in-place or any
+    abbreviation of it, no -f script file), and a script without the commands that write a file or run one (`w`, `W`, `e`,
+    the w/e flags of `s`). Anything the small reader below does not understand counts as a write (fail closed)."""
+    scripts, i, explicit = [], 1, False
+    while i < len(words):
+        w = words[i]
+        if w in ("-e", "--expression"):
+            explicit = True
+            scripts.append(words[i + 1] if i + 1 < len(words) else "")
+            i += 2
+            continue
+        if w.startswith("--expression="):
+            explicit = True
+            scripts.append(w.split("=", 1)[1])
+        elif w.startswith("-") and w != "-" and w not in SED_READ_OPTS:
+            return False
+        i += 1
+    if not explicit:
+        scripts = [w for w in words[1:] if not w.startswith("-")][:1]
+    return bool(scripts) and all(_sed_script_reads(sc) for sc in scripts)
+
+
+SED_SIMPLE = set("pdnNqQl=gGhHxzPDF{}")
+
+
+def _sed_script_reads(sc):
+    i, n = 0, len(sc)
+
+    def regex(i, d):  # i is just after the delimiter: the index after the closing one, or None
+        while i < n:
+            if sc[i] == "\\":
+                i += 2
+            elif sc[i] == d:
+                return i + 1
+            elif sc[i] == "\n":
+                return None
+            else:
+                i += 1
+        return None
+    while i < n:
+        c = sc[i]
+        if c in " \t\n;":
+            i += 1
+            continue
+        while i < n and (sc[i].isdigit() or sc[i] in "$,!~+ "):  # an address
+            i += 1
+        if i < n and sc[i] in "/\\":
+            d = sc[i + 1] if sc[i] == "\\" and i + 1 < n else "/"
+            i = regex(i + (2 if sc[i] == "\\" else 1), d)
+            if i is None:
+                return False
+            while i < n and sc[i] in "IM,!$0123456789~+ ":
+                i += 1
+            continue  # a second address or the command follows
+        if i >= n:
+            break
+        c = sc[i]
+        i += 1
+        if c in SED_SIMPLE:
+            continue
+        if c in "sy":
+            if i >= n or sc[i] in "\\\n":
+                return False
+            d = sc[i]
+            i = regex(i + 1, d)
+            i = regex(i, d) if i is not None else None
+            if i is None:
+                return False
+            flags = ""
+            while i < n and sc[i] not in ";\n}":
+                flags += sc[i]
+                i += 1
+            if c == "s" and set(flags) & set("wWe"):
+                return False
+            continue
+        if c in "aicrRbtT:#":  # text, a file to read, a label or a comment: the rest of the line
+            while i < n and sc[i] != "\n" and not (c in "btT" and sc[i] == ";"):
+                i += 1
+            continue
+        return False  # w, W, e, v and anything unknown
+    return True
+
+
+def _segment(toks, idx):
+    """The words of the simple command that holds toks[idx] (between the shell operators around it)."""
+    a = idx
+    while a > 0 and not _is_op(toks[a - 1]):
+        a -= 1
+    b = idx
+    while b < len(toks) and not _is_op(toks[b]):
+        b += 1
+    return toks[a:b]
+
+
+def _dot_git_word_reads(toks, idx, in_substitution):
+    """True when the word toks[idx], which names .git, does not make the command touch .git: it is the value of an exclude
+    option (`diff -x .git`, `tar --exclude=.git`, `rsync --exclude .git`, `grep --exclude-dir=.git`), or an operand of a
+    program that only reads it (cat, ls, head, tail, stat, wc, file, find without an action, sed without -i), outside a
+    command substitution. A redirection into .git is refused before this, and a write to a path in .git by the write check."""
+    raw = toks[idx]
+    if in_substitution or "`" in raw:
+        return False
+    seg = _segment(toks, idx)
+    start = idx
+    while start > 0 and not _is_op(toks[start - 1]):
+        start -= 1
+    words = _strip_prefix(seg)
+    k = idx - start - (len(seg) - len(words))  # the place of toks[idx] in WORDS
+    if not words or k < 1:
+        return False
+    prog = os.path.basename(_clean(words[0]))
+    prev = words[k - 1]
+    if prog in DOT_GIT_EXCLUDERS:
+        if raw.startswith(DOT_GIT_EXCLUDE_OPTS) and _clean(raw.split("=", 1)[1]).rstrip("/") == ".git":
+            return True
+        # the value in the next word: not for rsync, where an earlier option may take `--exclude` as its own value and
+        # make `.git/...` the destination (`rsync -a src -e --exclude .git/hooks/`)
+        if prog != "rsync" and _clean(raw).rstrip("/") == ".git" and (
+                prev in ("--exclude", "--exclude-dir") or (prog == "diff" and prev == "-x")):
+            return True
+    if prog in DOT_GIT_READERS:
+        if prog == "find" and any(w in FIND_ACTIONS for w in words):
+            return False
+        if prog == "sed" and not _sed_reads(words):
+            return False
+        return True
+    return False
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "eval"}
 
 
@@ -479,11 +701,13 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
     dot_git = False
     at_start = True
     prev = ""
+    subs, subst_depth, backticks = [], 0, 0  # inside $( ), <( ), >( ) or backticks: the output is used by another command
     for idx, raw in enumerate(toks):
         tok = _clean(raw)
         base = os.path.basename(tok)
         if at_start and not _is_op(raw) and "=" not in raw.split("/")[0]:
-            programs.add(base)
+            if base != "sed" or not _sed_reads(_strip_prefix(_segment(toks, idx))):
+                programs.add(base)  # sed counts as a writer unless it surely only prints (_sed_reads)
             at_start = False
         if _is_op(raw):
             at_start = True
@@ -506,8 +730,14 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
                 return reason
         elif base in GH_NAMES and not text_word:
             return "`%s` talks to GitHub on your behalf; workers may not use it" % base
-        elif touches_dot_git(raw):
+        elif touches_dot_git(raw) and not _dot_git_word_reads(toks, idx, subst_depth or backticks):
             dot_git = True
+        if raw == "(":
+            subs.append(prev.endswith(("$", "<", ">")))
+            subst_depth += subs[-1]
+        elif raw == ")" and subs:
+            subst_depth -= subs.pop()
+        backticks ^= raw.count("`") % 2
         # Strings that are themselves shell code: sh -c "...", python -c "...", eval "...",
         # backticks, $(...). Plain quoted text (e.g. grep "git push" README) is not re-parsed.
         runs_code = (
@@ -629,9 +859,54 @@ def _strip_data_heredocs_for_writes(command):
                 i += 1
                 if (body[-1].lstrip("\t") if dash else body[-1]) == word:
                     break
-            if not data or (not quoted and any("$(" in b or "`" in b for b in body)):
+            if not data:
                 out.extend(body[:-1])
+            elif not quoted and any("$(" in b or "`" in b for b in body):
+                subs = _body_substitutions("\n".join(body[:-1]))
+                out.extend(body[:-1] if subs is None else subs)
     return "\n".join(out)
+
+
+def _subst_unsure(inner):
+    """A substitution whose end a count of parentheses may get wrong: a comment, a case, a quote, a backslash, a nested
+    backtick or here-document in it (`$(echo x # )` then a command on the next line)."""
+    return bool(re.search(r"[#'\"\\`]|<<|\bcase\b", inner))
+
+
+def _body_substitutions(body):
+    """The commands that the shell runs in the body of an UNQUOTED here-document: the text of each $(...) and `...` (G3). The rest
+    of the body is data for the program that reads it (python, cat) and is not shell. A backslash quotes the next character.
+    None when a substitution does not end (then the whole body is checked as before, which fails closed)."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            i += 2
+        elif body.startswith("$((", i):
+            return None  # arithmetic, or a subshell in a substitution: not worth telling apart here
+        elif body.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(body[j], 0)
+                j += 1
+            if depth:
+                return None
+            inner = body[i + 2:j - 1]
+            if _subst_unsure(inner):
+                return None
+            out.append(inner.replace("\n", " ; "))
+            i = j
+        elif c == "`":
+            j = body.find("`", i + 1)
+            if j < 0:
+                return None
+            if _subst_unsure(body[i + 1:j]):
+                return None
+            out.append(body[i + 1:j].replace("\n", " ; "))
+            i = j + 1
+        else:
+            i += 1
+    return out
 
 
 def _join_continuations(command):
@@ -859,8 +1134,71 @@ class _VarScan:
                 self.i += 1 if s[i + 1:i + 2] in ("", "'", '"') else 2
 
 
-def _assigned_values(scan, text):
-    """{NAME: (offset after the assignment, value)} for the variables that are certain, by the rules above."""
+def _and_chain_start(items, k):
+    """G5: True when items[k] (an assignment) is in a top-level `A && B && W=x` chain: every operator before it back to the start
+    of the statement (`;`, a newline or the start of the command) is `&&`, with no group, keyword or redirection in between.
+    If anything before it fails, nothing after it in the chain runs either."""
+    j = k - 1
+    while j >= 0:
+        kind, t = items[j][0], items[j][1]
+        if kind == "op":
+            if t == ";":
+                return j < k - 1  # at least one command before it
+            if t != "&&":
+                return False
+        elif t in VAR_OPENERS or t in VAR_CLOSERS or t in ("then", "do", "else", "elif", "!", "function"):
+            return False
+        j -= 1
+    return k > 0
+
+
+def _chain_end(items, k):
+    """The offset where the `&&` chain of items[k] ends (the next `;`, newline, `||`, `&` or `;;` at the top level)."""
+    for kind, t, st, _en in items[k + 1:]:
+        if kind == "op" and t in (";", "||", "&", ";;"):
+            return st
+    return None
+
+
+def _tracked_cwd(items, k, text, cwd):
+    """G5, `W=$PWD`: the folder the shell is in at items[k], as the write check follows it: the start folder CWD and the top-level
+    `cd LITERAL` steps before it (not followed by `||`, `|` or `&`). None when any step cannot be followed: a cd with a
+    variable, `-`, `~-`/`~+`, CDPATH in the command, no operand or two, pushd/popd, a cd inside a group, loop or if."""
+    if not cwd or re.search(r"\bCDPATH\b|\b(?:pushd|popd)\b", text):
+        return None
+    here, depth, cmd_pos = cwd, 0, True
+    for j in range(k):
+        kind, t = items[j][0], items[j][1]
+        if kind == "op":
+            if t in ("(", ")"):
+                depth += 1 if t == "(" else -1
+            cmd_pos = True
+            continue
+        if cmd_pos and (t in VAR_OPENERS or t in VAR_CLOSERS):
+            depth += 1 if t in VAR_OPENERS else -1
+        bare_t = re.sub(r"[\\'\"]", "", t)
+        if bare_t in ("builtin", "command", "alias", "eval") or (bare_t == "cd" and not (cmd_pos and t == "cd")):
+            return None  # `X=1 cd d`, `\cd d`, `'cd' d`: a cd the guard would not follow the same way
+        if cmd_pos and t == "cd":
+            if depth:
+                return None
+            ops = []
+            m = j + 1
+            while m < k and items[m][0] == "word":
+                ops.append(items[m][1])
+                m += 1
+            after = items[m][1] if m < len(items) and items[m][0] == "op" else ";"
+            ops = [o for o in ops if o != "--"]
+            if len(ops) != 1 or after not in (";", "&&") or set(ops[0]) & VAR_VALUE_BAD or CD_UNTRACKED(ops[0], text):
+                return None
+            here = os.path.normpath(os.path.join(here, ops[0]))
+        cmd_pos = cmd_pos and t in ("then", "do", "else", "elif", "!", "time", "if", "while", "until", "{")
+    return here
+
+
+def _assigned_values(scan, text, cwd=None):
+    """{NAME: (offset after the assignment, value, link, end)} for the variables that are certain, by the rules above. END: the
+    offset where an assignment made in an `&&` chain stops holding (None: to the end of the command)."""
     items, depth, parens, cmd_pos, out = scan.items, 0, 0, True, {}
     for k, (kind, t, st, en) in enumerate(items):
         if kind == "op":
@@ -879,22 +1217,32 @@ def _assigned_values(scan, text):
         m = VAR_ASSIGN_RE.match(t) if not depth and not parens else None
         if m and m.group(1) not in VAR_NEVER:
             exported = k >= 1 and items[k - 1][1] == "export" and items[k - 1][0] == "word"
-            before = items[k - 2 if exported else k - 1] if k >= (2 if exported else 1) else None
+            first = k - 1 if exported else k
+            before = items[first - 1] if first >= 1 else None
             after = items[k + 1] if k + 1 < len(items) else None
+            end = None
+            if before is not None and before[:2] == ("op", "&&") and _and_chain_start(items, first):
+                end = _chain_end(items, k)  # G5: holds to the end of its `&&` chain
+                before = None
+                if after is not None and not (after[0] == "op" and after[1] == "&&"):
+                    after = ("word",)  # `A && W=x; cmd $W`: the assignment may not have run
             if ((before is None or before[:2] == ("op", ";"))
                     and (after is None or (after[0] == "op" and after[1] in (";", "&&", "||")))):
                 val = m.group(2)
+                pwd = val in ("$PWD", "${PWD}", "\"$PWD\"", "\"${PWD}\"")
+                if pwd:
+                    val = _tracked_cwd(items, first, text, cwd) or "$"
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
                     val = val[1:-1]
                 elif val.startswith("~/"):
                     val = os.path.expanduser("~") + val[1:]
                 chain = VAR_CHAIN_RE.match(val)
                 if val.startswith("/") and not set(val) & VAR_VALUE_BAD:
-                    out[m.group(1)] = (en, val, None)
+                    out[m.group(1)] = (en, val, None, end, pwd)
                 elif chain and not set(chain.group(3)) & VAR_VALUE_BAD:
                     base = chain.group(1) or chain.group(2)
                     if base != m.group(1) and base in out:
-                        out[m.group(1)] = (en, None, (base, chain.group(3), st))
+                        out[m.group(1)] = (en, None, (base, chain.group(3), st), end, False)
         cmd_pos = cmd_pos and t in ("then", "do", "else", "elif", "!", "time", "if", "while", "until", "{")
     return out
 
@@ -902,7 +1250,7 @@ def _assigned_values(scan, text):
 IFS_SET_RE = re.compile(r"(?<![\w$-])IFS(?![A-Za-z0-9_])|\b(?:declare|typeset|local|export|readonly)\s+(?:-\w+\s+)*\$|\bprintf\s+-v\s+\$")
 
 
-def resolve_variables(command):
+def resolve_variables(command, cwd=None):
     """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
     there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
     text = _strip_data_heredocs_for_writes(command)
@@ -911,7 +1259,7 @@ def resolve_variables(command):
     if "$" not in text or any(IFS_SET_RE.search(t) for t in (text, re.sub(r"[\\'\"]", "", text))):
         return command
     scan = _VarScan(text)
-    values = _assigned_values(scan, text)
+    values = _assigned_values(scan, text, cwd)
     reads = [r for r in scan.refs]
     names = {r[2] for r in reads}
     bare = {}
@@ -919,11 +1267,15 @@ def resolve_variables(command):
         rest = re.sub(r"\$\{%s\}|\$%s(?![A-Za-z0-9_])" % (name, name), " ", text)
         bare[name] = len(re.findall(r"(?<![\w$%%-])%s(?![A-Za-z0-9_])" % name, rest)) + (
             1 if re.search(r"-\w*v[ \t]*%s(?![A-Za-z0-9_])" % name, rest) else 0)
-    for name, (after, val, link) in sorted(values.items(), key=lambda kv: kv[1][0]):
+    for name, (after, val, link, until, pwd) in sorted(values.items(), key=lambda kv: kv[1][0]):
+        if pwd and bare.get("PWD", 0):  # `PWD=x` (or `read PWD`) somewhere: $PWD is not the folder that is tracked
+            values[name] = (after, None, None, until, False)
         if link:  # S=$W/tail: W has to be certain too (assigned once, before this statement) and S itself is checked as a value
             base, tail, at = link
-            ok = base in values and values[base][1] is not None and bare.get(base) == 1 and values[base][0] <= at
-            values[name] = (after, values[base][1] + tail, None) if ok else (after, None, None)
+            b = values.get(base)
+            ok = b is not None and b[1] is not None and bare.get(base) == 1 and b[0] <= at and (b[3] is None or at < b[3])
+            ends = [e for e in (until, b[3] if b else None) if e is not None]
+            values[name] = (after, b[1] + tail if ok else None, None, min(ends) if ends else None, False)
     values = {k: v for k, v in values.items() if v[1] is not None}
     edits = []
     for start, end, name, in_dq, word_start in reads:
@@ -932,8 +1284,8 @@ def resolve_variables(command):
             if bare[name] == 0 and word_start and (nxt == "" or nxt in "/\"; \t\n|&)"):
                 edits.append((start, end, "."))
         elif name in values and bare[name] == 1:
-            after, val, _ = values[name]
-            if start >= after and (in_dq or " " not in val):
+            after, val, _, until, _ = values[name]
+            if start >= after and (until is None or start < until) and (in_dq or " " not in val):
                 edits.append((start, end, val))
     if not edits:
         return command
@@ -1191,7 +1543,7 @@ def check_write_targets(command, root, allowed, cwd):
     """None if every write the command makes stays inside the repository (and the task's paths
     when given; temporary folders are always fine), else a reason."""
     command = _join_continuations(command)
-    resolved = resolve_variables(command)
+    resolved = resolve_variables(command, cwd or root)
     targets = write_targets(resolved, _stripped=resolved is not command)
     if targets is None:
         return "cannot parse this command to check where it writes" if allowed else None
