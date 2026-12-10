@@ -210,7 +210,9 @@ class EndToEnd(trw.Wait):
         self.addCleanup(env.stop)
         for k in CALLER_ENV:
             os.environ.pop(k, None)
-        os.environ["HOME"] = tempfile.mkdtemp()
+        home = tempfile.TemporaryDirectory()  # removed again: a bare mkdtemp() left one empty folder per test in TMPDIR
+        self.addCleanup(home.cleanup)
+        os.environ["HOME"] = home.name
         super().setUp()
 
     def done(self, lane="alpha"):
