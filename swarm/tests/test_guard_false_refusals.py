@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SWARM = os.path.dirname(HERE)
@@ -58,7 +59,10 @@ class Lane(unittest.TestCase):
                 .replace("@BASE@", self.base).replace("@OUT@", OUTSIDE))
 
     def run_hook(self, command, cwd=None, allow=ALLOW):
-        env = dict(os.environ, TMPDIR=self.base)
+        # Without git's config variables, whatever the test runner has (CI sets GIT_CONFIG_GLOBAL=/dev/null): with one of
+        # them set the guard refuses `git archive` on purpose, which the cases here are not about.
+        env = {k: v for k, v in os.environ.items() if k not in guard.GIT_CONFIG_ENV}
+        env["TMPDIR"] = self.base
         argv = [sys.executable, "-B", ROUND_GUARD, "bash", "--root", self.wt, "--extra", self.work, "--extra", self.handoff]
         for a in allow:
             argv += ["--allow", a]
@@ -326,15 +330,17 @@ class GitReadOnly(Lane):
             self.blocked(cmd)
 
     def test_the_shim_uses_the_same_rules(self):
-        c = guard.check_git_args
-        self.assertIsNone(c(["archive", "HEAD"]))
-        self.assertIsNone(c(["-C", "d", "archive", "-o", "f", "HEAD"]))
-        self.assertIsNone(c(["apply", "--check", "p"]))
-        self.assertIn("remote", c(["archive", "--remote=x", "HEAD"]))
-        self.assertIn("runs a program", c(["archive", "--exec=x", "HEAD"]))
-        self.assertIn("git apply", c(["apply", "--check", "--index", "p"]))
-        self.assertIn("git apply", c(["apply", "p"]))
-        self.assertIn("changes the repository", c(["commit", "-m", "x"]))
+        clean = {k: v for k, v in os.environ.items() if k not in guard.GIT_CONFIG_ENV}  # in-process: the runner's own
+        with mock.patch.dict(os.environ, clean, clear=True):  # GIT_CONFIG_GLOBAL (CI) would make the guard refuse archive
+            c = guard.check_git_args
+            self.assertIsNone(c(["archive", "HEAD"]))
+            self.assertIsNone(c(["-C", "d", "archive", "-o", "f", "HEAD"]))
+            self.assertIsNone(c(["apply", "--check", "p"]))
+            self.assertIn("remote", c(["archive", "--remote=x", "HEAD"]))
+            self.assertIn("runs a program", c(["archive", "--exec=x", "HEAD"]))
+            self.assertIn("git apply", c(["apply", "--check", "--index", "p"]))
+            self.assertIn("git apply", c(["apply", "p"]))
+            self.assertIn("changes the repository", c(["commit", "-m", "x"]))
 
 
 class Heredocs(Lane):

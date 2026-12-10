@@ -10,6 +10,7 @@ The guard is a filter for common ways of writing, not a sandbox: see docs/CONFIG
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_guard_archive_regressions import EnvLane  # noqa: E402
@@ -224,7 +225,9 @@ class StillAllowed(EnvLane):
                 self.allowed(cmd, cwd=self.work if name in IN_WORK else None)
 
     def test_check_command_and_write_targets_directly(self):
-        self.assertIsNone(guard.check_command("git archive HEAD | tar -t"))
+        clean = {k: v for k, v in os.environ.items() if k not in guard.GIT_CONFIG_ENV}  # in-process: the runner's own
+        with mock.patch.dict(os.environ, clean, clear=True):  # GIT_CONFIG_GLOBAL (CI) would make the guard refuse it
+            self.assertIsNone(guard.check_command("git archive HEAD | tar -t"))
         self.assertEqual(guard.write_targets("nice -n 10 cp a /x/a"), ["/x/a"])
         self.assertEqual(guard.write_targets("timeout -s KILL 5 nice -n 10 cp a /x/a"), ["/x/a"])
         self.assertEqual(guard.write_targets("for f in a; do cp $f /x/a; done"), ["/x/a"])
