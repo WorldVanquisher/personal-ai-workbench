@@ -20,6 +20,21 @@
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+每个读轮次的命令都两种写法都收 ROUND.json（或轮次的状态目录）：位置参数，或 `--round-file`。两个都不给时，
+轮次是 `$PAI_ROUND`，否则是 vault 里最新的打开的轮次。两个都给且指向不同的轮次是用法错误（退出码 2）；两个指向同一个轮次没问题。
+同时吃线名的命令，轮次文件写在线名前后都行；`launch` 和 `wait` 的线名列表里，以 `.json` 结尾、或是含 ROUND.json 的目录的参数，
+就是轮次文件。只有 `new`、`receipt`、`route` 不吃轮次文件。
+
+```
+pai round status ROUND.json
+pai round status --round-file ROUND.json
+pai round next LANE ROUND.json
+pai round next ROUND.json LANE
+pai round next LANE --round-file ROUND.json
+pai round launch LANE ROUND.json --write
+pai round launch LANE --round-file ROUND.json --write
+```
+
 ## ROUND.json（格式 `pai-round`，版本 1）
 
 ```json
@@ -164,7 +179,7 @@ pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--pro
 ## pai round prompt render
 
 ```
-pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [ROUND.json | --round-file ROUND.json]
 ```
 
 一步从轮次记录得到发给 worker 的全文，不手工拼接。
@@ -226,7 +241,7 @@ WantedBy=default.target
 ## pai round l2
 
 ```
-pai round l2 LANE [--write | --check] [--round-file ROUND.json]
+pai round l2 LANE [--write | --check] [ROUND.json | --round-file ROUND.json]
 ```
 
 某一条 lane 的 L2（Claude lane 是 `CLAUDE.local.md`，Codex lane 是 `AGENTS.override.md`；见 [LANES.md](LANES.zh-CN.md)）。
@@ -490,8 +505,8 @@ pai round stop LANE [--wait SECONDS] [--exit-wait SECONDS] [--write]
 ## pai round pause、pai round resume
 
 ```
-pai round pause [ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
-pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
+pai round pause [ROUND.json | --round-file ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json | --round-file ROUND.json] [--lock-wait SECONDS] [--write]
 ```
 
 把整轮暂停下来：不再启动或发送任何新工作，并请每条正在干活的 lane 做完手上这个 Block 就停。例如 owner 想把剩下的用量留给别的事。两条命令不带 `--write` 时都只打印将做什么。
@@ -559,7 +574,7 @@ pai round metrics [LANE] [--json]
 ## pai round brief
 
 ```
-pai round brief [ROUND.json] [--out FILE] [--max-tokens 2000]
+pai round brief [ROUND.json | --round-file ROUND.json] [--out FILE] [--max-tokens 2000]
 ```
 
 给刚清掉上下文的 mastermind 的交接包。它包含：
@@ -575,7 +590,7 @@ pai round brief [ROUND.json] [--out FILE] [--max-tokens 2000]
 ## pai round log
 
 ```
-pai round log "DECISION" --why "REASON" [--round-file ROUND.json]
+pai round log "DECISION" --why "REASON" [ROUND.json | --round-file ROUND.json]
 ```
 
 owner 决定 PRM-D11 = C 把 mastermind 的日志发到 vault，每天一页：
@@ -592,7 +607,7 @@ owner 决定 PRM-D11 = C 把 mastermind 的日志发到 vault，每天一页：
 ## pai round close
 
 ```
-pai round close [ROUND.json] [--only-re RE] [--all-worktrees] [--write]
+pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-worktrees] [--write]
 ```
 
 1. 它先为每条 lane 打印验收清单：状态、干净的 worktree、分支上的 commit、带 HANDOFF.md、NEXT-PR.md 和 SEAL.json（或更旧的 SHA256SUMS）的最新 checkpoint，以及空的
@@ -680,7 +695,7 @@ pai decide answer FILE.md ID --sha SHA12 --choice TEXT [--by owner|mastermind --
 ## pai round report
 
 ```
-pai round report [ROUND.json] [--short]
+pai round report [ROUND.json | --round-file ROUND.json] [--short]
 ```
 
 给 owner 的不超过 10 行汇报，只读文件：已备好 / 没做完 / 全部 lane 已封存 final；每条 lane 一行（条目、checkpoint、封存）；启动前给出 prompt 和 sha256，启动后给集成结果；未回答的决策（以及哪些只有 owner 能勾）；owner 下一步。它从不说结果已验收。
@@ -688,7 +703,7 @@ pai round report [ROUND.json] [--short]
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
 
 lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记录过（F22）时报 `WARNING n unsealed draft(s)`；加 `--strict` 时退出码 1 且什么都不写。`pai handoff seal` 对 queue 所在目录做同样检查。
@@ -712,7 +727,7 @@ lane 的工作目录里有 `HANDOFF.md` 或 `NEXT-PR.md` 没被任何封存记�
 
 ```
 pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
+pai round collect [ROUND.json | --round-file ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
 ```
 
 **收据。** `pai round receipt` 不经过 shell 跑一条测试命令，把输出存成 checkpoint 文件夹里的 `test-receipt-N.log`，并在
@@ -776,8 +791,8 @@ owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|-
 owner 决定 D9 (a)：Obsidian 是控制台，数据仍然是纯 Markdown。agent 和脚本读写笔记的 front matter。Dataview 或 Bases 的查询只显示这个状态；它们绝不是状态的来源。每个视图也都有一份纯表格，所以不用插件，笔记读起来也一样。
 
 ```
-pai round status  [ROUND.json] --write-vault
-pai round collect [ROUND.json] [--jev] [--write] --write-vault
+pai round status  [ROUND.json | --round-file ROUND.json] --write-vault
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--write] --write-vault
 pai decide answer --from-note "PAI/decisions/<ROUND>-<ID>.md" [--write]
 ```
 
@@ -942,7 +957,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 这是对 merge 的一次演练，在一份临时副本上进行，绝不在分支上。它只从

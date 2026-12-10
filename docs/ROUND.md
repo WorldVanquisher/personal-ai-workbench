@@ -21,6 +21,23 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+Every command that reads a round takes its ROUND.json (or the round's state folder) both ways: as a positional
+argument, or as `--round-file`. Without either, the round is `$PAI_ROUND`, else the newest open round in the vault.
+Both given and naming different rounds is a usage error (exit 2); naming the same round twice is fine. For a command
+that also takes a lane, the round file may come before or after the lane; in the lane lists of `launch` and `wait`,
+an argument ending in `.json`, or a folder holding a ROUND.json, is the round file. Only `new`, `receipt` and `route`
+take no round file.
+
+```
+pai round status ROUND.json
+pai round status --round-file ROUND.json
+pai round next LANE ROUND.json
+pai round next ROUND.json LANE
+pai round next LANE --round-file ROUND.json
+pai round launch LANE ROUND.json --write
+pai round launch LANE --round-file ROUND.json --write
+```
+
 ## ROUND.json (format `pai-round`, version 1)
 
 ```json
@@ -198,7 +215,7 @@ the round's project name (`[project.NAME] core_project = "KEY"` in round.toml na
 ## pai round prompt render
 
 ```
-pai round prompt render LANE [--write] [--print] [--allow-conflicts] [--round-file ROUND.json]
+pai round prompt render LANE [--write] [--print] [--allow-conflicts] [ROUND.json | --round-file ROUND.json]
 ```
 
 One step from the round's record to the text a worker gets; nothing is assembled by hand.
@@ -270,7 +287,7 @@ same command in a tmux window, or from cron every 5 minutes without `--watch`: `
 ## pai round l2
 
 ```
-pai round l2 LANE [--write | --check] [--round-file ROUND.json]
+pai round l2 LANE [--write | --check] [ROUND.json | --round-file ROUND.json]
 ```
 
 One lane's L2 (`CLAUDE.local.md` for a Claude lane, `AGENTS.override.md` for a Codex lane; see [LANES.md](LANES.md)).
@@ -660,8 +677,8 @@ does not leave within `--exit-wait` the window stays and the exit code is 1.
 ## pai round pause, pai round resume
 
 ```
-pai round pause [ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
-pai round resume [ROUND.json] [--lock-wait SECONDS] [--write]
+pai round pause [ROUND.json | --round-file ROUND.json] [--now] [--no-stop-message] [--lock-wait SECONDS] [--wait SECONDS] [--exit-wait SECONDS] [--write]
+pai round resume [ROUND.json | --round-file ROUND.json] [--lock-wait SECONDS] [--write]
 ```
 
 Pauses a whole round: nothing new is started or sent, and each working lane is asked to finish the Block it is on and
@@ -787,7 +804,7 @@ the exit code is 0.
 ## pai round brief
 
 ```
-pai round brief [ROUND.json] [--out FILE] [--max-tokens 2000]
+pai round brief [ROUND.json | --round-file ROUND.json] [--out FILE] [--max-tokens 2000]
 ```
 
 The handover package for a mastermind whose context was just cleared. It contains:
@@ -805,7 +822,7 @@ log lines.
 ## pai round log
 
 ```
-pai round log "DECISION" --why "REASON" [--round-file ROUND.json]
+pai round log "DECISION" --why "REASON" [ROUND.json | --round-file ROUND.json]
 ```
 
 Owner decision PRM-D11 = C sends the mastermind's log to the vault, one page per day:
@@ -824,7 +841,7 @@ daily pages, it falls back to the index.
 ## pai round close
 
 ```
-pai round close [ROUND.json] [--only-re RE] [--all-worktrees] [--write]
+pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-worktrees] [--write]
 ```
 
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
@@ -940,7 +957,7 @@ its subject is not caught, and nothing stops a program from editing the file dir
 ## pai round report
 
 ```
-pai round report [ROUND.json] [--short]
+pai round report [ROUND.json | --round-file ROUND.json] [--short]
 ```
 
 At most 10 lines for the owner, from files only: prepared / not finished / all lanes sealed final; one line per lane (items,
@@ -950,7 +967,7 @@ the owner can tick); what the owner does next. It never says the result is accep
 ## pai round collect
 
 ```
-pai round collect [ROUND.json] [--jev] [--json] [--write] [--strict]
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--json] [--write] [--strict]
 ```
 
 A `HANDOFF.md` or `NEXT-PR.md` under a lane's work folder that no seal of the lane records (F22) is reported as
@@ -982,7 +999,7 @@ any lane has a MISMATCH or a DISAGREES.
 
 ```
 pai round receipt --dir CHECKPOINT_DIR --base SHA [--patch FILE] [--worktree DIR] -- COMMAND ARG...
-pai round collect [ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
+pai round collect [ROUND.json | --round-file ROUND.json] --accept [--lane LANE] [--only D4] [--require-receipts] [--carried] [--json]
 ```
 
 **Receipts.** `pai round receipt` runs one test command without a shell, keeps its output as `test-receipt-N.log` in the
@@ -1069,8 +1086,8 @@ state; they are never the source of it. Every view also exists as a plain table,
 read the same without plugins.
 
 ```
-pai round status  [ROUND.json] --write-vault
-pai round collect [ROUND.json] [--jev] [--write] --write-vault
+pai round status  [ROUND.json | --round-file ROUND.json] --write-vault
+pai round collect [ROUND.json | --round-file ROUND.json] [--jev] [--write] --write-vault
 pai decide answer --from-note "PAI/decisions/<ROUND>-<ID>.md" [--write]
 ```
 
@@ -1242,7 +1259,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
 ```
 
 This is a rehearsal of the merge, on a scratch copy and never on a branch. It reads only from the
