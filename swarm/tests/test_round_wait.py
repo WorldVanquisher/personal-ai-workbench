@@ -117,6 +117,8 @@ class Wait(L2Fixture):
         patcher = mock.patch.object(round_wait, "live_output", spy)
         patcher.start()
         self.addCleanup(patcher.stop)
+        return fired  # [1] once the release point was reached: a test checks it, so a main() that no longer asks for
+        # live output fails here instead of passing silently once the 300 s cap of the hold has run out
 
     def end_background(self):
         """Every background run this test started ends before the test does: TERM to the launcher's pid, then wait for it."""
@@ -207,9 +209,10 @@ class Wait(L2Fixture):
     def test_it_waits_for_a_running_run_and_then_reports_it(self):
         self.detach("alpha", hold="go")
         self.assertTrue(round_headless.running(self.lane()))
-        self.release_once_wait_has_chosen("go", after=1.0)  # the run goes on for 1 s after the wait has begun
+        fired = self.release_once_wait_has_chosen("go", after=1.0)  # the run goes on for 1 s after the wait has begun
         started = time.time()
         code, out, err = self.wait("alpha")
+        self.assertEqual(fired, [1], "pai round wait never asked for live output: the hold was not released")
         self.assertEqual((code, err), (0, ""), out)
         self.assertGreater(time.time() - started, 0.5)  # it did wait
         self.assertFalse(round_headless.running(self.lane()))
@@ -219,8 +222,9 @@ class Wait(L2Fixture):
     def test_no_name_waits_for_every_lane_that_is_going_and_several_names_for_those(self):
         self.detach("alpha", hold="go")
         self.detach("beta", hold="go", cost=0.5)
-        self.release_once_wait_has_chosen("go")  # both are going when the wait picks the lanes, however slow the start
+        fired = self.release_once_wait_has_chosen("go")  # both are going when the wait picks the lanes, however slow
         code, out, err = self.wait()
+        self.assertEqual(fired, [1], "pai round wait never asked for live output: the hold was not released")
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn("lane alpha", out)
         self.assertIn("lane beta", out)
