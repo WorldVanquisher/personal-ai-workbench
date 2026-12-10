@@ -96,14 +96,20 @@ class Real(Lane2):
 
     def test_launchenvrev_5_w_is_pwd(self):
         # The real command went on with `for t in base work; do cp rev_cmp.py $t-tree/...`: a loop variable, refused on purpose.
-        self.allowed("cd @C@; W=$PWD; cat > $W/rev_cmp.py <<'E'\nimport json, os\nHERE = os.path.dirname(__file__)\nE\n"
-                     "cp rev_cmp.py base-tree/swarm/tests/test_rev_cmp.py; diff cmp-base.json cmp-work.json && echo IDENT")
+        # PAIR13 (H1): after `cd X;` the cd may have failed, so the real `cd @C@; W=$PWD;` is refused again; with `&&` it passes.
+        tail = ("cat > $W/rev_cmp.py <<'E'\nimport json, os\nHERE = os.path.dirname(__file__)\nE\n"
+                "cp rev_cmp.py base-tree/swarm/tests/test_rev_cmp.py; diff cmp-base.json cmp-work.json && echo IDENT")
+        self.blocked("cd @C@; W=$PWD; " + tail)
+        self.allowed("cd @C@ && W=$PWD && " + tail)
 
     def test_launchenvrev_6_w_is_pwd_then_cp_and_chmod(self):
-        self.allowed("cd @C@; W=$PWD; ls work-tree/tools | head -30; mkdir -p $W/patchcheck; "
-                     "cp -a @WT@/. $W/patchcheck/ 2>&1 | tail -1; chmod -R u+w $W/patchcheck; cd $W/patchcheck; "
-                     "ls -a | head -5; cat $W/input/patches/1.patch | head -8 | cut -c1-120; "
-                     "grep -ciE \"claude|co-authored|generated\" $W/input/patches/1.patch")
+        # PAIR13 (H1): `cd @C@; W=$PWD;` is refused again (the cd may have failed); the literal `W=@C@; cd $W;` passes.
+        tail = ("ls work-tree/tools | head -30; mkdir -p $W/patchcheck; "
+                "cp -a @WT@/. $W/patchcheck/ 2>&1 | tail -1; chmod -R u+w $W/patchcheck; cd $W/patchcheck; "
+                "ls -a | head -5; cat $W/input/patches/1.patch | head -8 | cut -c1-120; "
+                "grep -ciE \"claude|co-authored|generated\" $W/input/patches/1.patch")
+        self.blocked("cd @C@; W=$PWD; " + tail)
+        self.allowed("W=@C@; cd $W; " + tail)
 
     def test_waitref_1_git_apply_in_the_worktree_stays_refused(self):
         # Not a scratch copy: no `cd`, so the `git apply` ran in the lane's worktree (a git repository) and wrote the file there
@@ -243,9 +249,9 @@ class G5AndChainAssignments(Lane2):
                 self.blocked(c)
 
     def test_pwd_is_where_the_guard_tracked(self):
-        # `cd @C@; W=$PWD` then a different cd: $W is still @C@, not where the shell went
-        self.allowed("cd @C@; W=$PWD; cd @WT@/docs; echo x > $W/f")
-        self.blocked("cd @WT@/src; W=$PWD; cd @C@; echo x > $W/f")  # src is outside the task paths
+        # `cd @C@ && W=$PWD` then a different cd: $W is still @C@, not where the shell went (PAIR13 H1: `&&`, not `;`)
+        self.allowed("cd @C@ && W=$PWD && cd @WT@/docs && echo x > $W/f")
+        self.blocked("cd @WT@/src && W=$PWD && cd @C@ && echo x > $W/f")  # src is outside the task paths
 
 
 if __name__ == "__main__":
