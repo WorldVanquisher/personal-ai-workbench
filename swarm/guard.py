@@ -337,6 +337,10 @@ def _untar_dir(words):
             return None
     if not any(w.startswith("-") and not w.startswith("--") and "x" in w for w in words[1:]):
         return None
+    for k, w in enumerate(words[1:], 1):  # -f: only `-f -` (the stream of `git archive`); `-f FILE` unpacks a tar that may
+        if w.startswith("-") and not w.startswith("--") and "f" in w and not (  # hold a .git (gitdir, core.worktree)
+                w.endswith("f") and "C" not in w and k + 1 < len(words) and words[k + 1] == "-"):
+            return None
     targets = _tar_targets(words)
     if len(targets) != 1 or set(targets[0]) & VAR_VALUE_BAD or not targets[0] or targets[0] == ".":
         return None
