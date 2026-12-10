@@ -161,6 +161,55 @@ class RealRuns(unittest.TestCase):
         self.assertEqual(lane["usd"], 5.0)
 
 
+class ShapesTheFixtureDoesNotHave(unittest.TestCase):
+    """PAIR11 W5: the 551 runs never show these shapes, so a change to the helpers here went unseen by the tests
+    above (replay review R2: the five mutations that survived them). Each test below is the one that sees one."""
+
+    def ok(self, **kw):
+        return dict({"type": "result", "subtype": "success", "is_error": False, "session_id": "s"}, **kw)
+
+    def test_a_run_that_was_stopped_failed_even_with_a_clean_exit_and_a_good_result(self):
+        # replay always passes why=None; launch passes the reason it stopped the run (a timeout, a pause)
+        res = self.ok(total_cost_usd=0.5)
+        self.assertFalse(rh.run_failed(None, 0, res))
+        self.assertTrue(rh.run_failed("timeout", 0, res))
+        self.assertTrue(rh.run_failed("paused", 0, res))
+
+    def test_an_older_cost_usd_field_is_read_when_total_cost_usd_is_missing(self):
+        self.assertEqual(rh.reported_cost({"type": "result", "cost_usd": 0.25}), 0.25)
+        self.assertEqual(rh.reported_cost({"type": "result", "cost_usd": 0}), 0.0)
+        self.assertEqual(rh.reported_cost({"type": "result", "total_cost_usd": 0.5, "cost_usd": 0.1}), 0.5)  # total first
+        self.assertIsNone(rh.reported_cost({"type": "result"}))
+
+    def test_a_total_below_what_the_session_had_is_taken_as_this_run_s_own(self):
+        # the fixture's sessions only grow; a smaller total (claude started the count over) is not a negative cost
+        prev = {"sessions": {"s": 2.0}}
+        self.assertEqual(rh.run_cost(prev, "s", 0.5), 0.5)
+        self.assertEqual(rh.run_cost(prev, "s", 2.75), 0.75)
+        self.assertEqual(rh.run_cost(prev, "s", 2.0), 0.0)
+        self.assertEqual(rh.run_cost(prev, "other", 0.5), 0.5)
+        self.assertIsNone(rh.run_cost(prev, "s", None))
+
+    def test_a_bool_is_not_a_cost(self):
+        for v in (True, False):
+            with self.subTest(total_cost_usd=v):
+                self.assertIsNone(rh.reported_cost(self.ok(total_cost_usd=v)))
+                self.assertIsNone(rh.reported_cost({"type": "result", "cost_usd": v}))
+        self.assertEqual(rh.reported_cost(self.ok(total_cost_usd=1)), 1.0)  # an int is a number; a bool is not
+
+    def test_a_result_line_without_a_cost_is_still_the_result(self):
+        # a result that says nothing of cost (an error result) is the run's result: never skipped for an older line
+        bare = self.ok(subtype="error_during_execution", is_error=True)
+        self.assertEqual(rh.result_in(json.dumps(bare)), bare)
+        stream = "\n".join([json.dumps({"type": "system", "subtype": "init"}), json.dumps(self.ok(total_cost_usd=0.3)),
+                            json.dumps({"type": "assistant", "message": {"content": []}}), json.dumps(bare)])
+        got = rh.result_in(stream)
+        self.assertEqual(got, bare)
+        self.assertTrue(rh.run_failed(None, 0, got))
+        self.assertIsNone(rh.reported_cost(got))  # a run of unknown cost, not the earlier line's 0.3
+        self.assertIsNone(rh.result_in(json.dumps({"type": "system", "subtype": "init"})))
+
+
 @unittest.skipIf(os.name == "nt", "record() uses POSIX file locks")
 class ScoreCard(unittest.TestCase):
     def run_tool(self, *args):
