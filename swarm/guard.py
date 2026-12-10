@@ -54,6 +54,8 @@ READ_ONLY_GIT = {
     "rev-parse", "describe", "shortlog", "cat-file", "diff-tree", "diff-files",
     "diff-index", "merge-base", "name-rev", "whatchanged", "rev-list", "help", "version",
 }
+# Read-only subcommands that take the diff option `--output FILE` (it writes FILE; see check_git_args).
+DIFF_OUTPUT_GIT = {"diff", "log", "show", "diff-tree", "diff-files", "diff-index", "whatchanged"}
 # Global git options that are safe and take no value / take one value.
 SAFE_GIT_FLAGS = {"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"}
 # H2: a pager is a program git runs (`-p`/`--paginate`, GIT_PAGER, PAGER). `git -p` is refused; a command that names GIT_PAGER or
@@ -116,7 +118,12 @@ def check_git_args(args, env_assigned=False):
         return None
     if sub in READ_ONLY_GIT:
         rest = args[i + 1:]
-        # `git diff --output=f` etc. write plain files, not the repo; fine.
+        # `git diff/log/show --output=f` write a plain file anywhere, which check_write_targets does not see; headless runs
+        # allow `Bash(git log:*)` etc. (round_headless.DEFAULT_ALLOW, or the owner's rules), so claude does not ask. Refused:
+        # `> f` does the same and its target is checked. git takes no abbreviation of it (`--outp` is ambiguous).
+        opts = rest[:rest.index("--")] if "--" in rest else rest
+        if sub in DIFF_OUTPUT_GIT and any(r == "--output" or r.startswith("--output=") for r in opts):
+            return "`git %s --output` writes a file the guard cannot check; use `> FILE` instead" % sub
         # `git grep -O<cmd>` / `--open-files-in-pager` runs a program.
         if sub == "grep" and any(r.startswith(("-O", "--open-files-in-pager")) for r in rest):
             return "git grep -O runs a program; not allowed"

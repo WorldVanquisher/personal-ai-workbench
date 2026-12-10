@@ -95,7 +95,7 @@ class H3SedFindDiffWrites(Lane2):
                   "sed -e 's/a/b/' -e 'w @C@/o' a", "sed -i.bak 's/a/b/' f",
                   "find . -name x -print", "find . -fprint @C@/list", "find . -fprintf @C@/list '%p\\n'",
                   "find . -fls @C@/ls.txt", "diff a b", "diff -u a b > @C@/d.patch", "diff -rq a b -x .git",
-                  "diff --output=@C@/d.txt a b", "git diff --output=@C@/x.diff", "git diff --stat",
+                  "diff --output=@C@/d.txt a b", "git diff --stat",
                   "git log --output-indicator-new=+ -1",
                   "sed -l 5 -n l a", "sed -nl 5 l a", "sed --line-length=5 -n l a", "sed --sandbox -n p a",
                   "sed -n -- 'w @C@/o' a"):
