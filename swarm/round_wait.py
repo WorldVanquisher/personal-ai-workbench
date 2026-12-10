@@ -22,7 +22,8 @@ here-document also shows every line that runs outside the body (each cut at 300 
 When a lane's DONE is there, its handoff folder is checked: patches/N.patch and commit-messages/N.txt pair up, and every
 patches/, commit-messages/ and proposals/ file that NEXT-PR.md or RESULTS.md names is there. A gap is one line,
 `handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)`; it changes the exit code (to 1) only with
---strict-handoff. A name ends at full-width punctuation and curly quotes too, and at Han right after its extension.
+--strict-handoff. A name ends at full-width punctuation, curly quotes, dashes and · too, and at Han right after its
+extension.
 commit-messages/N.txt also pairs with proposals/N.patch or proposals/N-*.patch. In a review lane (REVIEW.md is there)
 an unpaired patch or message, and a proposals/*.patch with no .md and no commit message, are `handoff  note:` lines,
 never INCOMPLETE.
@@ -106,8 +107,9 @@ LISTED_GAPS = 10
 _NAMED = re.compile(r"(?:^|(?<=/))(?:patches|commit-messages|proposals)/[^/\s]")
 # a name that goes on with `<` is a placeholder (`proposals/AGENTS-<topic>.patch`): not a name; the whole token is skipped
 # full-width punctuation (（）、。，；：「」『』《》！？【】 and the rest of the CJK symbols and full-width forms blocks) and the
-# curly quotes “”‘’ end a name as ASCII punctuation does: `commit-messages/1.txt（标题` names commit-messages/1.txt
-_FULL_WIDTH = "\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2018-\u201f"
+# curly quotes “”‘’, the dashes ‐–—― and the middle dot · end a name as ASCII punctuation does:
+# `commit-messages/1.txt（标题` names commit-messages/1.txt, `patches/1.patch——说明` names patches/1.patch
+_FULL_WIDTH = "\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2018-\u201f\u2010-\u2015\u00b7"
 _TOKENS = re.compile(r"[^\s*`'\"()\[\]<>,;|" + _FULL_WIDTH + "]+")
 # Han or Hangul right after an extension, with no further dot: prose, not the name (`patches/1.patch里`)
 _CJK_AFTER_EXT = re.compile(r"^(.*\.[A-Za-z0-9]+)[\u2e80-\u9fff\uac00-\ud7af\U00020000-\U0002fa1f][^./]*$")
@@ -268,8 +270,9 @@ def handoff_check(handoff_dir):
         for t in _TOKENS.finditer(text):
             tok = t.group(0)
             m = _NAMED.search(tok)
-            after = text[t.end():t.end() + 2]
-            if not m or after[:1] == "<" or re.fullmatch(r"\*[\w.-]", after):  # `<topic>`, `N-*.patch`: a pattern
+            after = text[t.end():t.end() + 3]
+            # `<topic>`, `N-*.patch`, `fix*.patch`: a pattern; `*patches/7.patch*.` (emphasis, then a full stop) is a name
+            if not m or after[:1] == "<" or re.match(r"\*(?:[A-Za-z0-9_-]|\.[A-Za-z0-9])", after):
                 continue  # (`**patches/1.patch**`, markdown bold, is still a name)
             if tok[:m.start()] not in ("", "./", "$HANDOFF/", "${HANDOFF}/", handoff_dir.rstrip("/") + "/"):
                 continue  # a path of some other folder

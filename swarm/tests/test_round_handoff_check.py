@@ -176,6 +176,31 @@ class FullWidth(unittest.TestCase):
         self.assertFalse(any("INCOMPLETE" in x for x in lines), lines)
 
 
+class DashesAndEmphasis(unittest.TestCase):
+    """handoffcjkrev: a dash (——, –) or a middle dot after a name ends it like full-width punctuation; a name in markdown
+    emphasis followed by a full stop (`*patches/7.patch*.`) is still a name, while `proposals/N-*.patch` stays a pattern."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = os.path.join(self.tmp.name, "lane")
+        for rel in ("patches/1.patch", "commit-messages/1.txt"):
+            put(self.h, rel)
+
+    def test_a_dash_or_a_middle_dot_ends_a_name(self):
+        put(self.h, "RESULTS.md", "patches/1.patch——这是补丁；commit-messages/1.txt–标题；patches/1.patch·说明\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+        put(self.h, "RESULTS.md", "patches/2.patch——缺的\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/2.patch missing (named in RESULTS.md)"])
+
+    def test_an_emphasised_name_before_a_full_stop_is_still_checked(self):
+        put(self.h, "RESULTS.md", "see *patches/7.patch*. 也见 *proposals/8.md*和\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/7.patch missing (named in RESULTS.md)",
+                                                          "proposals/8.md missing (named in RESULTS.md)"])
+        put(self.h, "RESULTS.md", "命名 proposals/N-*.patch、proposals/fix*.patch、**patches/1.patch**。\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+
+
 class EndToEnd(trw.Wait):
     """The stand-in claude of test_round_wait; only the tests below run (the inherited ones are switched off)."""
 

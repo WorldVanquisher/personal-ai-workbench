@@ -623,7 +623,7 @@ end, `pai round wait`, and the `headless` event in ROUND.json (`refused: {guard,
   `$HANDOFF/…` or a relative path; a placeholder such as `patches/N.patch`, a glob, or another folder's path is not checked)
   must exist. A gap is a line `  handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)` (at most 10, then
   `...and N more`). It does not change the exit code unless `--strict-handoff` is given (then 1). A name ends at full-width
-  punctuation (`（）、。，；：「」『』《》！？` and the rest of those blocks) and at curly quotes, as at ASCII punctuation, so
+  punctuation (`（）、。，；：「」『』《》！？` and the rest of those blocks), at curly quotes, dashes (`——`) and `·`, as at ASCII punctuation, so
   `commit-messages/1.txt（标题` names `commit-messages/1.txt`; Han right after the extension ends it too
   (`patches/1.patch里`), and `proposals/N-*.patch` or a name with `…` is a pattern, not checked. `commit-messages/N.txt` also pairs with `proposals/N.patch` or
   `proposals/N-*.patch`. A review lane (its folder has `REVIEW.md`) keeps its patches in `proposals/`: there an unpaired patch
