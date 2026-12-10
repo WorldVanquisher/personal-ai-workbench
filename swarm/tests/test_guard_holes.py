@@ -82,7 +82,10 @@ class H3SedFindDiffWrites(Lane2):
                 "find . -fprint0 .git/x", "find . -fprint @OUT@/x", "find . -name x -fprintf @OUT@/x '%p'",
                 "diff --output=@OUT@/x a b", "diff a b --output .git/x", "diff --outp=.git/x a b",
                 "sdiff -o .git/x a b", "sdiff --output=@OUT@/x a b",
-                "git diff --output=.git/hooks/pre-commit", "git log -p --output=@OUT@/x", "git show --output .git/x HEAD"):
+                "git diff --output=.git/hooks/pre-commit", "git log -p --output=@OUT@/x", "git show --output .git/x HEAD",
+                # review (guardholerev): the argument of -l is not the script, and `--sandbox` after `--` is a file name
+                "sed -l 5 'w .git/x' a", "sed -l 5 'w @OUT@/x' a", "sed -nl 5 'w .git/x' a", "sed --l 5 'w .git/x' a",
+                "sed --line-length 5 'w @OUT@/x' a", "sed -n 'w .git/x' -- --sandbox", "sed -n -- 'w @OUT@/x' a"):
             with self.subTest(c):
                 self.blocked(c)
 
@@ -93,7 +96,9 @@ class H3SedFindDiffWrites(Lane2):
                   "find . -name x -print", "find . -fprint @C@/list", "find . -fprintf @C@/list '%p\\n'",
                   "find . -fls @C@/ls.txt", "diff a b", "diff -u a b > @C@/d.patch", "diff -rq a b -x .git",
                   "diff --output=@C@/d.txt a b", "git diff --output=@C@/x.diff", "git diff --stat",
-                  "git log --output-indicator-new=+ -1"):
+                  "git log --output-indicator-new=+ -1",
+                  "sed -l 5 -n l a", "sed -nl 5 l a", "sed --line-length=5 -n l a", "sed --sandbox -n p a",
+                  "sed -n -- 'w @C@/o' a"):
             with self.subTest(c):
                 self.allowed(c, cwd=self.work)
 

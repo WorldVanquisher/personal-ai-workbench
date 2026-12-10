@@ -578,9 +578,12 @@ def _sed_scan(sc, joined=False):
 
 def _sed_scripts(words):
     """The scripts of `sed WORDS`, or None when sed reads one from a file (-f/--file) the guard cannot see."""
-    scripts, i, explicit = [], 1, False
+    scripts, i, explicit, operands = [], 1, False, []
     while i < len(words):
         w = words[i]
+        if w == "--":  # the end of the options: the rest are the script (when no -e) and files, `--sandbox` too
+            operands += words[i + 1:]
+            break
         if w in ("--expression", "-e"):
             explicit = True
             scripts.append(words[i + 1] if i + 1 < len(words) else "")
@@ -596,8 +599,9 @@ def _sed_scripts(words):
                 i += 1
         elif w.startswith("--") and len(name) >= 4 and "--file".startswith(name):
             return None
-        elif w in ("-l", "--line-length"):
-            i += 1
+        elif w in ("-l", "--line-length") or (w.startswith("--") and not eq and len(name) >= 3
+                                                and "--line-length".startswith(name)):
+            i += 1  # `-l N` / `--line-length N` / `--l N`: N is not the script
         elif w.startswith("-") and not w.startswith("--") and len(w) > 1:
             for k, ch in enumerate(w[1:], 1):  # a cluster: -ne SCRIPT, -nf FILE, -i.bak (the rest is the suffix)
                 if ch == "f":
@@ -611,18 +615,22 @@ def _sed_scripts(words):
                         scripts.append(words[i + 1] if i + 1 < len(words) else "")
                         i += 1
                     break
+                if ch == "l" and not w[k + 1:]:  # `-nl N`: N is the line length, not the script
+                    i += 1
                 if ch in "il":
                     break
+        elif not w.startswith("-"):
+            operands.append(w)
         i += 1
     if not explicit:
-        scripts = [w for w in words[1:] if not w.startswith("-")][:1]
+        scripts = operands[:1]
     return scripts
 
 
 def _sed_writes(words, joined=False):
     """(FILES, RUNS, KNOWN) of `sed WORDS`: the files its scripts write, whether one runs a program, and False when a script
     is read from a file or not understood (H3). `--sandbox` turns w, e and r off."""
-    if "--sandbox" in words:
+    if "--sandbox" in (words[:words.index("--")] if "--" in words else words):  # after `--` it is a file name
         return [], False, True
     scripts = _sed_scripts(words)
     if scripts is None:
