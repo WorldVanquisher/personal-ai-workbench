@@ -28,7 +28,6 @@ class ShellPath(unittest.TestCase):
             self.assertEqual(self.expand(gitprep.shell_path("/srv/k ey"), home), "/srv/k ey")
 
 
-
 class SshTarget(unittest.TestCase):
     """gitprep.ssh_target: (user, host, port) of an ssh remote; callers ask only after transport() said ssh."""
 
@@ -42,6 +41,7 @@ class SshTarget(unittest.TestCase):
         self.assertEqual(t("example.org:repo.git"), (None, "example.org", None))
         for no in ("/opt/repos/r.git", "", None):
             self.assertEqual(t(no), (None, None, None), no)
+
 
 if __name__ == "__main__":
     unittest.main()
