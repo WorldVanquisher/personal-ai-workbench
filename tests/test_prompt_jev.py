@@ -202,4 +202,6 @@ class Optimize(Base):
         z = promptopt.Budget(0)
         self.assertFalse(z.take())
         self.assertEqual((z.left, z.used), (0, 0))
+        f = self.fake()
         self.assertIsNone(promptopt.score("rule", "heading", z), "no budget: no JEV call, no score")
+        self.assertEqual(f.states, [], "no budget: the (fake) JEV client is never asked")
