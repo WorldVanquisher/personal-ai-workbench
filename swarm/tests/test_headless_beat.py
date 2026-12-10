@@ -1,6 +1,10 @@
 """NIGHT-20261207 Z2: the heartbeat of a headless run. `pai round status` shows how long a running headless run has gone,
 how much of its --timeout is left and how long ago anything moved, and says QUIET after `[headless] quiet_after_s`.
-A display only. Stand-in claude from test_round_headless; no model, no network."""
+A display only. Stand-in claude from test_round_headless; no model, no network.
+
+The Run tests do not race fixed sleeps (PAIR17 beatquiet): the stand-in is held until the test releases it (the
+{"hold": NAME} of test_round_wait), so a run cannot end before the test is done with it however loaded the machine is,
+and the pause is read on a clock the test sets instead of being waited for."""
 import json
 import os
 import stat
@@ -13,13 +17,13 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_round_headless import FAKE  # noqa: E402
+from test_round_wait import FAKE  # noqa: E402  (test_round_headless.FAKE plus {"hold": NAME})
 from test_round_l2 import L2Fixture, read_text  # noqa: E402
 from test_round_new import needs_git, rnd  # noqa: E402
 import round_headless  # noqa: E402
 import round_status  # noqa: E402
 
-TOL = 1.0  # seconds: how far a shown time may be from the clock (the display rounds to 0.1 s and the status call takes time)
+WAIT_S = 60  # seconds: the most a Run test waits for something the run does (a cap for a loaded machine, not a pace)
 
 
 class Folder(unittest.TestCase):
@@ -215,12 +219,51 @@ class Run(L2Fixture):
         p = subprocess.Popen([sys.executable, "-B", rnd.__file__, "launch", "alpha", "--round-file", self.file, "--headless",
                               "--max-budget-usd", "1", "--write", *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self.end, p)
+        self.addCleanup(self.release)  # before the end (clean-ups run last first): a held stand-in goes on its own
         beat = round_headless.beat_path(self.lane())
-        deadline = time.time() + 20
-        while time.time() < deadline and not os.path.exists(os.path.join(self.fake, "calls.jsonl")):
-            time.sleep(0.05)
-        self.assertTrue(os.path.exists(os.path.join(self.fake, "calls.jsonl")), "claude did not start")
+        self.until(lambda: os.path.exists(os.path.join(self.fake, "calls.jsonl")), "claude did not start")
         return p, beat
+
+    def until(self, cond, what):
+        """Wait until cond() is true, at most WAIT_S seconds, else fail with `what`."""
+        deadline = time.monotonic() + WAIT_S
+        while not cond():
+            if time.monotonic() > deadline:
+                self.fail("%s (after %d s)" % (what, WAIT_S))
+            time.sleep(0.05)
+
+    def release(self):
+        """End the hold of the stand-in (behave(hold="go")): it then says its result and exits 0."""
+        open(os.path.join(self.fake, "go"), "w").close()
+
+    def settled(self, rec):
+        """Wait until the held stand-in has written all it writes before its hold (the init event to its output, its
+        err line), so nothing of the run moves any more until the test releases it. Returns (mtime, name) of the newest."""
+        def written(path, text):
+            try:
+                with open(path) as f:
+                    return text in f.read()
+            except OSError:
+                return False
+        self.until(lambda: written(rec["output"], '"init"') and written(rec["err"], "claude started"),
+                   "the stand-in did not write its init event and err line")
+        return round_status.newest_activity([rec["output"], rec["err"]], self.lane()["handoff_dir"])
+
+    def clock(self, now):
+        """`pai round status` reads the heartbeat at `now` (a time the test sets) instead of time.time(). Returns the list
+        of the times it was read at."""
+        real, reads = round_status.beat_view, []
+
+        def at(ln, now=None, quiet_s=round_status.QUIET_AFTER_S):
+            reads.append(clock_now[0])
+            return real(ln, now=clock_now[0], quiet_s=quiet_s)
+
+        clock_now = [now]
+        p = mock.patch.object(round_status, "beat_view", at)
+        p.start()
+        self.addCleanup(p.stop)
+        self.set_clock = lambda t: clock_now.__setitem__(0, t)
+        return reads
 
     @staticmethod
     def end(p):
@@ -251,27 +294,28 @@ class Run(L2Fixture):
             self.assertNotIn("Traceback", err)
 
     def test_status_shows_the_run_a_pause_and_the_end(self):
-        self.behave(sleep=9, err="claude started")
+        self.behave(hold="go", err="claude started")
         p, beat = self.start("--timeout", "100")
         with open(beat) as f:
             rec = json.load(f)
         self.assertEqual((rec["timeout_s"], rec["grace_s"], rec["ended_at"], rec["format"]),
                          (100.0, 30.0, None, "pai-headless-beat/1"))
         self.assertTrue(rec["err"].endswith(".err") and rec["output"].endswith(".jsonl"))
-        time.sleep(1.0)
-        before = time.time()
+        moved, _ = self.settled(rec)
+        self.assertGreater(moved, rec["started_at"])  # the stand-in's writes come after the start the record gives
+        # 1 s after claude last wrote: not quiet, and the times count from the run's start
+        reads = self.clock(moved + 1.0)
         h, _ = self.status()
-        after = time.time()
         b = h["beat"]
         self.assertTrue(h["running"] and b["ok"], b)
-        self.assertGreaterEqual(b["elapsed_s"], before - rec["started_at"] - 0.1)
-        self.assertLessEqual(b["elapsed_s"], after - rec["started_at"] + 0.1)
-        self.assertAlmostEqual(b["remaining_s"], 100 - b["elapsed_s"], delta=0.11)
-        self.assertLess(b["elapsed_s"], 1.0 + TOL + 2)
+        self.assertEqual(reads, [moved + 1.0])  # the status read the heartbeat once, on the test's clock
+        self.assertEqual(b["elapsed_s"], round(moved + 1.0 - rec["started_at"], 1))
+        self.assertEqual(b["remaining_s"], round(100 - (moved + 1.0 - rec["started_at"]), 1))
         self.assertFalse(b["quiet"])  # claude wrote to its .err a moment ago
+        self.assertEqual(b["last_activity_s"], 1.0)
         self.assertTrue(b["last_activity_s"] <= b["elapsed_s"] and b["last_activity_in"], b)
         # a pause: nothing moves for longer than quiet_after_s (2 s here)
-        time.sleep(2.6)
+        self.set_clock(moved + 2.6)
         h, _ = self.status()
         b = h["beat"]
         self.assertTrue(b["quiet"], b)
@@ -285,11 +329,13 @@ class Run(L2Fixture):
         os.makedirs(handoff, exist_ok=True)
         with open(os.path.join(handoff, "STATUS.md"), "w") as f:
             f.write("doing\n")
+        self.set_clock(os.stat(os.path.join(handoff, "STATUS.md")).st_mtime + 0.5)
         h, _ = self.status()
         self.assertFalse(h["beat"]["quiet"], h["beat"])
         self.assertEqual(h["beat"]["last_activity_in"], "STATUS.md")
         # the end
-        p.wait(timeout=30)
+        self.release()
+        p.wait(timeout=WAIT_S)
         h, out = self.status()
         self.assertFalse(h["running"])
         self.assertIsNone(h["beat"])
@@ -300,13 +346,17 @@ class Run(L2Fixture):
             self.assertIsNotNone(json.load(f)["ended_at"])
 
     def test_status_does_not_stop_a_quiet_run(self):
-        self.behave(sleep=5, err="x")
+        self.behave(hold="go", err="claude started")
         p, beat = self.start("--timeout", "100")
-        time.sleep(2.5)
+        with open(beat) as f:
+            self.settled(json.load(f))
+        # the real clock here: the status says QUIET once quiet_after_s (2 s) has gone by with nothing moving
+        self.until(lambda: self.status()[0]["beat"]["quiet"], "status never said QUIET")
         for _ in range(3):
             self.assertTrue(self.status()[0]["beat"]["quiet"])
         self.assertIsNone(p.poll(), "status ended the run")
-        p.wait(timeout=30)
+        self.release()
+        p.wait(timeout=WAIT_S)
         self.assertEqual(p.returncode, 0)
 
     def test_status_watch_reads_the_threshold_from_the_config_it_was_given(self):
@@ -342,7 +392,7 @@ class Run(L2Fixture):
         self.assertEqual([(c or {}).get("headless", {}).get("quiet_after_s") for c in seen], [7] * len(seen))
 
     def test_a_record_that_is_gone_or_broken_while_the_run_goes(self):
-        self.behave(sleep=5, err="x")
+        self.behave(hold="go", err="x")
         p, beat = self.start()
         for text in (None, "{broken"):
             if text is None:
@@ -357,7 +407,8 @@ class Run(L2Fixture):
             code, out, err = self.run_round("status", self.file)
             self.assertEqual(code, 0)
             self.assertIn("heartbeat unknown", out)
-        p.wait(timeout=30)
+        self.release()
+        p.wait(timeout=WAIT_S)
         self.assertEqual(p.returncode, 0)
 
     def test_a_record_that_cannot_be_written_does_not_stop_the_run(self):
