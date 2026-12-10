@@ -137,13 +137,21 @@ def default_config():
     """round.toml when neither PAI_ROUND_CONFIG nor PAI_ROUND_HOME says: ${XDG_CONFIG_HOME:-~/.config}/pai/round.toml,
     not expanded (messages show it as written). pai/config.py round_config_path and pai/initcfg.py paths agree
     (tests/test_round_config_xdg.py); a headless worker's XDG_CONFIG_HOME is a private empty folder (round_headless)."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    # Unset: the same string as before XDG was read, on every platform. The file itself is default_file().
+    return os.path.join(xdg, "pai", "round.toml") if xdg else "~/.config/pai/round.toml"
+
+
+def default_file():
+    """The file default_config() names, joined with the platform separator (as pai/config.py round_config_path
+    and pai/initcfg.py build it), so all three give the same path on Windows too."""
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join("~", ".config"), "pai", "round.toml")
 
 
 def config_path(explicit=None):
     h = round_home()
     return expand(explicit or os.environ.get("PAI_ROUND_CONFIG")
-                  or (os.path.join(h, "round.toml") if h else default_config()))
+                  or (os.path.join(h, "round.toml") if h else default_file()))
 
 
 def load_config(explicit=None):
