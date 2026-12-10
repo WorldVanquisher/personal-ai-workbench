@@ -442,7 +442,15 @@ pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--r
   similar wrappers whose options are not read are refused when a writer (`cp`, `tar`, `tee`, ...) stands behind them; the dashed git
   commands (`git-commit`, `git-archive`) are read as `git commit`, `git archive`. It refuses what it cannot read when a write target is involved, but an unknown program is not
   checked for where it writes. The body of a here-document with a quoted delimiter (`python3 - <<'E'`) that goes to a program that
-  is not a shell is data and is not read as shell; an unquoted delimiter (its `$(...)` runs) and a body for `bash`, `sh`, `eval`, `ssh` still are.
+  is not a shell is data and is not read as shell; with an unquoted delimiter only its `$(...)` and backticks (which the shell runs) are
+  checked as commands; a body for `bash`, `sh`, `eval`, `ssh` is still checked line by line.
+  Also allowed (PAIR10): `git worktree list` and `git config --get`/`--get-all`/`--get-regexp`/`--list`/`-l` (with `--global`,
+  `--show-origin`, `--name-only` and the like; `git config NAME VALUE`, `--add`, `--unset`, `--edit` stay refused); `.git` as the value
+  of an exclude option (`diff -x .git`, `--exclude=.git` of `diff`/`tar`/`rsync`, `grep --exclude-dir=.git`) or as an operand of a
+  program that only reads (`cat`, `ls`, `head`, `tail`, `stat`, `wc`, `file`, `find` without `-delete`/`-exec`, `sed` without `-i`),
+  not inside a command substitution; `git archive ... | tar -x [-f -] -C LITERAL` before a scratch-copy `git apply` (a `cd` below the
+  unpacked folder is not followed); in `A && W=/literal && cmd $W` the assignment holds for the rest of that `&&` chain (not after `;`,
+  `||`, `&`, nor in `if` or a subshell); `W=$PWD` holds the folder the guard tracked there (literal `cd` steps; otherwise not trusted).
 - A lane without a LANES.toml definition still gets `--add-dir` for its handoff and work folders (those that exist).
 - For a lane defined in LANES.toml (R7): each of its `add_dirs` that exists is passed as `claude --add-dir DIR`
   (default: the lane's handoff and work folders), so the worker can write its handoff without a "Read outside the
