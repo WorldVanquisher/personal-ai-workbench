@@ -55,7 +55,12 @@ READ_ONLY_GIT = {
     "diff-index", "merge-base", "name-rev", "whatchanged", "rev-list", "help", "version",
 }
 # Global git options that are safe and take no value / take one value.
-SAFE_GIT_FLAGS = {"--no-pager", "-P", "--paginate", "-p", "--no-optional-locks", "--literal-pathspecs"}
+SAFE_GIT_FLAGS = {"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"}
+# H2: a pager is a program git runs (`-p`/`--paginate`, GIT_PAGER, PAGER). `git -p` is refused; a command that names GIT_PAGER or
+# PAGER makes every git in it a write, except the plain `GIT_PAGER=cat` / `PAGER=cat` / an empty value (no pager).
+PAGER_FLAGS = ("-p", "--paginate")
+PAGER_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_)?PAGER(?![A-Za-z0-9_])")
+PAGER_HARMLESS_RE = re.compile(r"=(?:cat|'cat'|\"cat\"|''|\"\")?(?=$|[\s;&|)])")
 SAFE_GIT_FLAGS_WITH_VALUE = {"-C"}
 # Global options that can run arbitrary programs or redirect git elsewhere.
 DANGEROUS_GIT_FLAGS = ("-c", "--config-env", "--exec-path", "--git-dir", "--work-tree", "--namespace")
@@ -86,6 +91,8 @@ def check_git_args(args, env_assigned=False):
         if a in SAFE_GIT_FLAGS:
             i += 1
             continue
+        if a in PAGER_FLAGS:
+            return "git %s runs a pager, a program of the environment; use --no-pager or nothing" % a
         if a in SAFE_GIT_FLAGS_WITH_VALUE:
             i += 2
             continue
@@ -187,6 +194,12 @@ def _dollar_assign_hole(text):
         if not words or os.path.basename(words[0]) not in DOLLAR_ASSIGN_TEXT_PROGS:
             return True
     return False
+
+
+def _pager_set(command, bare):
+    """H2: True when the command names GIT_PAGER or PAGER other than as `NAME=cat` or `NAME=` (no pager). Looked for in the text
+    as written (`GIT_PAGER=cat\\;touch x` is the value `cat;touch x`) and without quotes and backslashes (`GIT_"PAGER"=x`)."""
+    return any(not PAGER_HARMLESS_RE.match(t, m.end()) for t in (command, bare) for m in PAGER_NAME_RE.finditer(t))
 
 
 def _git_env_hole(command, bare):
@@ -473,7 +486,20 @@ SED_SIMPLE = set("pdnNqQl=gGhHxzPDF{}")
 
 
 def _sed_script_reads(sc):
+    ok, files, runs = _sed_scan(sc)
+    return ok and not files and not runs
+
+
+def _sed_scan(sc, joined=False):
+    """(OK, FILES, RUNS) of one sed script: OK is False when the small reader does not understand it; FILES the files of the
+    `w`/`W` commands and of the w flag of `s` (to the end of the line); RUNS when it has the `e` command or the e flag of `s`
+    (H3). JOINED: the newlines of the command were turned into ` ; ` (write_targets): that ends a line here too."""
     i, n = 0, len(sc)
+
+    def eol(i):  # the index of the end of the line that holds i
+        while i < n and sc[i] != "\n" and not (joined and sc.startswith(" ; ", i)):
+            i += 1
+        return i
 
     def regex(i, d):  # i is just after the delimiter: the index after the closing one, or None
         while i < n:
@@ -486,6 +512,7 @@ def _sed_script_reads(sc):
             else:
                 i += 1
         return None
+    files, runs = [], False
     while i < n:
         c = sc[i]
         if c in " \t\n;":
@@ -497,7 +524,7 @@ def _sed_script_reads(sc):
             d = sc[i + 1] if sc[i] == "\\" and i + 1 < n else "/"
             i = regex(i + (2 if sc[i] == "\\" else 1), d)
             if i is None:
-                return False
+                return False, files, runs
             while i < n and sc[i] in "IM,!$0123456789~+ ":
                 i += 1
             continue  # a second address or the command follows
@@ -509,25 +536,104 @@ def _sed_script_reads(sc):
             continue
         if c in "sy":
             if i >= n or sc[i] in "\\\n":
-                return False
+                return False, files, runs
             d = sc[i]
             i = regex(i + 1, d)
             i = regex(i, d) if i is not None else None
             if i is None:
-                return False
+                return False, files, runs
             flags = ""
-            while i < n and sc[i] not in ";\n}":
+            while i < n and sc[i] not in ";\n}" and not (joined and sc.startswith(" ; ", i)):
+                if c == "s" and sc[i] == "w":  # the w flag: the file name is the rest of the line
+                    j = eol(i + 1)
+                    files.append(sc[i + 1:j].strip())
+                    i = j
+                    break
                 flags += sc[i]
                 i += 1
-            if c == "s" and set(flags) & set("wWe"):
-                return False
+            if c == "s" and "e" in flags:
+                runs = True
+            elif c == "s" and set(flags) - set("gpiImM0123456789 \t"):
+                return False, files, runs
             continue
-        if c in "aicrRbtT:#":  # text, a file to read, a label or a comment: the rest of the line
-            while i < n and sc[i] != "\n" and not (c in "btT" and sc[i] == ";"):
+        if c in "wW":
+            j = eol(i)
+            files.append(sc[i:j].strip())
+            i = j
+            continue
+        if c == "e":  # runs the rest of the line, or the pattern space, as a command
+            runs = True
+            i = eol(i)
+            continue
+        if c in "aicrR#":  # text, a file to read or a comment: the rest of the line
+            i = eol(i)
+            continue
+        if c in "btT:":  # a label: to `;` or the end of the line (GNU)
+            while i < n and sc[i] not in ";\n" and not (joined and sc.startswith(" ; ", i)):
                 i += 1
             continue
-        return False  # w, W, e, v and anything unknown
-    return True
+        return False, files, runs  # v and anything unknown
+    return True, files, runs
+
+
+def _sed_scripts(words):
+    """The scripts of `sed WORDS`, or None when sed reads one from a file (-f/--file) the guard cannot see."""
+    scripts, i, explicit = [], 1, False
+    while i < len(words):
+        w = words[i]
+        if w in ("--expression", "-e"):
+            explicit = True
+            scripts.append(words[i + 1] if i + 1 < len(words) else "")
+            i += 2
+            continue
+        name, eq, val = w.partition("=")
+        if w.startswith("--") and len(name) >= 3 and "--expression".startswith(name):  # GNU takes `--e` for --expression
+            explicit = True
+            if eq:
+                scripts.append(val)
+            else:
+                scripts.append(words[i + 1] if i + 1 < len(words) else "")
+                i += 1
+        elif w.startswith("--") and len(name) >= 4 and "--file".startswith(name):
+            return None
+        elif w in ("-l", "--line-length"):
+            i += 1
+        elif w.startswith("-") and not w.startswith("--") and len(w) > 1:
+            for k, ch in enumerate(w[1:], 1):  # a cluster: -ne SCRIPT, -nf FILE, -i.bak (the rest is the suffix)
+                if ch == "f":
+                    return None
+                if ch == "e":
+                    explicit = True
+                    rest = w[k + 1:]
+                    if rest:
+                        scripts.append(rest)
+                    else:
+                        scripts.append(words[i + 1] if i + 1 < len(words) else "")
+                        i += 1
+                    break
+                if ch in "il":
+                    break
+        i += 1
+    if not explicit:
+        scripts = [w for w in words[1:] if not w.startswith("-")][:1]
+    return scripts
+
+
+def _sed_writes(words, joined=False):
+    """(FILES, RUNS, KNOWN) of `sed WORDS`: the files its scripts write, whether one runs a program, and False when a script
+    is read from a file or not understood (H3). `--sandbox` turns w, e and r off."""
+    if "--sandbox" in words:
+        return [], False, True
+    scripts = _sed_scripts(words)
+    if scripts is None:
+        return [], False, False
+    files, runs, known = [], False, True
+    for sc in scripts:
+        ok, f, r = _sed_scan(sc, joined)
+        files += f
+        runs = runs or r
+        known = known and ok
+    return files, runs, known
 
 
 def _segment(toks, idx):
@@ -691,7 +797,7 @@ def _strip_data_heredocs(command):
     return "\n".join(out)
 
 
-def check_command(command, depth=0, git_env=False, apply_ok=None):
+def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False):
     """Return None if the shell command is allowed, else a reason. GIT_ENV: the whole command has a GIT_* assignment (set at
     depth 0, passed on to the strings that are shell code)."""
     if depth > TEXT_LIMIT_DEPTH:
@@ -700,6 +806,7 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
         command = _strip_data_heredocs(_join_continuations(command))
         bare = re.sub(r"[\\'\"]", "", command)  # `sou''rce f`, `B"ASH_ENV=f"`: the keywords hide behind quotes too
         git_env = bool(GIT_ASSIGN_RE.search(bare) or _git_env_hole(command, bare))
+        pager = _pager_set(command, bare)
     toks = _tokens(command)
     programs = set()
     dot_git = False
@@ -710,6 +817,12 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
         tok = _clean(raw)
         base = os.path.basename(tok)
         if at_start and not _is_op(raw) and "=" not in raw.split("/")[0]:
+            if base == "sed":  # H3: `w FILE` / `s///w FILE` into .git, and `e` (runs a program)
+                files, runs, _ = _sed_writes(_strip_prefix(_segment(toks, idx)))
+                if runs:
+                    return "sed's e command (or the e flag of s) runs a program; not allowed"
+                if any(touches_dot_git(f) for f in files):
+                    return "commands may not write into the .git directory"
             if base != "sed" or not _sed_reads(_strip_prefix(_segment(toks, idx))):
                 programs.add(base)  # sed counts as a writer unless it surely only prints (_sed_reads)
             at_start = False
@@ -728,6 +841,9 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
                     break
                 args.append(_clean(nxt) if nxt.startswith("`") else nxt.rstrip("`"))
             reason = check_git_args(args, git_env)
+            if not reason and pager:
+                reason = ("this command sets GIT_PAGER or PAGER: git runs that program, so no git command is read-only here "
+                          "(GIT_PAGER=cat, or --no-pager, is fine)")
             if reason and apply_ok and depth == 0 and not git_env and not dashed and args[:1] == ["apply"] and tuple(args) in apply_ok():
                 reason = None  # a `git apply` in a scratch copy that is no git repository (scratch_applies)
             if reason:
@@ -752,13 +868,13 @@ def check_command(command, depth=0, git_env=False, apply_ok=None):
             or "`" in raw or "$(" in raw or prev == "("
         )
         if runs_code and " " in raw and not _is_op(raw):
-            reason = check_command(raw.replace("`", " ").replace("$(", " ( "), depth + 1, git_env)
+            reason = check_command(raw.replace("`", " ").replace("$(", " ( "), depth + 1, git_env, pager=pager)
             if reason:
                 return reason
         prev = raw
     if dot_git:
         risky = programs & WRITERS or (
-            "find" in programs and any(t in ("-delete", "-exec", "-execdir") for t in toks))
+            "find" in programs and any(t in FIND_ACTIONS for t in toks))
         if risky:
             return "commands that modify files may not touch the .git directory"
     return None
@@ -1166,14 +1282,18 @@ def _chain_end(items, k):
 
 def _tracked_cwd(items, k, text, cwd):
     """G5, `W=$PWD`: the folder the shell is in at items[k], as the write check follows it: the start folder CWD and the top-level
-    `cd LITERAL` steps before it (not followed by `||`, `|` or `&`). None when any step cannot be followed: a cd with a
-    variable, `-`, `~-`/`~+`, CDPATH in the command, no operand or two, pushd/popd, a cd inside a group, loop or if."""
+    `cd LITERAL` steps before it, each joined to the assignment by `&&` only (H1: after `cd X;` or a newline the cd may have
+    failed and $PWD is still the folder the shell was in). None when any step cannot be followed: a cd with a variable, `-`,
+    `~-`/`~+`, CDPATH in the command, no operand or two, pushd/popd, a cd inside a group, loop or if, any operator other
+    than `&&` between a cd and the assignment."""
     if not cwd or re.search(r"\bCDPATH\b|\b(?:pushd|popd)\b", text):
         return None
-    here, depth, cmd_pos = cwd, 0, True
+    here, depth, cmd_pos, cd_seen = cwd, 0, True, False
     for j in range(k):
         kind, t = items[j][0], items[j][1]
         if kind == "op":
+            if cd_seen and t != "&&":
+                return None  # H1: `cd X; W=$PWD`, `cd X && y; W=$PWD`: the cd may have failed
             if t in ("(", ")"):
                 depth += 1 if t == "(" else -1
             cmd_pos = True
@@ -1193,9 +1313,10 @@ def _tracked_cwd(items, k, text, cwd):
                 m += 1
             after = items[m][1] if m < len(items) and items[m][0] == "op" else ";"
             ops = [o for o in ops if o != "--"]
-            if len(ops) != 1 or after not in (";", "&&") or set(ops[0]) & VAR_VALUE_BAD or CD_UNTRACKED(ops[0], text):
+            if len(ops) != 1 or after != "&&" or set(ops[0]) & VAR_VALUE_BAD or CD_UNTRACKED(ops[0], text):
                 return None
             here = os.path.normpath(os.path.join(here, ops[0]))
+            cd_seen = True
         cmd_pos = cmd_pos and t in ("then", "do", "else", "elif", "!", "time", "if", "while", "until", "{")
     return here
 
@@ -1459,6 +1580,31 @@ def _expand_env_s(words):
     return words
 
 
+FIND_FILE_ACTIONS = ("-fprint", "-fprint0", "-fprintf", "-fls")
+
+
+def _output_targets(words, prog):
+    """H3: the file of `diff --output=F` (any abbreviation down to --ou), `sdiff -o F` / `--output`, and of git's
+    `--output=F` (diff, log, show, format-patch...: git takes only the full name there)."""
+    out, i = [], 1
+    while i < len(words):
+        w = words[i]
+        name, eq, val = w.partition("=")
+        if (name == "--output" if prog == "git" else (name.startswith("--ou") and "--output".startswith(name))):
+            if eq:
+                out.append(val)
+            else:
+                out.append(words[i + 1] if i + 1 < len(words) else "")
+                i += 1
+        elif prog == "sdiff" and w.startswith("-o") and not w.startswith("--"):
+            out.append(w[2:] if len(w) > 2 else (words[i + 1] if i + 1 < len(words) else ""))
+            i += 0 if len(w) > 2 else 1
+        elif w == "--":
+            break
+        i += 1
+    return out
+
+
 def write_targets(command, _depth=0, _stripped=False):
     """Every path a shell command writes to, as written (relative paths unresolved), plus the
     `cd` steps in between as ("cd", DIR) tuples. None when the command cannot be parsed."""
@@ -1499,9 +1645,13 @@ def write_targets(command, _depth=0, _stripped=False):
             if rest and (os.path.basename(rest[0]) in ALL_OPERANDS | LAST_OPERAND | {"tee", "dd", "truncate", "sed"}):
                 out.append("$(xargs %s)" % os.path.basename(rest[0]))
             continue
-        if prog == "find" and any(w in ("-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls") for w in words):
+        if prog == "find":  # H3: -fprint/-fprint0/-fprintf/-fls FILE write FILE
+            out.extend(words[k + 1] if k + 1 < len(words) else "" for k, w in enumerate(words) if w in FIND_FILE_ACTIONS)
+        if prog == "find" and any(w in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for w in words):
             out.append("$(find %s)" % " ".join(words[1:3]))  # matched files are only known at run time
             continue
+        if prog in ("diff", "sdiff") or (prog == "git" and "archive" not in words):
+            out.extend(_output_targets(words, prog))
         if prog.startswith("git-") and prog[4:] in GIT_DASHED:
             words = ["git", prog[4:]] + words[1:]
             prog = "git"
@@ -1523,6 +1673,10 @@ def write_targets(command, _depth=0, _stripped=False):
             out.extend(_operands(words, prog))
         elif prog == "sed":
             out.extend(_sed_targets(words))
+            files, runs, known = _sed_writes(words, joined=True)  # H3: w FILE, s///w FILE; a script the guard cannot read
+            out.extend(files)
+            if runs or not known:
+                out.append("$(sed)")
         elif prog == "dd":
             out.extend(w[3:] for w in words[1:] if w.startswith("of="))
         elif prog in ("cp", "mv"):
