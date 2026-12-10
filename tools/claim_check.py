@@ -522,16 +522,22 @@ def import_error_note(tail, new):
     to append ('' when there is none). NEW: the product files the parent does not have. unittest's loader prints
     "ImportError: Failed to import test module" for every kind, so the kind is read from the error under it: a module
     that is missing is called a new product file only when it is one of NEW (pkg.mod: pkg/mod.py or
-    pkg/mod/__init__.py); a name that cannot be imported from a module that is there is said to be just that."""
+    pkg/mod/__init__.py), also when it is imported as a name (`from pkg import mod` says "cannot import name 'mod'
+    from 'pkg'"); a name that cannot be imported from a module that is there is said to be just that."""
+    def is_new(dotted):
+        stem = dotted.replace(".", "/")
+        files = (stem + ".py", stem + "/__init__.py")
+        return any(p in files or p.endswith(tuple("/" + f for f in files)) for p in new)
+
     m = re.search(r"ModuleNotFoundError: No module named '([\w.]+)'", tail)
     if m:
-        stem = m.group(1).replace(".", "/")
-        files = (stem + ".py", stem + "/__init__.py")
-        if any(p in files or p.endswith(tuple("/" + f for f in files)) for p in new):
+        if is_new(m.group(1)):
             return " (an import error: the product file is new in this commit)"
         return " (an import error: no module named '%s')" % m.group(1)
     m = re.search(r"cannot import name '(\w+)'(?: from '([\w.]+)')?", tail)
     if m:
+        if m.group(2) and is_new(m.group(2) + "." + m.group(1)):
+            return " (an import error: the product file is new in this commit)"
         return " (an import error: cannot import name '%s'%s: the name is not in the parent's version)" % (
             m.group(1), " from " + m.group(2) if m.group(2) else "")
     if re.search(r"ImportError|ModuleNotFoundError", tail):

@@ -451,6 +451,26 @@ class ReviewGaps(Repo):
                          "version)")
         self.assertEqual(cc.import_error_note(loader + "ImportError: something else\n", []), " (an import error)")
         self.assertEqual(cc.import_error_note("AssertionError: 1 != 2\n", ["extra.py"]), "")
+        # `from pkg import mod` with pkg/mod.py new: Python says "cannot import name", but the file is what is new
+        sub = loader + "ImportError: cannot import name 'mod' from 'pkg' (/opt/copy/pkg/__init__.py)\n"
+        self.assertEqual(cc.import_error_note(sub, ["pkg/mod.py"]),
+                         " (an import error: the product file is new in this commit)")
+        self.assertEqual(cc.import_error_note(sub, ["pkg/__init__.py"]),
+                         " (an import error: cannot import name 'mod' from pkg: the name is not in the parent's "
+                         "version)")
+
+    def test_a_new_module_imported_from_its_package_is_said_to_be_a_new_product_file(self):
+        # from pkg import core, pkg/core.py new in the commit (the `from pai import handoff` form of this repo's tests)
+        os.makedirs(os.path.join(self.repo, "pkg"))
+        base = self.commit("base", **{"calc.py": CALC, "test_calc.py": GUARD, "pkg/base.py": "B = 1\n"})
+        newtest = ("import unittest\nfrom pkg import core\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n"
+                   "        self.assertEqual(core.one(), 1)\n")
+        self.commit("feat: core", **{"pkg/core.py": "def one():\n    return 1\n", "test_core.py": newtest})
+        _, res = self.check(base)
+        self.assertEqual(res[0]["verdict"], "verified", res)
+        notes = [d for d in res[0]["details"] if "put back to the parent's version the tests fail" in d]
+        self.assertTrue(notes and "an import error: the product file is new in this commit" in notes[0], res)
+        self.assertNotIn("the name is not in the parent's version", json.dumps(res))
 
     def test_a_root_commit_has_nothing_to_compare_with(self):  # E23
         self.commit("root", **{"calc.py": CALC, "test_calc.py": GUARD})
