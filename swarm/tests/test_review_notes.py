@@ -30,6 +30,20 @@ def tree_hash(d):
     return h.hexdigest()
 
 
+class Unquote(unittest.TestCase):
+    """review_notes._unquote: the `quote` line of a note is a JSON string; a hand-written plain one is kept."""
+
+    def test_json_is_decoded_plain_or_broken_text_kept_and_empty_is_none(self):
+        u = review_notes._unquote
+        self.assertEqual(u('"says \\"no\\"\\nthen stops"'), 'says "no"\nthen stops')
+        self.assertEqual(u('"\\u00e9t\\u00e9"'), "\u00e9t\u00e9")
+        self.assertEqual(u("a plain quote, written by hand"), "a plain quote, written by hand")
+        self.assertEqual(u('"never closed'), '"never closed')  # not JSON: taken as it is, no error
+        self.assertEqual(u('plain "with" quotes inside'), 'plain "with" quotes inside')
+        self.assertIsNone(u(None))
+        self.assertIsNone(u(""))
+
+
 class Notes(Base):
     def setUp(self):
         super().setUp()
