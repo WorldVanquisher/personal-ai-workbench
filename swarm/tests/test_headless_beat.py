@@ -1,6 +1,6 @@
 """NIGHT-20261207 Z2: the heartbeat of a headless run. `pai round status` shows how long a running headless run has gone,
 how much of its --timeout is left and how long ago anything moved, and says QUIET after `[headless] quiet_after_s`.
-A display only. Stand-in claude from test_round_headless; no model, no network.
+A display only. Stand-in claude from test_round_headless (with the hold of test_round_wait); no model, no network.
 
 The Run tests do not race fixed sleeps (PAIR17 beatquiet): the stand-in is held until the test releases it (the
 {"hold": NAME} of test_round_wait), so a run cannot end before the test is done with it however loaded the machine is,
@@ -319,7 +319,8 @@ class Run(L2Fixture):
         h, _ = self.status()
         b = h["beat"]
         self.assertTrue(b["quiet"], b)
-        self.assertGreaterEqual(b["last_activity_s"], 2.0)
+        self.assertEqual(reads[-1], moved + 2.6)  # read on the test's clock, as above
+        self.assertEqual(b["last_activity_s"], 2.6)  # the clock is set, so the pause is exact (it was >= 2.0)
         self.assertLessEqual(b["last_activity_s"], b["elapsed_s"] + 0.1)
         code, out, err = self.run_round("status", self.file)
         self.assertIn("QUIET ", out)
