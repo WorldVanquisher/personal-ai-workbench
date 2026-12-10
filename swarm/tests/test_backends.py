@@ -87,6 +87,21 @@ class Contract(unittest.TestCase):
         self.assertEqual(rc.agent_mismatch(w, {"branch": "b", "note": "n"}), [], "a lane record without agent fields "
                                                                                    "is a Claude lane")
 
+    def test_effort_problem_accepts_only_the_adapters_own_levels(self):
+        claude, codex = agents.get("claude"), agents.get("codex")
+        for ad in (claude, codex):
+            self.assertIsNone(ad.effort_problem(None), "no effort set is never a problem")
+            for e in ad.efforts:
+                self.assertIsNone(ad.effort_problem(e), (ad.name, e))
+        msg = claude.effort_problem("minimal")  # a Codex level, not a Claude one
+        self.assertIn("does not take reasoning effort 'minimal'", msg)
+        self.assertIn("(it takes: %s)" % ", ".join(claude.efforts), msg)
+        self.assertIn("nothing is changed to another value", msg)
+        self.assertIn("'xhigh'", codex.effort_problem("xhigh"))  # and the other way round
+        plain = types.SimpleNamespace(name="plain", efforts=())  # an adapter with no effort control at all
+        self.assertEqual(agents.Adapter.effort_problem(plain, "high"), "plain has no reasoning-effort control in pai")
+        self.assertIsNone(agents.Adapter.effort_problem(plain, None))
+
 
 @helpers.needs_tmux
 @needs_311
