@@ -69,6 +69,113 @@ class Gaps(unittest.TestCase):
         self.assertEqual(round_wait.handoff_gaps(self.h), [])
 
 
+class FullWidth(unittest.TestCase):
+    """PAIR13-20261210 handoffcjk: the five false INCOMPLETEs of 12-10 (full-width punctuation read as part of a path; a
+    review lane's patch in proposals/) are not gaps, and a file that is really missing still is."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = os.path.join(self.tmp.name, "lane")
+        os.makedirs(self.h)
+
+    def files(self, *rels):
+        for rel in rels:
+            put(self.h, rel)
+
+    def test_hxminor_a_full_width_bracket_and_list_comma_end_the_path(self):
+        self.files("patches/1.patch", "patches/2.patch", "commit-messages/1.txt", "commit-messages/2.txt")
+        put(self.h, "NEXT-PR.md", "## Commit 1 — patches/1.patch\n"
+                                  "Message: commit-messages/1.txt（标题 `claim_check: word a missing module`）\n"
+                                  "## Commit 2 — patches/2.patch\n"
+                                  "Message: commit-messages/2.txt（标题 `full_checks: a step also starts`）\n")
+        put(self.h, "RESULTS.md", "- worker 没有 commit；改动在 worktree 里，也在 patches/1.patch、patches/2.patch。\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+        self.assertEqual(round_wait.handoff_gaps(self.h), [])
+
+    def test_refmulti_a_closing_full_width_bracket_ends_the_path(self):
+        self.files("patches/1.patch", "patches/2.patch", "commit-messages/1.txt", "commit-messages/2.txt")
+        put(self.h, "RESULTS.md", "| P10-RFM-002 | done（`--full` 命令行开关待 owner 合 patches/2.patch） | evidence/x.txt |\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+
+    def test_every_full_width_mark_and_curly_quote_ends_a_path(self):
+        self.files("patches/1.patch", "commit-messages/1.txt", "proposals/说明.md")
+        marks = "（）、。，；：「」『』《》！？【】〈〉“”‘’　"
+        put(self.h, "RESULTS.md", "".join("见 patches/1.patch%s和 proposals/说明.md%s\n" % (m, m) for m in marks))
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+        for m in marks:
+            put(self.h, "RESULTS.md", "见 patches/9.patch%s其余\n" % m)
+            self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/9.patch missing (named in RESULTS.md)"], repr(m))
+        os.remove(os.path.join(self.h, "RESULTS.md"))
+        put(self.h, "NEXT-PR.md", "“patches/7.patch”、「proposals/缺的.md」\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/7.patch missing (named in NEXT-PR.md)",
+                                                          "proposals/缺的.md missing (named in NEXT-PR.md)"])
+
+    def test_han_glued_after_the_extension_is_prose_and_a_pattern_is_not_a_name(self):
+        self.files("patches/1.patch", "commit-messages/1.txt", "proposals/说明.md", "proposals/a.b说明.md")
+        put(self.h, "RESULTS.md", "也在 patches/1.patch里，见 proposals/说明.md 和 proposals/a.b说明.md；"
+                                  "命名 proposals/N-*.patch、proposals/4-…patch。\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+        put(self.h, "RESULTS.md", "也在 patches/2.patch里说明\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/2.patch missing (named in RESULTS.md)"])
+
+    def test_flh_web4rev_a_review_lanes_patch_in_proposals(self):
+        self.files("REVIEW.md", "RESULTS.md", "commit-messages/1.txt", "proposals/4-unitcorrections-settled.patch",
+                   "proposals/4-unitcorrections-settled.md")
+        put(self.h, "NEXT-PR.md", "可选：打 `proposals/4-unitcorrections-settled.patch`，并入 commit 1：\n"
+                                  "commit message（见 `commit-messages/1.txt`）。\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), [])
+
+    def test_hxminorrev_a_review_lanes_numbered_patch_in_proposals(self):
+        self.files("REVIEW.md", "commit-messages/3.txt", "proposals/3-claim-check-new-submodule.patch",
+                   "proposals/3-claim-check-new-submodule.md")
+        put(self.h, "NEXT-PR.md", "    patch -p1 < proposals/3-claim-check-new-submodule.patch\nMessage：`commit-messages/3.txt`。\n")
+        put(self.h, "RESULTS.md", "补丁 `proposals/3-claim-check-new-submodule.patch` 带测试，建议一起收（待你定）。\n")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+
+    def test_a_work_lanes_message_pairs_with_a_proposal_of_the_same_prefix(self):
+        self.files("commit-messages/3.txt", "proposals/3-xxx.patch", "commit-messages/review-1.txt", "proposals/review-1.patch")
+        self.assertEqual(round_wait.handoff_check(self.h), ([], []))
+
+    def test_a_prefix_is_the_whole_number(self):
+        self.files("commit-messages/3.txt", "proposals/31-xxx.patch", "proposals/3x.patch")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/3.patch missing (commit-messages/3.txt is there)"])
+
+    def test_a_work_lane_still_reports_what_is_really_missing(self):
+        self.files("patches/1.patch", "commit-messages/1.txt", "commit-messages/2.txt")
+        put(self.h, "RESULTS.md", "改动在 patches/1.patch、patches/3.patch。说明见 proposals/gone.md（待定）\n")
+        put(self.h, "NEXT-PR.md", "Message: commit-messages/4.txt（标题 `x`）\n")
+        self.assertEqual(round_wait.handoff_gaps(self.h), [
+            "patches/2.patch missing (commit-messages/2.txt is there)",
+            "commit-messages/4.txt missing (named in NEXT-PR.md)",
+            "patches/3.patch missing (named in RESULTS.md)", "proposals/gone.md missing (named in RESULTS.md)"])
+
+    def test_a_review_lane_still_reports_a_named_file_that_is_missing(self):
+        self.files("REVIEW.md", "proposals/2-fix.patch")
+        put(self.h, "NEXT-PR.md", "打 `proposals/2-fix.patch` 和 proposals/3-gone.patch（可选）\n")
+        gaps, hints = round_wait.handoff_check(self.h)
+        self.assertEqual(gaps, ["proposals/3-gone.patch missing (named in NEXT-PR.md)"])
+        self.assertEqual(hints, ["proposals/2-fix.patch has no proposals/2-fix.md and no commit-messages/2-fix.txt or 2.txt"])
+
+    def test_a_review_lanes_unpaired_files_are_hints_not_gaps(self):
+        self.files("REVIEW.md", "commit-messages/5.txt", "patches/6.patch")
+        gaps, hints = round_wait.handoff_check(self.h)
+        self.assertEqual(gaps, [])
+        self.assertEqual(hints, ["commit-messages/6.txt missing (patches/6.patch is there)",
+                                 "commit-messages/5.txt has no patch (no patches/5.patch, no proposals/5.patch or 5-*.patch)"])
+
+    def test_a_review_lane_without_review_md_is_checked_as_a_work_lane(self):
+        self.files("commit-messages/1.txt", "proposals/4-x.patch")
+        self.assertEqual(round_wait.handoff_gaps(self.h), ["patches/1.patch missing (commit-messages/1.txt is there)"])
+
+    def test_hints_are_note_lines_that_leave_the_flag_alone(self):
+        self.files("DONE", "REVIEW.md", "commit-messages/5.txt")
+        lines, ok, incomplete = round_wait.full_summary({}, {"name": "rev", "handoff_dir": self.h})
+        self.assertFalse(incomplete)
+        self.assertIn("  handoff  note: commit-messages/5.txt has no patch (no patches/5.patch, no proposals/5.patch or 5-*.patch)", lines)
+        self.assertFalse(any("INCOMPLETE" in x for x in lines), lines)
+
+
 class EndToEnd(trw.Wait):
     """The stand-in claude of test_round_wait; only the tests below run (the inherited ones are switched off)."""
 

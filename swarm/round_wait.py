@@ -22,7 +22,10 @@ here-document also shows every line that runs outside the body (each cut at 300 
 When a lane's DONE is there, its handoff folder is checked: patches/N.patch and commit-messages/N.txt pair up, and every
 patches/, commit-messages/ and proposals/ file that NEXT-PR.md or RESULTS.md names is there. A gap is one line,
 `handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)`; it changes the exit code (to 1) only with
---strict-handoff.
+--strict-handoff. A name ends at full-width punctuation and curly quotes too, and at Han right after its extension.
+commit-messages/N.txt also pairs with proposals/N.patch or proposals/N-*.patch. In a review lane (REVIEW.md is there)
+an unpaired patch or message, and a proposals/*.patch with no .md and no commit message, are `handoff  note:` lines,
+never INCOMPLETE.
 """
 import json
 import os
@@ -102,7 +105,12 @@ SHOW_COMMAND = 300  # characters of a refused command in --refusals
 LISTED_GAPS = 10
 _NAMED = re.compile(r"(?:^|(?<=/))(?:patches|commit-messages|proposals)/[^/\s]")
 # a name that goes on with `<` is a placeholder (`proposals/AGENTS-<topic>.patch`): not a name; the whole token is skipped
-_TOKENS = re.compile(r"[^\s*`'\"()\[\]<>,;|]+")
+# full-width punctuation (（）、。，；：「」『』《》！？【】 and the rest of the CJK symbols and full-width forms blocks) and the
+# curly quotes “”‘’ end a name as ASCII punctuation does: `commit-messages/1.txt（标题` names commit-messages/1.txt
+_FULL_WIDTH = "\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2018-\u201f"
+_TOKENS = re.compile(r"[^\s*`'\"()\[\]<>,;|" + _FULL_WIDTH + "]+")
+# Han or Hangul right after an extension, with no further dot: prose, not the name (`patches/1.patch里`)
+_CJK_AFTER_EXT = re.compile(r"^(.*\.[A-Za-z0-9]+)[\u2e80-\u9fff\uac00-\ud7af\U00020000-\U0002fa1f][^./]*$")
 _PLACEHOLDER = re.compile(r"^(?:N+|n|X+|x+|\d*\.\.\.|…)$")
 
 
@@ -196,10 +204,24 @@ def refusal_lines(ln, ev, full=False):
 
 def handoff_gaps(handoff_dir):
     """["commit-messages/1.txt missing (named in NEXT-PR.md)", ...]: what the handoff folder lacks. [] when it is whole."""
-    gaps, seen = [], set()
+    return handoff_check(handoff_dir)[0]
+
+
+def handoff_check(handoff_dir):
+    """(gaps, hints). gaps: what the handoff folder lacks ([] when it is whole). hints: what is worth a look but is not a gap.
+
+    commit-messages/N.txt pairs with patches/N.patch or with proposals/N.patch or proposals/N-*.patch (also N_*, N.*).
+    A review lane (REVIEW.md is there) keeps its patches in proposals/: there an unpaired patch or message, and a
+    proposals/*.patch with neither a .md beside it nor a commit message, are hints. Files that NEXT-PR.md or RESULTS.md
+    name are gaps in every lane."""
+    gaps, hints, seen = [], [], set()
+    review = os.path.isfile(os.path.join(handoff_dir, "REVIEW.md"))
+
+    def there(rel):
+        return os.path.exists(os.path.join(handoff_dir, rel))
 
     def need(rel, why):
-        if rel not in seen and not os.path.exists(os.path.join(handoff_dir, rel)):
+        if rel not in seen and not there(rel):
             gaps.append("%s missing (%s)" % (rel, why))
         seen.add(rel)
 
@@ -212,11 +234,28 @@ def handoff_gaps(handoff_dir):
             gaps.append("%s/ cannot be read (%s)" % (sub, e.strerror or e))
             return []
 
-    patches, msgs = listing("patches", r"(\d+)\.patch"), listing("commit-messages", r"(\d+)\.txt")
+    patches, msgs = listing("patches", r"(\d+)\.patch"), listing("commit-messages", r"(.+)\.txt")
+    props = listing("proposals", r"(.+)\.patch")
     for n in patches:
-        need("commit-messages/%s.txt" % n, "patches/%s.patch is there" % n)
+        if review:
+            if not there("commit-messages/%s.txt" % n):
+                hints.append("commit-messages/%s.txt missing (patches/%s.patch is there)" % (n, n))
+        else:
+            need("commit-messages/%s.txt" % n, "patches/%s.patch is there" % n)
     for n in msgs:
-        need("patches/%s.patch" % n, "commit-messages/%s.txt is there" % n)
+        if there("patches/%s.patch" % n) or any(p == n or re.match(re.escape(n) + r"[-_.]", p) for p in props):
+            continue
+        if n.isdigit() and not review:
+            need("patches/%s.patch" % n, "commit-messages/%s.txt is there" % n)
+        else:
+            hints.append("commit-messages/%s.txt has no patch (no patches/%s.patch, no proposals/%s.patch or %s-*.patch)"
+                         % (n, n, n, n))
+    for p in props if review else ():
+        num = re.match(r"(\d+)[-_.]", p)
+        if there("proposals/%s.md" % p) or there("commit-messages/%s.txt" % p) or (num and there("commit-messages/%s.txt" % num.group(1))):
+            continue
+        hints.append("proposals/%s.patch has no proposals/%s.md and no commit-messages/%s.txt%s"
+                     % (p, p, p, " or %s.txt" % num.group(1) if num else ""))
     for doc in ("NEXT-PR.md", "RESULTS.md"):
         try:
             with open(os.path.join(handoff_dir, doc), encoding="utf-8", errors="replace") as f:
@@ -229,16 +268,17 @@ def handoff_gaps(handoff_dir):
         for t in _TOKENS.finditer(text):
             tok = t.group(0)
             m = _NAMED.search(tok)
-            if not m or text[t.end():t.end() + 1] == "<":
-                continue
+            after = text[t.end():t.end() + 2]
+            if not m or after[:1] == "<" or re.fullmatch(r"\*[\w.-]", after):  # `<topic>`, `N-*.patch`: a pattern
+                continue  # (`**patches/1.patch**`, markdown bold, is still a name)
             if tok[:m.start()] not in ("", "./", "$HANDOFF/", "${HANDOFF}/", handoff_dir.rstrip("/") + "/"):
                 continue  # a path of some other folder
-            rel = tok[m.start():].rstrip(".:!?")
+            rel = _CJK_AFTER_EXT.sub(r"\1", tok[m.start():].rstrip(".:!?"))
             stem = os.path.splitext(rel.rsplit("/", 1)[-1])[0]
-            if not rel.rsplit("/", 1)[-1] or any(c in rel for c in "*{}$?") or _PLACEHOLDER.match(stem) or ".." in rel:
+            if not rel.rsplit("/", 1)[-1] or any(c in rel for c in "*{}$?…") or _PLACEHOLDER.match(stem) or ".." in rel:
                 continue
             need(rel, "named in %s" % doc)
-    return gaps
+    return gaps, hints
 
 
 def full_summary(r, ln, output=None, refusals=False, full=False):
@@ -259,11 +299,12 @@ def full_summary(r, ln, output=None, refusals=False, full=False):
             lines.append("  NOT OK   the cost of this run is UNKNOWN")
     done = os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
     lines.append("  handoff  DONE %s (%s)" % ("present" if done else "not there", ln.get("handoff_dir")))
-    gaps = handoff_gaps(ln["handoff_dir"]) if done else []
-    for g in gaps[:LISTED_GAPS]:
-        lines.append("  handoff  INCOMPLETE: " + g)
-    if len(gaps) > LISTED_GAPS:
-        lines.append("  handoff  INCOMPLETE: ...and %d more" % (len(gaps) - LISTED_GAPS))
+    gaps, hints = handoff_check(ln["handoff_dir"]) if done else ([], [])
+    for word, items in (("INCOMPLETE", gaps), ("note", hints)):  # a note never makes the handoff incomplete
+        for g in items[:LISTED_GAPS]:
+            lines.append("  handoff  %s: %s" % (word, g))
+        if len(items) > LISTED_GAPS:
+            lines.append("  handoff  %s: ...and %d more" % (word, len(items) - LISTED_GAPS))
     if refusals:
         lines += refusal_lines(ln, ev, full)
     return lines, ok, bool(gaps)
