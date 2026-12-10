@@ -48,6 +48,7 @@ needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # 
 
 
 @needs_git  # inherited by every class built on Repo
+@unittest.skipIf(os.name == "nt", "claim_check runs the tests in a POSIX process group (os.killpg) and handles SIGHUP")
 class Repo(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai-claim-check-")
@@ -491,6 +492,7 @@ class Environment(unittest.TestCase):
         self.assertEqual((rc, out.strip()), (0, "['KEEP_ME'] /x"))
 
 
+@unittest.skipIf(os.name == "nt", "claim_check runs the tests in a POSIX process group (os.killpg) and handles SIGHUP")
 class Signals(unittest.TestCase):
     """_catch_signals and the way main() puts the handlers back (no repository needed). The process's own handlers are
     set to the defaults for the test and restored after it, whatever the caller (nohup, a terminal) left there."""

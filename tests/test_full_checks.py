@@ -301,6 +301,7 @@ class FullChecks(unittest.TestCase):
         logs = "".join(self.log(s) for s, r in self.results().items() if r == "PASS")
         self.assertNotIn(secret, logs + p.stdout + p.stderr)
         keys = [line.split()[1:] for line in self.log("verify").splitlines() if line.startswith("ENVKEYS")][0]
+        keys = [k for k in keys if not k.startswith("__CF_")]  # macOS gives every process __CF_USER_TEXT_ENCODING
         self.assertLessEqual(set(keys), {"HOME", "PATH", "LANG", "TERM", "LC_CTYPE"})
         self.assertIn("HOMEDIR %s\n" % os.path.join(self.work, "home"), self.log("verify"))
         self.assertIn("CWD %s\n" % os.path.join(self.work, "src"), self.log("verify"))
@@ -455,6 +456,7 @@ class FullChecks(unittest.TestCase):
         for sig in caller + (signal.SIGINT,):
             self.assertEqual(got & (1 << (sig - 1)), 0, signal.Signals(sig).name)
 
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "ignored signals are read from /proc/self/status (Linux)")
     def test_a_failure_in_a_different_environment_gets_a_hint_line(self):
         self.run_checks()
         first = os.path.join(self.work, "report.json")
@@ -561,6 +563,7 @@ class FullChecks(unittest.TestCase):
         self.assertEqual(e["ignored_signals"], ["SIGHUP"])
         self.assertIs(e["nohup"], False, "SIGHUP ignored but the output is a terminal: not a nohup run")
 
+    @unittest.skipUnless(os.path.exists("/proc/self/status"), "ignored signals are read from /proc/self/status (Linux)")
     def test_a_step_that_passes_in_a_different_environment_gets_no_hint(self):
         self.run_checks()
         first = os.path.join(self.work, "report.json")
@@ -816,9 +819,20 @@ class FullChecks(unittest.TestCase):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return
+            if _zombie(pid):  # it has exited; in a container without an init its new parent (PID 1) never reaps it
+                return
             time.sleep(0.1)
         os.kill(pid, signal.SIGKILL)
         self.fail("a step's child process outlived the step")
+
+
+def _zombie(pid):
+    """True if the process has exited and only waits to be reaped (state Z in /proc; False where there is no /proc)."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
 
 
 if __name__ == "__main__":

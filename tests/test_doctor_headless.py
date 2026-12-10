@@ -18,7 +18,7 @@ class HeadlessDoctor(base.StrictDoctor):
     def test_good_values(self):
         mcp = os.path.join(self.t, "mcp.json")
         Path(mcp).write_text(json.dumps({"mcpServers": {}}))
-        self.headless('mcp_config = "%s"\ndisallowed_tools = ["Bash(make deploy:*)"]\n' % mcp)
+        self.headless('mcp_config = %s\ndisallowed_tools = ["Bash(make deploy:*)"]\n' % json.dumps(mcp))
         code, out = self.doctor("practice")
         self.assertEqual(code, 0, out)
 
@@ -40,7 +40,7 @@ class HeadlessDoctor(base.StrictDoctor):
 
     def test_an_mcp_file_that_is_missing_or_not_json_is_a_problem(self):
         mcp = os.path.join(self.t, "mcp.json")
-        self.headless('mcp_config = "%s"\n' % mcp)
+        self.headless('mcp_config = %s\n' % json.dumps(mcp))  # json.dumps: a TOML string, also for a Windows path
         code, out = self.doctor("practice")
         self.assertEqual(code, 1, out)
         self.assertIn("[headless] mcp_config %s cannot be read" % mcp, out)  # R4: the file is named, not just the key
@@ -51,7 +51,7 @@ class HeadlessDoctor(base.StrictDoctor):
 
     def test_an_mcp_file_that_is_json_but_not_an_object_is_a_problem(self):  # R4
         mcp = os.path.join(self.t, "mcp.json")
-        self.headless('mcp_config = "%s"\n' % mcp)
+        self.headless('mcp_config = %s\n' % json.dumps(mcp))  # json.dumps: a TOML string, also for a Windows path
         for text in ("[1]", "5", '"x"', "null"):
             Path(mcp).write_text(text)
             code, out = self.doctor("practice")

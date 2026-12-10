@@ -37,6 +37,7 @@ class RoundConfigXdg(unittest.TestCase):
         os.makedirs(self.xdg, mode=0o700)
         env = {k: v for k, v in os.environ.items() if k not in DROP}
         env["HOME"] = self.home
+        env["USERPROFILE"] = self.home  # what expanduser reads on Windows
         patch = mock.patch.dict(os.environ, env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
