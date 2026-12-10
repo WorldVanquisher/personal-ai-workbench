@@ -249,7 +249,7 @@ class Live(unittest.TestCase):
     OLD = False
     base_setUp = _tl.Launch.setUp
     kill_fakes, behave, jsonl = _tl.Launch.kill_fakes, _tl.Launch.behave, _tl.Launch.jsonl
-    launch, wait_until = _tl.Launch.launch, _tl.Launch.wait_until
+    launch, wait_until = _tl.Launch.launch, _tp.Live.wait_until
     setUp, start, row, load = _tp.Live.setUp, _tp.Live.start, _tp.Live.row, _tp.Live.load
     pause, window_gone = _tp.Live.pause, _tp.Live.window_gone
 
@@ -258,6 +258,22 @@ class Live(unittest.TestCase):
 
     def stops(self):
         return [t for t in self.texts() if t.startswith(MARK)]
+
+    def start_held(self, **kw):
+        """start() with every job the fake is given held busy until the returned release() is called: the lane is still
+        working when the pause looks at it, however slow the machine is (a fixed busy_after_submit could run out).
+        -> release"""
+        path = os.path.join(self.fake, "finish-job")
+
+        def release():
+            try:
+                open(path, "w").close()
+            except OSError:  # the fixture's folder is already gone
+                pass
+
+        self.addCleanup(release)  # runs before the fixture's cleanups: a held fake is let go first
+        self.start(hold_until_file="finish-job", **kw)
+        return release
 
     def send(self, text="new work", **kw):
         return rl.inject(self.load(), self.ln, text, log=self.lines.append, tmux=self.tmux, wait=2.0, **kw)
@@ -289,7 +305,7 @@ class Live(unittest.TestCase):
 
     # -- the race: a send ---------------------------------------------------------
     def test_send_a_pause_after_the_send_check_waits_for_the_enter(self):
-        self.start(busy_after_submit=6)
+        release = self.start_held()
         pause = Inserted(self.path)
         with mock.patch.object(rl, "bracketing", around(rl.bracketing, after=pause.fire,
                                                         when=lambda *a, **k: not pause.thread)):
@@ -300,12 +316,13 @@ class Live(unittest.TestCase):
         rec = self.load()["pause"]
         self.assertEqual([x["lane"] for x in rec["pending"]], ["alpha"], rec)
         self.assertEqual([x["lane"] for x in rec["stop_message"]["lanes"]], ["alpha"], rec)
-        self.assertTrue(self.wait_until(lambda: len(self.texts()) == 2, 20), self.texts())
+        release()  # the job ends: the fake reads the stop request that waited behind it
+        self.assertTrue(self.wait_until(lambda: len(self.texts()) == 2), self.texts())
         self.assertEqual(self.texts()[0], "new work")
         self.assertTrue(self.texts()[1].startswith(MARK))
 
     def test_send_a_pause_between_paste_and_enter_waits(self):
-        self.start(busy_after_submit=6)
+        self.start_held()
         pause = Inserted(self.path)
         real = rl.panes.paste
         with mock.patch.object(rl.panes, "paste", around(real, after=pause.fire, when=lambda *a, **k: not pause.thread)):
@@ -325,7 +342,7 @@ class Live(unittest.TestCase):
         self.assertEqual((code, self.texts()), (1, []), self.lines)
 
     def test_now_leaves_open_a_lane_that_was_handed_a_message_while_it_waited(self):
-        self.start(seal=True, busy_after_submit=6)
+        self.start_held(seal=True)
         pause = Inserted(self.path, now=True)
         with mock.patch.object(rl.panes, "paste", around(rl.panes.paste, after=pause.fire,
                                                         when=lambda *a, **k: not pause.thread)):

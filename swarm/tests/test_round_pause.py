@@ -458,7 +458,12 @@ class Live(unittest.TestCase):
     OLD = False
     base_setUp = _tl.Launch.setUp
     kill_fakes, behave, jsonl = _tl.Launch.kill_fakes, _tl.Launch.behave, _tl.Launch.jsonl
-    launch, wait_until = _tl.Launch.launch, _tl.Launch.wait_until
+    launch = _tl.Launch.launch
+
+    def wait_until(self, fn, timeout=60.0):
+        """Poll fn until it holds. The default is only an upper bound, for a loaded machine (the launch tests' 10 s ran
+        out at load 30 and more); a condition that holds returns at once."""
+        return _tl.Launch.wait_until(self, fn, timeout)
 
     def setUp(self):
         clear_env(self)
@@ -495,7 +500,8 @@ class Live(unittest.TestCase):
         return rs.window(self.tmux, self.ln["tmux_target"]) is None
 
     def pause(self, *extra):
-        return cli("pause", self.path, "--write", "--wait", "1", "--exit-wait", "5", *extra)
+        # --exit-wait is how long `--now` waits for Claude to leave after /exit; it returns once the window is gone
+        return cli("pause", self.path, "--write", "--wait", "1", "--exit-wait", "60", *extra)
 
     def status_json(self):
         code, out, err = cli("status", self.path, "--json")
@@ -520,7 +526,7 @@ class Live(unittest.TestCase):
         self.assertEqual([x["lane"] for x in self.status_json()["pending"]], ["alpha"])
         self.assertEqual(self.row()["state"], "running", "the job is still running when the pause is on record")
         open(os.path.join(self.fake, "finish-job"), "w").close()  # the job ends
-        self.assertTrue(self.wait_until(lambda: self.row()["state"] == "idle", 15), self.row())
+        self.assertTrue(self.wait_until(lambda: self.row()["state"] == "idle"), self.row())
         self.assertEqual([g["text"] for g in self.jsonl("received.jsonl")], ["the last block"])  # pause sent nothing
         seal_fixture(self.ln)  # what the finished worker does
         self.assertEqual(rcl.collect_lane(self.load(), self.ln, False)["sums"], "ok")
