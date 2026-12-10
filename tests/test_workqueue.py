@@ -252,6 +252,58 @@ class Queue(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertIn("has queue format version 2; this pai reads version 1. Nothing was changed.", p.stderr)
 
+    def test_add_previews_appends_and_keeps_existing_states(self):
+        """`queue add`: a preview writes nothing, --write appends new items after the old ones and records the
+        addition, the log and existing states stay; an id already in the queue rejects the whole batch."""
+        self.ok("queue", "mark", self.q, "Q-001", "done", "--evidence", "tests/a.log")
+        more = os.path.join(self.tmp, "more.md")
+        with open(more, "w", encoding="utf-8") as f:
+            f.write("Q-011. Item eleven\nQ-012. Item twelve\n")
+        with open(self.q, "rb") as f:
+            before = f.read()
+        with open(self.q + ".log", "rb") as f:
+            log_before = f.read()
+        out = self.ok("queue", "add", self.q, "--from", more)
+        self.assertIn("would add 2 item(s)", out)
+        with open(self.q, "rb") as f:
+            self.assertEqual(f.read(), before, "a preview writes nothing")
+        out = self.ok("queue", "add", self.q, "--from", more, "--write")
+        self.assertIn("added 2 item(s): Q-011 .. Q-012", out)
+        with open(self.q, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual([i["id"] for i in doc["items"]], ["Q-%03d" % i for i in range(1, 13)])
+        self.assertEqual(doc["items"][-1], {"id": "Q-012", "title": "Item twelve"})
+        self.assertEqual(doc["checkpoints"], ["Q-005", "Q-010"])
+        self.assertEqual(len(doc["additions"]), 1)
+        self.assertEqual(doc["additions"][0]["ids"], ["Q-011", "Q-012"])
+        self.assertRegex(doc["additions"][0]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        with open(self.q + ".log", "rb") as f:
+            self.assertEqual(f.read(), log_before, "adding items does not touch the log")
+        st = self.status()
+        self.assertEqual(st["items"], 12)
+        self.assertEqual(self.ok("queue", "next", self.q).splitlines()[0], "Q-002 Item number 2",
+                         "Q-001 is still done after the rewrite")
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [], "no temporary file is left")
+
+        dup = os.path.join(self.tmp, "dup.md")
+        with open(dup, "w", encoding="utf-8") as f:
+            f.write("Q-013. New one\nQ-002. Clash\n")
+        with open(self.q, "rb") as f:
+            before = f.read()
+        p = self.pai("queue", "add", self.q, "--from", dup)
+        self.assertEqual(p.returncode, 1, "the preview names the clash and fails")
+        self.assertIn("(already there: Q-002)", p.stdout)
+        p = self.pai("queue", "add", self.q, "--from", dup, "--write")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("already has item(s) Q-002; nothing was added", p.stderr)
+        with open(self.q, "rb") as f:
+            self.assertEqual(f.read(), before, "a rejected batch adds nothing, not even its new ids")
+        with open(os.path.join(self.tmp, "empty.md"), "w", encoding="utf-8") as f:
+            f.write("# no numbered items here\n")
+        p = self.pai("queue", "add", self.q, "--from", os.path.join(self.tmp, "empty.md"), "--write")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("has no numbered items", p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
