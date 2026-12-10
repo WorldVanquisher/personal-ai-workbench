@@ -388,7 +388,7 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
-pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals] [--strict-handoff]
+pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` come from the lane's `model` / `effort` (LANES.toml), else `[routing.lanes.<lane>]`, else
@@ -584,11 +584,18 @@ end, `pai round wait`, and the `headless` event in ROUND.json (`refused: {guard,
 - **`<run>.refusals.jsonl`**: beside the run's output in `<work_dir>/headless/`, written when the run ends (an empty file when
   nothing was refused), one line per refusal: `kind`, `reason` (the whole line, masked, at most 2000 characters), `command`
   (the tool call it answered, masked, at most 4000 characters; the file or pattern for a tool without a command), `tool`, and
-  `at` only when the stream event has a timestamp. ROUND.json's `refused.file` is its path relative to the lane's `work_dir`
+  `at` only when the stream event has a timestamp; then `command_full`: the whole command, masked, at most 8192 characters,
+  and `command_full_cut` (the number of characters left out) only when it was longer. A record written before
+  `command_full` existed is read as before. ROUND.json's `refused.file` is its path relative to the lane's `work_dir`
   (`null` when it could not be written).
 - **`pai round wait --refusals`**: after each lane's summary, `  refusals N` and every refusal: `    1. [kind] reason`, then
-  `       Bash: first line of the command  (K lines)` (the first line cut at 300 characters). It reads the jsonl, else the
-  output file. Without the flag the output is as before.
+  `       Bash: first line of the command  (K lines)` (the first line cut at 300 characters). A command with a
+  here-document (`<<EOF`, `<<-EOF`, `<<'EOF'`) also shows, under that line, every other line that runs (each cut at 300
+  characters) and `(here-document: N lines not shown; --full shows them)` in place of each body; a `<<` without its end
+  line hides nothing. A single-line command, or several lines with no here-document, read as before. `--full` shows every
+  command whole, no line cut (and lists the refusals even without `--refusals`); a command that was longer than 8192
+  characters ends with `(N more characters were cut when the refusal was recorded)`. It reads the jsonl, else the output
+  file. Without the flag the output is as before.
 - **Handoff check** (`pai round wait`): when the lane's `DONE` is there, `patches/N.patch` and `commit-messages/N.txt` must
   pair up, and every `patches/…`, `commit-messages/…`, `proposals/…` file that `NEXT-PR.md` or `RESULTS.md` names (as
   `$HANDOFF/…` or a relative path; a placeholder such as `patches/N.patch`, a glob, or another folder's path is not checked)

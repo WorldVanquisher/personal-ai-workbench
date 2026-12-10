@@ -15,7 +15,9 @@ UNKNOWN; 2 the wait itself ran out (--timeout) or the command was wrong.
 
 --refusals: after each lane's summary, every refusal of that run (number, kind guard / permission / classifier / builtin, the
 whole reason, the refused command: its first line and its number of lines, at most 300 characters), read from the run's
-<run>.refusals.jsonl, or from the output file when that is gone. Without it the output is as before.
+<run>.refusals.jsonl, or from the output file when that is gone. Without it the output is as before. A command with a
+here-document also shows every line that runs outside the body (each cut at 300 characters) and, in place of each body,
+`(here-document: N lines not shown; --full shows them)`. --full: the whole command, every line uncut (implies --refusals).
 
 When a lane's DONE is there, its handoff folder is checked: patches/N.patch and commit-messages/N.txt pair up, and every
 patches/, commit-messages/ and proposals/ file that NEXT-PR.md or RESULTS.md names is there. A gap is one line,
@@ -122,25 +124,73 @@ def _read_records(ln, ev):
         return None
 
 
+def _cut(line):
+    line = line.strip()
+    return line[:SHOW_COMMAND - 1] + "…" if len(line) > SHOW_COMMAND else line
+
+
 def command_line(cmd):
     """`first line  (N lines)` of a refused command, at most SHOW_COMMAND characters."""
     lines = (cmd or "").splitlines() or [""]
-    first = lines[0].strip()
-    if len(first) > SHOW_COMMAND:
-        first = first[:SHOW_COMMAND - 1] + "…"
-    return first + ("  (%d lines)" % len(lines) if len(lines) > 1 else "")
+    return _cut(lines[0]) + ("  (%d lines)" % len(lines) if len(lines) > 1 else "")
 
 
-def refusal_lines(ln, ev):
-    """The --refusals block of one lane: every refusal of the run, numbered."""
+# `<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, `<<\EOF`; not `<<<` (a here-string) and not `1<<2` (a shift)
+_HEREDOC = re.compile(r"""(?<![<\w])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z0-9_.-]+))""")
+
+
+def command_parts(cmd):
+    """[("line", text) | ("body", number of lines), ...]: a command split into the lines the shell runs and the bodies of its
+    here-documents (the end line of a body is left out). A body is only one when its end line is there: a `<<` that is not
+    a here-document (in quotes, in a comment) must never hide the lines that run, so without an end line all is shown."""
+    lines, out, i = (cmd or "").splitlines(), [], 0
+    while i < len(lines):
+        out.append(("line", lines[i]))
+        i += 1
+        for m in _HEREDOC.finditer(out[-1][1]):  # several on one line: their bodies follow one another
+            tabs, word = m.group(1) == "-", m.group(2) or m.group(3) or m.group(4)
+            end = next((j for j in range(i, len(lines)) if (lines[j].lstrip("\t") if tabs else lines[j]) == word), None)
+            if end is None:
+                break
+            out.append(("body", end - i))
+            i = end + 1
+    return out
+
+
+def command_block(tool, cmd, full=False, cut=0):
+    """The lines that show a refused command under its reason. A single line, or several with no here-document:
+    `       Bash: first line  (N lines)` as before. With a here-document: that line, then every other line that runs, and
+    `(here-document: N lines not shown; --full shows them)` in place of each body. full: every line, none cut."""
+    head = "       %s: " % (tool or "command")
+    pad = " " * len(head)
+    lines = (cmd or "").splitlines() or [""]
+    if full:
+        out = [head + lines[0].rstrip()] + [(pad + x).rstrip() for x in lines[1:]]
+    else:
+        parts, out = command_parts(cmd), [head + command_line(cmd)]
+        if any(kind == "body" for kind, _ in parts):
+            for kind, x in parts[1:]:
+                out.append(pad + ("(here-document: %d line%s not shown; --full shows them)" % (x, "" if x == 1 else "s")
+                                  if kind == "body" else _cut(x)))
+    if cut:
+        out.append(pad + "(%d more characters were cut when the refusal was recorded)" % cut)
+    return out
+
+
+def refusal_lines(ln, ev, full=False):
+    """The --refusals block of one lane: every refusal of the run, numbered. The command is `command_full` when the record
+    has it (made since PAIR10), else `command` (an older record: cut at 4000 characters when it was written)."""
     recs = _read_records(ln, ev) if ev is not None else []
     if recs is None:
         return ["  refusals (the refusals file and the output are not readable)"]
     lines = ["  refusals %d" % len(recs)] if recs else ["  refusals none"]
     for i, rec in enumerate(recs, 1):
         lines.append("    %d. [%s] %s" % (i, rec.get("kind"), rec.get("reason")))
-        if rec.get("command"):
-            lines.append("       %s: %s" % (rec.get("tool") or "command", command_line(rec["command"])))
+        cmd = rec.get("command_full") if isinstance(rec.get("command_full"), str) else rec.get("command")
+        if cmd and isinstance(cmd, str):
+            cut = rec.get("command_full_cut") if "command_full" in rec else 0
+            lines += command_block(rec.get("tool"), cmd, full,
+                                   cut if isinstance(cut, int) and not isinstance(cut, bool) and cut > 0 else 0)
     return lines
 
 
@@ -191,7 +241,7 @@ def handoff_gaps(handoff_dir):
     return gaps
 
 
-def full_summary(r, ln, output=None, refusals=False):
+def full_summary(r, ln, output=None, refusals=False, full=False):
     """(lines, ok, incomplete) for a lane whose run has ended: read from ROUND.json, the same text a foreground launch ends with."""
     ev = last_run(ln, output)
     lines = ["lane %s" % ln["name"]]
@@ -215,7 +265,7 @@ def full_summary(r, ln, output=None, refusals=False):
     if len(gaps) > LISTED_GAPS:
         lines.append("  handoff  INCOMPLETE: ...and %d more" % (len(gaps) - LISTED_GAPS))
     if refusals:
-        lines += refusal_lines(ln, ev)
+        lines += refusal_lines(ln, ev, full)
     return lines, ok, bool(gaps)
 
 
@@ -248,7 +298,8 @@ def main(a, cfg, out):
             pending.remove(n)
             r2 = rnd.load_round(path)  # the run's record is written before it lets go of the lock
             by[n] = rnd.lane(r2, n)
-            lines, ok, gap = full_summary(r2, by[n], outputs[n], getattr(a, "refusals", False))
+            full = bool(getattr(a, "full", False))  # --full lists the refusals too, each command whole
+            lines, ok, gap = full_summary(r2, by[n], outputs[n], full or bool(getattr(a, "refusals", False)), full)
             bad = bad or not ok or (gap and getattr(a, "strict_handoff", False))
             for line in lines:
                 log(line)

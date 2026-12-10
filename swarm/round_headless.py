@@ -360,6 +360,8 @@ REFUSE_KINDS = ("guard", "permission", "classifier")
 BUILTIN_KIND = "builtin"  # claude's own safety check ("Permission for this command was denied by a built-in Claude Code safety check")
 REFUSE_FULL = 2000  # characters of one reason in refusals.jsonl (the end-of-run lines cut at REFUSE_CUT)
 REFUSE_COMMAND = 4000  # characters of one refused command in refusals.jsonl
+# characters of the whole refused command (`command_full`, masked first, then cut; `command_full_cut` says how many went)
+REFUSE_COMMAND_FULL = 8192
 REFUSALS_SUFFIX = ".refusals.jsonl"
 # What counts as a value after a bare secret word (`password hunter2`, `secret: abc123`): a quoted string, or a word with a
 # digit or a symbol in it. Plain words are not (`the secret store`, `password policy`, `a secret: is`).
@@ -461,8 +463,10 @@ def _command_of(use):
 
 
 def refusal_records(text):
-    """[{"kind", "reason", "command", "tool", "at"?}, ...] from stream-json (a string or an iterable of lines): every tool
-    result marked is_error that is a refusal, with the tool call it answers. Reason and command are masked. Never raises."""
+    """[{"kind", "reason", "command", "tool", "at"?, "command_full", "command_full_cut"?}, ...] from stream-json (a string
+    or an iterable of lines): every tool result marked is_error that is a refusal, with the tool call it answers. Reason and
+    commands are masked. `command` is cut at REFUSE_COMMAND as before; `command_full` is the whole command up to
+    REFUSE_COMMAND_FULL, and `command_full_cut` (only when it was cut) the number of characters left out. Never raises."""
     uses, last, out = {}, None, []
     for line in (text.splitlines() if isinstance(text, str) else text):
         line = line.strip()
@@ -488,10 +492,15 @@ def refusal_records(text):
             if not found:
                 continue
             use = (uses.get(b["tool_use_id"]) if isinstance(b.get("tool_use_id"), str) else None) or last or {}
-            rec = {"kind": found[0], "reason": found[1], "command": mask_secrets(_command_of(use))[:REFUSE_COMMAND],
+            command = mask_secrets(_command_of(use))  # masked whole, then cut: a cut never leaves half a key unmasked
+            rec = {"kind": found[0], "reason": found[1], "command": command[:REFUSE_COMMAND],
                    "tool": use.get("name") if isinstance(use.get("name"), str) else None}
             if isinstance(ev.get("timestamp"), str):
                 rec["at"] = ev["timestamp"]
+            # added after the fields that were there (PAIR10): a reader of the old fields sees the same record
+            rec["command_full"] = command[:REFUSE_COMMAND_FULL]
+            if len(command) > REFUSE_COMMAND_FULL:
+                rec["command_full_cut"] = len(command) - REFUSE_COMMAND_FULL
             out.append(rec)
     return out
 

@@ -320,7 +320,7 @@ pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [-
 pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write   # 一次开多条线，全开或全不开
-pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals] [--strict-handoff]
+pai round wait [LANE ...] [ROUND.json] [--round-file F] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
 ```
 
 - `claude --model M --effort E` 来自这条 lane 的 `model` / `effort`（LANES.toml），否则是 `[routing.lanes.<lane>]`，再否则是
@@ -459,8 +459,8 @@ pai round wait [--timeout SECONDS]
 - 没有拒绝写 `0`。在加这项计数之前记下的运行没有 `refused`，也不打印这一行。
 - 列前 3 条原因，各截到 120 字。原因只取拒绝文本，不带命令（权限层的拒绝只写工具名）；像凭据的文字（`sk-...`、32 位以上的长串、`NAME_KEY=value`、`Authorization: Bearer ...` 等带凭据的头、键加像值的东西（`password=x`、JSON 的 `"password": "x"`、`password hunter2`、`secret: x`）、`--token ...` 之类的选项（带空格的引号值也算）、`curl -u user:pw`、`mysql -pSECRET`、`scheme://user:pw@host`）换成 `[redacted]`；只有词没有值的自由文字（`reading the secret store is not allowed`）原样保留。这只是读输出流的计数，不是第二道守卫；真 claude 拒绝文字的实际措辞没拿真 claude 验证过（只用替身）。
 - 32 位以上的密钥字符串照遮，但路径段（旁边有 `/`）、文件名（后面跟 `.扩展名`）、没有数字且不是大小写混合的标识符不遮；`sk-`/`pk_` 要有分隔符，且不在路径里命中。独立出现、带 `/` 的 base64 密钥不会被这条长串规则遮（已知局限）。
-- **`<run>.refusals.jsonl`**：写在这次运行输出旁（`<work_dir>/headless/`），运行结束时写；没有拒绝就是空文件。一行一次拒绝：`kind`、`reason`（整行，已遮挡，最多 2000 字）、`command`（被拒的那次调用，已遮挡，最多 4000 字；没有命令的工具写文件或模式）、`tool`，流事件带时间戳时才有 `at`。ROUND.json 的 `refused.file` 是它相对该线 `work_dir` 的路径（写不了是 `null`）。
-- **`pai round wait --refusals`**：每条线的摘要之后，写 `  refusals N` 和每一次拒绝：`    1. [kind] 原因`，下一行 `       Bash: 命令第一行  (K lines)`（第一行最多 300 字）。先读 jsonl，没有就读输出文件。不加这个选项，输出和以前一样。
+- **`<run>.refusals.jsonl`**：写在这次运行输出旁（`<work_dir>/headless/`），运行结束时写；没有拒绝就是空文件。一行一次拒绝：`kind`、`reason`（整行，已遮挡，最多 2000 字）、`command`（被拒的那次调用，已遮挡，最多 4000 字；没有命令的工具写文件或模式）、`tool`，流事件带时间戳时才有 `at`；之后是 `command_full`：完整命令，已遮挡，最多 8192 字，超过时另有 `command_full_cut`（截掉的字数）。没有 `command_full` 的旧记录照旧能读。ROUND.json 的 `refused.file` 是它相对该线 `work_dir` 的路径（写不了是 `null`）。
+- **`pai round wait --refusals`**：每条线的摘要之后，写 `  refusals N` 和每一次拒绝：`    1. [kind] 原因`，下一行 `       Bash: 命令第一行  (K lines)`（第一行最多 300 字）。命令里有 heredoc（`<<EOF`、`<<-EOF`、`<<'EOF'`）时，这一行下面再列出真正执行的其余各行（每行最多 300 字），每段正文的位置写 `(here-document: N lines not shown; --full shows them)`；找不到结束行的 `<<` 什么都不藏。单行命令、没有 heredoc 的多行命令，输出和以前一样。加 `--full` 显示每条命令全文，不截行（不加 `--refusals` 也会列出拒绝）；原命令超过 8192 字时末尾写 `(N more characters were cut when the refusal was recorded)`。先读 jsonl，没有就读输出文件。不加这个选项，输出和以前一样。
 - **交接完整性检查**（`pai round wait`）：这条线的 `DONE` 在时，`patches/N.patch` 与 `commit-messages/N.txt` 要一一对上，`NEXT-PR.md` / `RESULTS.md` 里提到的 `patches/…`、`commit-messages/…`、`proposals/…` 文件（`$HANDOFF/…` 或相对路径；`patches/N.patch` 这样的占位符、通配符、别的目录的路径不查）都要在。缺了就打一行 `  handoff  INCOMPLETE: commit-messages/1.txt missing (named in NEXT-PR.md)`（最多 10 行，其余写 `...and N more`）。默认不改退出码；加 `--strict-handoff` 才退出 1。
 - 轮次文件用 `--round-file F`，或以 `.json` 结尾 / 是轮次目录的参数，否则同其他命令用 `$PAI_ROUND` / 最新的打开的轮次。
 - **只用替身 claude 测过**，和无头运行本身一样。
