@@ -178,5 +178,30 @@ class Listing(Isolated):
         self.assertEqual(seen, [(True, False), (True, True), (True, True), (False, False)])
 
 
+
+class ReviewFollowUp(Isolated):
+    """refmultirev: a single-line command reads as before even when it was cut; `cat<<EOF` is a here-document; the
+    command line has --full."""
+
+    def test_a_cut_single_line_command_reads_as_before_without_full(self):
+        rec = rh.refusal_records(stream(("Bash", {"command": "echo " + "a" * 9000}, GUARD)))[0]
+        self.assertGreater(rec["command_full_cut"], 0)
+        ln, ev = self.lane([rec])
+        self.assertEqual(round_wait.refusal_lines(ln, ev)[2:], ["       Bash: echo " + "a" * 294 + "\u2026"])
+        self.assertIn("(%d more characters were cut when the refusal was recorded)" % rec["command_full_cut"],
+                      "\n".join(round_wait.refusal_lines(ln, ev, full=True)))
+
+    def test_a_heredoc_with_no_space_before_it(self):
+        self.assertEqual(round_wait.command_parts("cat<<EOF >f\nbody\nEOF\nrun"),
+                         [("line", "cat<<EOF >f"), ("body", 1), ("line", "run")])
+        self.assertEqual(round_wait.command_parts("echo $((1<<2))\n2"), [("line", "echo $((1<<2))"), ("line", "2")])
+
+    def test_the_wait_command_line_has_full(self):
+        import round as rnd
+        a = rnd.parser().parse_args(["wait", "x", "--refusals", "--full"])
+        self.assertTrue(a.full and a.refusals)
+        self.assertFalse(rnd.parser().parse_args(["wait", "x"]).full)
+
+
 if __name__ == "__main__":
     unittest.main()

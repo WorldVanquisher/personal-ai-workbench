@@ -135,8 +135,8 @@ def command_line(cmd):
     return _cut(lines[0]) + ("  (%d lines)" % len(lines) if len(lines) > 1 else "")
 
 
-# `<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, `<<\EOF`; not `<<<` (a here-string) and not `1<<2` (a shift)
-_HEREDOC = re.compile(r"""(?<![<\w])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z0-9_.-]+))""")
+# `<<EOF`, `cat<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, `<<\EOF`; not `<<<` (a here-string) and not `1<<2` (a shift)
+_HEREDOC = re.compile(r"""(?<![<\d])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z0-9_.-]+))""")
 
 
 def command_parts(cmd):
@@ -172,7 +172,7 @@ def command_block(tool, cmd, full=False, cut=0):
             for kind, x in parts[1:]:
                 out.append(pad + ("(here-document: %d line%s not shown; --full shows them)" % (x, "" if x == 1 else "s")
                                   if kind == "body" else _cut(x)))
-    if cut:
+    if cut and (full or len(lines) > 1):  # a single-line command reads as before (R2), cut or not
         out.append(pad + "(%d more characters were cut when the refusal was recorded)" % cut)
     return out
 
