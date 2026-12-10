@@ -465,6 +465,7 @@ class OutNames(unittest.TestCase):
         self.assertEqual(prompteval.out_names(["/v/a/cp-A/HANDOFF.md", "/v/a/cp-B/HANDOFF.md"], "x"),
                          ["cp-A.HANDOFF.x.json", "cp-B.HANDOFF.x.json"])
 
+
 class IdsCheck(unittest.TestCase):
     """The `ids` check type: distinct matches of `pattern`, at least `min` (default 1)."""
 
