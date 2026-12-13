@@ -38,7 +38,7 @@ of them would also stop ordinary work:
 Scripts (PAIR24): a file that the same command writes with a here-document and then runs with a shell, and an existing untracked
 file of the lane's own places that a shell runs, are read like typed commands (_written_scripts, check_existing_scripts). Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
-over 64 KiB or outside the lane, and a script named through a variable or a glob.
+over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
 targets inside the lane. Anything beyond that is for the brief, the permission mode and a person to watch.
 """
@@ -831,14 +831,15 @@ def _strip_data_heredocs(command):
     return "\n".join(out)
 
 
-def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False, via=0):
+def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False, via=0, scratch=None):
     """Return None if the shell command is allowed, else a reason. GIT_ENV: the whole command has a GIT_* assignment (set at
     depth 0, passed on to the strings that are shell code). VIA: how many scripts written by here-documents this check is
-    inside (see _written_scripts)."""
+    inside (see _written_scripts). SCRATCH: BODY -> the apply_ok of a script body (a `git apply` in a scratch copy is allowed in
+    a script as it is when typed)."""
     reason = _check_command(command, depth, git_env, apply_ok, pager)
     if reason or depth:
         return reason
-    return _written_scripts(_join_continuations(command), via)
+    return _written_scripts(_join_continuations(command), via, scratch)
 
 
 def _check_command(command, depth, git_env, apply_ok, pager):
@@ -927,7 +928,8 @@ def _check_command(command, depth, git_env, apply_ok, pager):
 # G2: a shell runs a file that already exists: see check_existing_scripts. Not read, on purpose: `python3 x.py`, `node x.js`,
 # make, and any other program that runs a command (the module docstring lists them).
 SCRIPT_SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-SCRIPT_MAX_BYTES = 64 * 1024
+SCRIPT_MAX_BYTES = 16 * 1024
+SCRIPT_MAX_LINES = 300  # check_command is quadratic in the lines of a text (800 lines: 20 s): a longer script is not read
 SCRIPT_DEPTH = 3
 _RUN_PREFIX = {"exec", "command", "time", "nohup", "builtin", "env", "nice"}
 _SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
@@ -1035,14 +1037,19 @@ def _heredoc_files(command):
     return files
 
 
-def _first_refused_line(body, check):
+def _script_text(body):
+    """The lines of a script that a shell would run: a comment line is not a command (`# git add is refused here`)."""
+    return "\n".join(ln for ln in body.split("\n") if not ln.lstrip().startswith("#"))
+
+
+def _first_refused_line(body, check, skip_apply=False):
     for line in body.split("\n"):
-        if line.strip() and check(line):
+        if line.strip() and not (skip_apply and "git apply" in line) and check(line):
             return line.strip()
     return None
 
 
-def _written_scripts(command, via):
+def _written_scripts(command, via, scratch=None):
     """G1. The reason for a refusal, or None."""
     if via >= SCRIPT_DEPTH or "<<" not in command:
         return None
@@ -1053,14 +1060,17 @@ def _written_scripts(command, via):
         body = files.get(os.path.normpath(word))
         if body is None:
             continue
-        reason = check_command(body, via=via + 1)
+        body = _script_text(body)
+        if body.count("\n") >= SCRIPT_MAX_LINES:
+            continue
+        reason = check_command(body, via=via + 1, apply_ok=scratch(body) if scratch else None, scratch=scratch)
         if reason:
             return _script_reason(word, body, reason, "written by this command and run by it")
     return None
 
 
 def _script_reason(word, body, reason, how):
-    line = _first_refused_line(body, lambda ln: check_command(ln, depth=1))
+    line = _first_refused_line(body, lambda ln: check_command(ln, depth=1), skip_apply="`git apply`" not in reason)
     return "the script %s (%s) has a command that is refused%s: %s" % (
         word, how, " (`%s`)" % line[:120] if line else "", reason)
 
@@ -1077,13 +1087,17 @@ def _is_tracked(path):
     return r.returncode == 0
 
 
-def check_existing_scripts(command, cwd, places, via=0):
+SCRIPT_FILES_MAX = 12  # distinct files read for one command: a script that runs itself or a ring of scripts costs one read each
+
+
+def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None):
     """G2. A shell in COMMAND runs a file that already exists: read it when it is a regular file (not a link) of at most
     SCRIPT_MAX_BYTES, inside one of PLACES (the worktree and the lane's own folders), not tracked by git (a tracked script,
     such as a test helper, is the repository's own and may use git in a scratch repository), and check what is in it like a
     typed command. Whatever cannot be read, or told, is not looked at (as before). Returns a reason or None."""
     if via >= SCRIPT_DEPTH:
         return None
+    seen = set() if seen is None else seen
     real_places = [_real(p) for p in places if p]
     for word in _runs_of_scripts(command):
         path = word if os.path.isabs(word) else os.path.join(cwd or ".", word)
@@ -1092,6 +1106,9 @@ def check_existing_scripts(command, cwd, places, via=0):
             if not stat.S_ISREG(st.st_mode) or st.st_size > SCRIPT_MAX_BYTES:
                 continue
             real = _real(path)
+            if real in seen or len(seen) >= SCRIPT_FILES_MAX:
+                continue
+            seen.add(real)
             if not any(_under(real, p) for p in real_places):
                 continue
             if _is_tracked(real) is not False:
@@ -1103,7 +1120,11 @@ def check_existing_scripts(command, cwd, places, via=0):
             continue
         if len(data) > SCRIPT_MAX_BYTES or "\0" in text:
             continue
-        reason = check_command(text, via=via + 1) or check_existing_scripts(text, cwd, places, via + 1)
+        text = _script_text(text)
+        if text.count("\n") >= SCRIPT_MAX_LINES:
+            continue
+        reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
+                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen))
         if reason:
             return _script_reason(word, text, reason, "already on disk and run by this command")
     return None
@@ -2426,11 +2447,13 @@ def hook_main(mode, argv):
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
         command = _join_continuations(tin.get("command", ""))  # what the shell reads: every check sees the joined lines
-        reason = check_command(command, apply_ok=lambda: scratch_applies(command, root, allowed, cwd)) or check_write_targets(
+        def scratch(body):
+            return lambda: scratch_applies(body, root, allowed, cwd)
+        reason = check_command(command, apply_ok=scratch(command), scratch=scratch) or check_write_targets(
             command, root, allowed, cwd)
         lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
         if not reason:
-            reason = check_existing_scripts(command, cwd, [root] + lane_dirs)
+            reason = check_existing_scripts(command, cwd, [root] + lane_dirs, scratch=scratch)
         if not reason and "--strict-destructive" in argv:
             reason = check_destructive(command, root, lane_dirs, cwd)
     else:
