@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 from test_round_l2 import L2Fixture, read_text  # noqa: E402
 from test_round_new import needs_git, rnd  # noqa: E402
 import round_headless  # noqa: E402
+from round_headless import pai_config  # noqa: E402
 
 CALLER = {"PAI_ROUND_HOME": "/nonexistent/round-home", "PAI_ROUND_CONFIG": "/nonexistent/round.toml",
           "PAI_CONFIG": "/nonexistent/pai.toml", "PAI_VAULT_DIR": "/nonexistent/vault", "PAI_SWARM_HOME": "/nonexistent/swarm",
@@ -102,13 +103,18 @@ class WorkerEnv(L2Fixture):
         # the guard hook judges as before, with none of those variables to help it
         self.assertEqual(seen["judged"], {"edit_inside": 0, "edit_outside": 2, "bash_inside": 0, "bash_outside": 2})
 
+    def lane_worktree(self):
+        return rnd.lane(rnd.load_round(self.file), "alpha")["worktree"]
+
     def check_env(self, env):
         for k in GONE:
             if k in PRIVATE:
                 self.assertNotEqual(env.get(k), CALLER[k])
             else:
                 self.assertNotIn(k, env)
-        self.assertEqual([k for k in env if k.startswith("PAI_") and k not in ("PAI_RUN_ID", "PAI_BUILD", "PAI_SWARM_HOME")], [])
+        self.assertEqual([k for k in env if k.startswith("PAI_") and k not in ("PAI_RUN_ID", "PAI_BUILD", "PAI_SWARM_HOME", "PAI_NO_GIT_POINTERS")], [])
+        # D4: the pai.* keys of the worker's own repository (it is shared by every worktree) are not followed
+        self.assertEqual(env["PAI_NO_GIT_POINTERS"], os.path.realpath(pai_config.git_common_dir(self.lane_worktree())))
         # PAIR12 wisoallow I1/I2: a private PAI_SWARM_HOME (never the real ~/.cache/pai-swarm: JEV ledger, wtlock) and a
         # private, empty XDG_CONFIG_HOME (so pai in the worker never reads ~/.config/pai), both inside the run's TMPDIR
         self.assertEqual(env["PAI_SWARM_HOME"], os.path.join(env["TMPDIR"], "pai-swarm"))
@@ -158,6 +164,34 @@ class WorkerEnv(L2Fixture):
         got = round_headless.worker_env(dict(CALLER, PATH="/bin", HOME="/h", CLAUDECODE="1", TMUX="x", PAI_RUN_ID="old"))
         self.assertEqual(sorted(got), ["HOME", "PAI_BUILD", "PAI_RUN_ID", "PATH"])
         self.assertEqual(round_headless.WORKER_KEEP, ("PAI_RUN_ID", "PAI_BUILD"))
+
+    def test_the_pointers_of_the_workers_repository_are_off_and_those_of_another_one_are_not(self):
+        config = pai_config
+        repos = {}
+        for name in ("mine", "other"):
+            repos[name] = os.path.join(self.tmp, name)
+            git = os.path.join(repos[name], ".git")
+            os.makedirs(os.path.join(repos[name], "sub"))
+            os.makedirs(git)
+            with open(os.path.join(git, "config"), "w", encoding="utf-8") as f:
+                f.write("[pai]\n\tconfig = /owner/core.toml\n\troundconfig = /owner/round.toml\n\tworkbenchhome = /owner/wb\n")
+        linked = os.path.join(self.tmp, "linked")  # a lane's worktree: .git is a file and the keys are in the shared folder
+        admin = os.path.join(repos["mine"], ".git", "worktrees", "linked")
+        os.makedirs(linked)
+        os.makedirs(admin)
+        for path, text in ((os.path.join(linked, ".git"), "gitdir: %s\n" % admin), (os.path.join(admin, "commondir"), "../..\n")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        env = round_headless.no_pointers_env(linked)
+        self.assertEqual(env, {config.NO_POINTERS_VAR: os.path.realpath(os.path.join(repos["mine"], ".git"))})
+        self.assertEqual(sorted(config.discover_env(linked, {})), ["PAI_CONFIG", "PAI_ROUND_CONFIG", "PAI_WORKBENCH_HOME"])
+        for where in (linked, repos["mine"], os.path.join(repos["mine"], "sub")):
+            self.assertEqual(config.discover_env(where, env), {}, where)
+        self.assertEqual(config.discover_env(repos["other"], env)["PAI_CONFIG"][0], "/owner/core.toml")
+        away = os.path.join(self.tmp, "no-repository")
+        os.makedirs(away)
+        with mock.patch.object(config, "git_common_dir", return_value=None):
+            self.assertEqual(round_headless.no_pointers_env(away), {})
 
     def test_private_dirs_are_made_empty_and_0700_inside_the_run_tmpdir(self):
         tmpdir = os.path.join(self.tmp, "run.tmp")

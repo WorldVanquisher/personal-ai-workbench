@@ -5,6 +5,7 @@ test_round_headless (no model, no network); every background run is ended by pid
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import sys
@@ -109,7 +110,7 @@ class Batch(L2Fixture):
             beat = json.loads(read_text(round_headless.beat_path(self.lane(n))))
             self.assertIn(beat["output"], out)
             self.assertIn(beat["err"], out)
-        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha beta --round-file %s" % self.file)
+        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha beta --round-file %s" % shlex.quote(self.file))
         self.assertEqual(out.count("pai round wait"), 1)  # one hint, the last line
         self.assertTrue(round_headless.running(self.lane("alpha")) and round_headless.running(self.lane("beta")))
         code, wout, err = self.wait()  # no names: every lane that is going
@@ -224,7 +225,7 @@ class Batch(L2Fixture):
         self.assertIn("NOT started  beta", out)
         self.assertIn("already going", out)
         self.assertEqual(len(re.findall(r"detached pid \d+", out)), 1)
-        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha --round-file %s" % self.file)
+        self.assertEqual(out.strip().splitlines()[-1], "  wait     pai round wait alpha --round-file %s" % shlex.quote(self.file))
         self.assertTrue(round_headless.running(self.lane("alpha")))
         self.assertEqual(self.lane("beta").get("events") or [], [])
         code, wout, err = self.wait("alpha")
@@ -240,7 +241,7 @@ class Batch(L2Fixture):
         self.assertRegex(lines[2], r"^  output   ")
         self.assertRegex(lines[3], r"^  err      ")
         self.assertRegex(lines[4], r"^  log      ")
-        self.assertEqual(lines[5], "  wait     pai round wait alpha --round-file %s" % self.file)
+        self.assertEqual(lines[5], "  wait     pai round wait alpha --round-file %s" % shlex.quote(self.file))
         self.assertEqual(len(lines), 6)
         self.assertNotIn("all or none", out)
         self.assertEqual(self.wait("alpha")[0], 0)

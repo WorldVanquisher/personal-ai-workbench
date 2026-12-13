@@ -70,6 +70,20 @@ class Close(RoundFixture):
         self.assertEqual(len(arch), 1)
         self.assertIn("archived", out)
 
+    def test_closing_a_closed_round_again_writes_nothing(self):
+        """P29B-006: a second `close --write` used to stamp a new `closed` time and add another archive file."""
+        self.assertEqual(self.close(write=True)[0], 0)
+        first = rnd.load_round(self.path)
+        archive = os.path.join(self.vault, "Agent Inbox", "R9-TEST", "archive")
+        names = sorted(os.listdir(archive))
+        import time
+        time.sleep(1.1)  # the stamp has a resolution of one second
+        code, out, err = self.close(write=True)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(rnd.load_round(self.path)["closed"], first["closed"])
+        self.assertEqual(sorted(os.listdir(archive)), names)
+        self.assertIn("already closed", out)
+
     def test_only_re_limits_the_candidates(self):
         it = self.items(only_re=r"/(alpha|beta)$")
         self.assertEqual(it["alpha"]["action"], "remove")

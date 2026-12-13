@@ -528,6 +528,9 @@ def lane_status(ln, tmux, procs, quiet_s=QUIET_AFTER_S):
         row["headless"] = {"running": round_headless.running(ln), "runs": h.get("runs", 0), "usd": h.get("usd", 0.0),
                            "unknown_cost_runs": h.get("unknown_cost_runs", 0), "last_exit": h.get("last_exit")}
         row["headless"]["beat"] = beat_view(ln, quiet_s=quiet_s) if row["headless"]["running"] else None
+        evs = [e for e in ln.get("events") or [] if isinstance(e, dict) and e.get("kind") in ("headless", "headless-start")]
+        if evs and evs[-1].get("kind") == "headless" and isinstance(evs[-1].get("quota_exhausted"), dict):
+            row["headless"]["quota_exhausted"] = evs[-1]["quota_exhausted"]  # PAIR26: the run's last event said no usage is left
     return row
 
 
@@ -578,16 +581,30 @@ def status(r, tmux=None, proc="/proc", cfg=None):
 
 def as_json(r, rows):
     import round_pause  # A18: paused, paused_at, pending, done, resume_plan
+    import round_budget
+    q = round_budget.quota_latest(r)
     return dict({"format": "pai-round-status", "version": 1, "round": r["round"], "project": r["project"],
                  "base_sha": r["base_sha"], "lanes": rows, "round_notes_open": notes_open(r).get("_round", 0),
                  "review_notes_error": notes_problem(r)},
-                **round_pause.status_fields(r, rows))
+                **dict(round_pause.status_fields(r, rows), **({"quota": round_budget.quota_json(q)} if q else {})))
+
+
+def headless_flag(h):
+    """The `headless: ...` words of a lane in status (also what `pai round web` shows): h is a lane row's `headless`."""
+    return "headless: %s%d run(s), %.4f USD%s, last exit %s" % (
+        "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
+        " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
+        h["last_exit"] if h["last_exit"] is not None else "-")
 
 
 def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     import round_pause
     out += round_pause.status_lines(r, rows)
+    import round_budget
+    q = round_budget.quota_latest(r)
+    if q:
+        out.append(round_budget.quota_line(q))
     problem = notes_problem(r)
     if problem:
         out.append("  review notes cannot be read, so none are counted: %s" % problem)
@@ -609,10 +626,7 @@ def render(r, rows):
             flags.append("%d open review note(s): %s" % (x["notes_open"], notes_command(r, x["lane"])))
         h = x.get("headless")
         if h:
-            flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (
-                "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
-                " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
-                h["last_exit"] if h["last_exit"] is not None else "-"))
+            flags.append(headless_flag(h))
         q = x.get("queue") or {}
         if q.get("since_checkpoint", 0) >= CHECKPOINT_EVERY:
             flags.append("checkpoint overdue: %d item(s) finished since the %s" % (
@@ -621,6 +635,8 @@ def render(r, rows):
             flags.append("no screen change for %d min" % (x["quiet_seconds"] // 60))
         if flags:
             out.append("             " + "; ".join(flags))
+        if (h or {}).get("quota_exhausted"):
+            out.append("             quota used up: " + round_budget.quota_exhausted_text(h["quota_exhausted"])[len("USED UP: "):])
         if (h or {}).get("beat"):
             out.append("             " + beat_text(h["beat"]))
         if h and h.get("running") and x.get("quiet_problem"):

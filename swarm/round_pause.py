@@ -200,8 +200,11 @@ def facts(ln, row):
     headless = bool(ln.get("headless")) or any(e.get("kind") == "headless-start" for e in ln.get("events") or [])
     started = bool(cp) or headless or any(e.get("kind") == "launch" for e in ln.get("events") or []) or \
         any(q.get(k) for k in ("done", "prototype", "doing", "blocked")) or bool(row.get("agent_pid"))
+    import round_wait  # a headless lane hands in with DONE after a clean run, not with a sealed checkpoint
+    handed_in = headless and round_wait.hl_state(ln)["state"] == "done"
     return {"working": working(row), "sealed": ok, "checkpoint": cp, "started": bool(started), "headless": headless,
-            "live": bool(row.get("agent_pid")), "done": not working(row) and ok and not q.get("doing")}
+            "live": bool(row.get("agent_pid")), "handed_in": handed_in,
+            "done": not working(row) and (handed_in or (ok and not q.get("doing")))}
 
 
 def _send_command(ln):
@@ -239,6 +242,9 @@ def step(ln, row):
         why = "Claude waits on a dialog (%s): only the owner answers it" % row.get("dialog") \
             if row.get("state") == "blocked-on-dialog" else "still working: let it finish, then collect"
         action, commands = "wait", ["pai round status", "pai round collect --write"]
+    elif f["done"] and f["handed_in"]:
+        action, why = "accept", "a headless run ended cleanly and DONE is there"
+        commands = ["pai round collect --accept --lane %s" % name]
     elif f["done"]:
         more = _more(f, row)
         action, why = "accept", "%s is sealed%s" % (f["checkpoint"], "; " + more if more else "")
@@ -507,7 +513,7 @@ def _summary(rec, rows, r, log):
             continue
         if not f["done"]:
             open_.append("%s (%s)" % (ln["name"], "unfinished" if f["started"] else "never started"))
-        elif _more(f, row):
+        elif not f["handed_in"] and _more(f, row):
             left.append("%s (%s)" % (ln["name"], _more(f, row)))
         else:
             over.append(ln["name"])

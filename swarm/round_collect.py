@@ -482,6 +482,14 @@ def budget_main(a, r, out, cfg=None):
             "remaining_usd": a.remaining, "suggested_items": suggest}
     unknown = sum(int((ln.get("headless") or {}).get("unknown_cost_runs") or 0) for ln in r["lanes"])
     data["unknown_cost_runs"] = unknown
+    quota = round_budget.quota_latest(r)
+    if quota:
+        data["quota"] = round_budget.quota_json(quota)
+    import round_wait as hs  # PAIR21 hlreport: a headless lane has no queue items; say what it has instead
+    hl = hs.hl_summary(r)
+    data["headless"] = {name: {"state": st["state"], "unknown_cost_runs": int(((rnd.lane(r, name).get("headless")) or {}).get("unknown_cost_runs") or 0)}
+                        for name, st in hl["lanes"].items()}
+    no_items = bool(hl["lanes"]) and not done and not todo  # only headless lanes have run: nothing to divide the cost by
     if a.json:
         print(json.dumps(data, indent=1), file=out)
         if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=sys.stderr)) == "failed":
@@ -489,18 +497,34 @@ def budget_main(a, r, out, cfg=None):
         return 0
     print("pai round budget %s" % r["round"], file=out)
     for x in rows:
+        st = hl["lanes"].get(x["lane"])
         print("  %-10s claude -p %.4f  RC %.4f  JEV %d req / %d tok (%.5f)  = %.4f USD  done %d  left %d" % (
             x["lane"], x["claude_p_usd"], x["rc_usd"], x["jev_requests"], x["jev_tokens"], x["jev_usd"], x["usd"],
             x["done"], x["todo"]), file=out)
+        if st:  # the lane's own words: its runs and what is not in the sum
+            h = rnd.lane(r, x["lane"]).get("headless") or {}
+            print("             headless %s: %d run(s)%s%s%s" % (
+                hs.HL_WORDS[st["state"]], int(h.get("runs") or 0),
+                ", %d of unknown cost (not in the sum)" % h["unknown_cost_runs"] if h.get("unknown_cost_runs") else "",
+                "; the run going now is not in the sum yet" if st["state"] == "running" else "",
+                "; the sum is claude -p's own reported cost (usage.jsonl)"), file=out)
+            continue
         t = x["tokens"]
         print("             Claude tokens: in %d, out %d, cache write %d, cache read %d (%d message(s), %d session(s)); USD %s" % (
             t["input"], t["output"], t["cache_creation"], t["cache_read"], t["messages"], t["sessions"],
             x["usd_status"] if x["tokens_found"] else "UNKNOWN (no conversation folder found)"), file=out)
     print("  round JEV (collect/route): %d request(s), %d token(s)" % (data["round_jev_requests"], data["round_jev_tokens"]), file=out)
-    print("  total %.4f USD for %d item(s): %.4f USD per item (%s)" % (total, done, per_item, data["per_item_source"]), file=out)
+    if quota:
+        print(round_budget.quota_line(quota), file=out)
+    if no_items:
+        print("  total %.4f USD; headless lanes have no queue items, so there is no per-item figure" % total, file=out)
+    else:
+        print("  total %.4f USD for %d item(s): %.4f USD per item (%s)" % (total, done, per_item, data["per_item_source"]), file=out)
     if unknown:
         print("  %d headless run(s) of unknown cost (no result from claude): not in the total" % unknown, file=out)
-    if suggest is not None:
+    if suggest is not None and no_items:
+        print("  remaining %.2f USD: no item count for headless lanes; each run is capped by --max-budget-usd" % a.remaining, file=out)
+    elif suggest is not None:
         print("  remaining %.2f USD -> next batch: about %d item(s) of the %d left" % (a.remaining, suggest, todo), file=out)
     if not getattr(a, "no_write", False) and pause_if_over(r, cfg, lambda s: print(s, file=out)) == "failed":
         return 1

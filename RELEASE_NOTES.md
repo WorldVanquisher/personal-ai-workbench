@@ -2,11 +2,82 @@
 
 ## 1.0.2 (draft, not released)
 
-Pausing a round, review notes that can be taken back, a warning for lanes that may write one file, three new
-helper commands, and a number of fixes. There is nothing to migrate; see "Changed" for the prompt of a local repository.
+Pausing a round, headless lanes that run in the background and can be waited for, a spending line that pauses the round,
+a stricter guard for round lanes, review notes that can be taken back, a warning for lanes that may write one file,
+helper commands, and a number of fixes. There are no files to migrate, but headless runs and the guard behave differently
+from 1.0.0: read "Upgrading from 1.0.0" below.
+<!-- The commit numbers in these comments are commits of pull request 18, which reached main as one squash commit. -->
 
 ### New
 
+- `pai round review-input LANE REVLANE [--round-file ROUND.json] [--spec FILE] [--write]` builds the read-only
+  `input/` of a review lane from a finished lane's `patches/` and `commit-messages/`: the code after the patches, one
+  diff, the commit messages, the patches, the proposals and the lane's task. It refuses when the lane has no `DONE`,
+  the patch numbers have a gap, a patch does not apply or names a path outside the copy, the result differs from the
+  lane's worktree, or `input/` exists. It changes no Git repository. See docs/ROUND.md.
+- `pai round integrate --with-reviews` (off by default; without it the output is unchanged) applies the
+  `proposals/*.patch` of a lane's review lane right after the lane's own patch and before the next lane. The review lane
+  of `X` is the lane of the round named exactly `Xrev`; it counts once its handoff folder has `DONE`. No such lane, no
+  `DONE` or no patch is one plan line, not an error. Each review patch gets a line (result, files, earlier patches on the
+  same files, who it conflicts with); a patch that is empty, binary, a rename or copy, a symbolic link or names a path
+  outside the repository is `REFUSED` with the reason, counted with the conflicts (exit 1), and the rest goes on. A
+  `REVIEW.md` that mentions a blocker gets a "read it first" line; nothing is concluded from it. A review lane's patches
+  are not applied a second time by `--proposals all`. See docs/ROUND.md.
+- `pai round status`, `pai round budget` and `pai round wait` now show how much of claude's 5-hour and weekly usage
+  limit is used, as claude itself reports it in the rate-limit events of its headless logs: one line with both
+  percentages, when each window resets, when the log the reading came from was last written, and which lane's log it
+  was. (`wait` prints it when it ends because the lanes are done, not after a `--timeout`.) The figure is claude's for
+  the whole account, not what the round spent. It is read only from the logs already on disk, so it can be hours old;
+  nothing asks claude for a fresh one. A window whose reset time has passed is marked expired, and a window that is
+  missing or has a value that cannot be right is shown as unknown. `pai round status --json` and `pai round budget
+  --json` gain a `quota` key when there is a reading; with no headless log, or no usable reading in it, the output is
+  unchanged. `pai round launch --headless` accepts `--stop-at-5h PERCENT` and `--stop-at-week PERCENT` (above 0, up to
+  100): a launch is refused when the newest unexpired reading is at or above PERCENT, and goes ahead, saying the usage
+  is unknown, when there is no reading or it has expired. When several lanes are launched together with one of these
+  options, the line is checked again before each lane; the lanes after the point where it is reached are not started
+  and the output names them, and runs that are already going are not touched. A run whose last rate-limit event from
+  claude has a status (the event's own or a window's) other than `allowed` or `allowed_warning` now ends with a `USED
+  UP` line that gives the reset time and the `pai round launch LANE --headless --resume` command to continue; the
+  words of the result text are not used for this. The real logs this was checked against (451 `allowed` and 4
+  `allowed_warning` events) contain no used-up event, so that case is covered only by events made up from the meaning
+  of the fields.
+- `pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]` sums up a night in one read-only command:
+  it reads every round under the vault's `Agent Inbox` created on `--since` or later (default: yesterday and today),
+  or the rounds you name (a round name, a state folder or a ROUND.json), and writes nothing. The `pai round night`
+  output is Markdown that can be pasted into Obsidian as it is: one table per project with a row per lane (state, the
+  review lane's state, the review's conclusion line, patches, cost), then "Not finished", then totals (rounds, lanes,
+  known cost, runs of unknown cost). `pai round night` quotes the conclusion of a review as the first line of the
+  review lane's `REVIEW.md` that states it, as written (a `|` is escaped so the table holds), or says `没找到结论行 (no
+  conclusion line found)`; it does not summarise the review text. `pai round night` lists under "Not finished" the
+  lanes that are not done (ended without DONE, failed, sign-in expired, killed, running or not started), lanes that
+  are done and have no review, and lanes whose conclusion line names a blocker or a major with a number above 0
+  (`blocker 0, major 1`, `1 个 major`); only the review's own sentence is quoted, and it does not judge whether the
+  finding was fixed. A conclusion line that says blocker or major with no number is not flagged. `pai round night`
+  takes lane states from `round_wait.hl_state` and costs from `round_collect.lane_usage` and
+  `round_collect.round_total`, as `pai round report` does; a round it cannot read is one line in the output and the
+  exit code is 1, while the other rounds are shown as usual.
+- `pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-budget-usd N] [--timeout SECONDS]
+  [--resume] [--write]` runs the four manual steps of a review in one command: `pai round wait LANE`, `pai round
+  review-input LANE REVLANE --write`, `pai round launch REVLANE --headless --detach --write` and `pai round wait
+  REVLANE`. Each step calls the function of that command. `REVLANE` defaults to the lane that `review = true` created
+  for `LANE`; without one, the command says so and exits 2. Without `--write` it prints one line per step, what the
+  step would do and where things stand, and writes and starts nothing. With `--write` it prints one line per step and
+  ends with a summary: how the two lanes ended, what their headless runs cost, where `REVIEW.md` is, and whether the
+  review left patches. It stops and says which step, why and how to go on when the lane has no `DONE`, a patch does
+  not apply, the round is paused, claude is not signed in, there is no budget, or the review ended without `DONE`
+  (including when it reached its budget). The same command can be run again: a lane that has `DONE` is not waited for,
+  an `input/` that matches the lane's current patches is kept, an `input/` that differs stops the command and is never
+  replaced, a review that is running is waited for and not started twice, and a review that has `DONE` only prints the
+  summary. `--max-budget-usd`, `--timeout` and `--resume` go to `launch --headless` unchanged. Exit code 0 means the
+  review is handed in (it has `DONE` and `REVIEW.md`), 1 means the command stopped at a step, 2 means wrong use.
+  Without `--write`, 0 only means that nothing would stop the steps now (no review exists yet) and 1 means a step
+  would stop. When a step stops, the command prints the command to run again, quoted for the shell and with `--spec`,
+  `--max-budget-usd`, `--timeout` and `--resume` as you gave them. It merges nothing and changes no Git repository,
+  branch or worktree. See docs/ROUND.md.
+- `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
+  review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
+  folders, and under one placeholder folder in its worktree that names nothing in the repository. pai does not start the
+  review lane or merge its patches, and `--lane alpha` alone does not bring `alpharev`. Files without `review` behave as before. See docs/LANES.md.
 - `pai round pause [--now] [--write]` and `pai round resume [--write]`. While a round is paused, `launch --write`,
   `inject`, `next --send` and `new --write` into it are refused, and `status`, `report`, `brief`, the board and the
   round's vault note say so; `status --watch` holds once no lane is working. `--now` also runs `pai round stop`, so only
@@ -20,6 +91,46 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   request that nothing enforces, and it has not been tried with a real Claude. A lane that cannot take it gets nothing
   and the exit code is 1; the pause holds. `--no-stop-message` sends nothing. The prompt templates tell a worker to obey
   it. <!-- 8331d68 30d73b6 -->
+- `pai round web` shows headless runs: per lane whether one is running (since when, how long ago anything moved, and "quiet
+  too long"), the runs and cost so far (runs of unknown cost counted apart), the last run's result, the refused calls,
+  claude's own words when a run ended with an error and the sign-in hint, and whether `DONE` is there; one line gives the
+  cost of the round and the `[budget] pause_at_usd` line. It reads the same functions as `pai round status`, stays
+  read-only, and a round without headless runs looks as before. A headless lane without a tmux window is no longer shown
+  as a red `no-window`, and the page can be used on a phone-width screen.
+- `pai round web` is readable on a phone: at 640 px wide or less, each row of the lane, headless-run and check tables
+  becomes a card, with the lane name and state on top and every other value labeled by its column name. On a headless
+  lane's card the state word comes first, then whether `DONE` is there, the last run and the cost; long text (refused
+  calls, claude's words, tmux window, worktree, branch, session name, notes) is folded under a summary that opens with
+  a tap, or with Tab and Enter or Space. The cards are drawn again on every refresh; what you opened
+  stays open.
+  A headless lane's state is now said in words, taken from the same `hl_state` judgment as `pai round wait`: "已交" when
+  the lane's last run ended cleanly and `DONE` is there, and a highlighted "⚠ 跑完了，但没有 DONE" (with a red card edge on a
+  phone) when it ended without `DONE`; the other states are "⚠ 失败", "⚠ 登录失效", "⚠ 中途被杀", "在跑" and "没开始". `GET
+  /api/round/status` carries it as `headless.hl`. Wider than 640 px the tables stay tables (up to 760 px they still
+  scroll inside their own box), with one added state column in the headless-run table and the state word appended to a
+  headless lane's state in the lane table; the page follows the system's light or dark setting, stays read-only, loads
+  nothing from outside and keeps its Content-Security-Policy.
+- `pai round web` keeps the folds you opened or closed when you press "refresh": a fold is remembered by its table,
+  lane and column, a lane that is gone loses its record, and the keyboard focus returns to the same summary if it was
+  on one. The state lives only in the page's memory and nothing is written to browser storage; a reload of the page,
+  or crossing the phone/wide breakpoint, resets every fold to the default. `pai round web` shows one line with the
+  5-hour and weekly usage of claude's limits above the headless runs: it is the line `pai round status` prints, built
+  by the same function. The figure comes from logs already on disk, so it can be hours old (the line says when it was
+  read); nothing asks claude for a new one. The line is not shown when there is no reading. `GET /api/round/status`
+  has a new key `quota_text` (the same line as a string, or `null` without a reading); the existing keys are
+  unchanged.
+- `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
+  whether `DONE` is there, instead of asking for windows and checkpoints they never had. BOARD.md and the notes of
+  `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
+  reads as before.
+- The worker guard refuses `git apply --check` with an option built by the shell (`$X`, `$(...)`, backquotes), which could
+  have turned into `--apply`; a patch file kept in a variable needs `--` before it
+  (`git apply --check -- "$P"`), as the refusal says; `$DIR/x.patch` works as before.
+- The worker guard reads a shell script in two cases: when one command writes it with a here-document and then runs it,
+  and when a shell runs a file that exists, is at most 16 KiB and under 300 lines, lies in the worktree or the lane's own
+  folders and is not tracked by git. The refusal names the script and the line. It does not read scripts run by
+  `python3`, `node` or `make`, or a script reached in another way (a variable, `cd` first, `if`, `timeout`, `xargs`,
+  a copy under another name): it guards against slips and is not a sandbox.
 - `pai agents notes withdraw` appends a withdrawal mark to a review note, `pai agents notes add --replaces` writes a
   corrected note and withdraws the old one, and `pai agents notes add ROUND _round` writes a note on the round as a
   whole. Notes are still never attached to a message by themselves. <!-- 968080e -->
@@ -57,6 +168,81 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   step is reported as passed, failed or skipped with the reason. Linux and macOS; the repository is only read.
   <!-- 0ab6dec -->
 
+- `pai round launch LANE --headless --detach --write` runs a lane in the background, in a session of its own, so it goes on
+  when the terminal closes. Several lanes can be started with one call: every lane is checked first and none is started
+  when one would be refused. `pai round wait [LANE ...]` waits for the runs without writing anything, prints how each
+  ended, its cost and whether the handoff has its `DONE` file, and exits 1 for a failed run and 2 at `--timeout`.
+  <!-- a84c2c5 4c9b8a2 f95401c b6e77a9 -->
+- When claude ends a headless run with an error, the report quotes what it said (masked, one line), and an expired
+  sign-in is named as such, with the command that fixes it. Before, such a run read `exit 1, success`.
+- `pai round launch --headless` asks `claude auth status` before it starts anything (preview and `--write`; a batch asks
+  once). If claude says in so many words that it is not signed in, nothing starts, the exit code is 1 and the line names
+  `claude auth login`. If the question cannot be answered (no such subcommand, a timeout of 5 s, an output it does not
+  know) it only warns and starts. A set `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or similar variable is looked at by
+  name only and is never refused; the preview also notes a lane whose last run ended on the sign-in. It has been tried
+  with a stand-in claude only: how the real `claude auth status` answers for a login that has expired and cannot be
+  renewed is not known, so this does not stop every expired login.
+- A headless run counts the tool calls claude was refused, by who refused them (the guard, claude's permission layer, its
+  classifier, its built-in safety check). `pai round wait --refusals` lists them and `--full` shows whole commands;
+  credentials are masked by pattern, so read the list before you share it. <!-- 6f075f3 88e277b 0bd677c -->
+- `wait` also checks the files a lane's handoff names and says which of them are missing. <!-- 88e277b f7f6b7e 6cb3b1b -->
+- `[budget] pause_at_usd = N` in `round.toml` pauses the round, as `pai round pause --write` does, once its recorded
+  spending reaches N US dollars. It is off when unset, fires once per line, and counts recorded cost only. <!-- 37b4a00
+  ae7395c 65f10e2 2e1afda -->
+- `pai round status` shows the heartbeat of a running headless run and marks one that has been quiet for longer than
+  `[headless] quiet_after_s`. <!-- 21ef811 929e5ba 394276e -->
+- `[headless] mcp_config` names the one MCP configuration file that headless runs load, and `[headless] disallowed_tools`
+  adds deny rules. `pai doctor` checks both, and `allowed_tools`, the way launch does. <!-- 4e2a4d9 515476c cbcf4a8 -->
+- A headless run that times out is ended in two steps (SIGTERM, then SIGKILL after `--grace`) and leaves a partial report:
+  Git status and diff, the newest checkpoint, and what claude had done. <!-- 84cd97e d54a5e7 -->
+- The `pai round` commands that read a round take `ROUND.json` both as an argument and as `--round-file`. <!-- 3af4697 -->
+- `python3 -B tools/claim_check.py --repo . --range BASE..HEAD` checks by experiment what a commit says about its tests: it
+  puts the product files back to the parent's version in a copy and the tests must fail. Linux and macOS.
+  <!-- b3e7c94 af8ad82 6c778e2 -->
+- `swarm/publish_check.py` also rejects experiment leftovers in the lines a commit adds (`--no-leftovers` turns it off).
+  <!-- e87b11f af8ad82 -->
+- `tools/full_checks.py` has an `env-matrix` step: the changed test modules run in three unclean environments.
+  <!-- bfa2e2f 1ab16b9 -->
+
+### Upgrading from 1.0.0
+
+Install the new archive the way docs/REFRESH.md describes (verify it, extract it, run its `bin/pai install`); 1.0.0 stays
+in `versions/` for a rollback. Configuration files, notes, run state and rounds are not touched by the install and need
+no migration, and the read-only `pai round` commands change none of them. A command that writes does write them: for
+example `pai round pause --write` rewrites `ROUND.json` (it adds a `pause` key and writes the keys sorted). What is
+different in use:
+
+- **Headless runs load no MCP server** unless `[headless] mcp_config` names a file, whatever your own Claude settings list.
+  <!-- c3664da -->
+- **Headless runs always pass a deny list**: web fetch and search, `git push`, `git remote`, `curl`, `wget`, `ssh`, `docker`,
+  `sudo`, `pip install`, `npm install` and others, and the forms of `git apply --check` that write. `round.toml` can add to
+  it, not remove from it. It is not a sandbox: an interpreter you allow can still reach the network. <!-- c3664da -->
+- **Headless runs allow four read-only Git commands by default**: `git apply --check`, `git status`, `git log` and
+  `git show`. <!-- 2caa7c5 e77d4bc -->
+- **The headless claude no longer gets your `PAI_*` variables or `VAULT`.** It gets a private `PAI_SWARM_HOME` and an empty
+  private `XDG_CONFIG_HOME`, and the pai it runs does not follow the `pai.*` keys of the lane's own repository. `HOME` is
+  unchanged. Other tools that follow `XDG_CONFIG_HOME` see the empty folder too. <!-- 76be996 2e0e631 -->
+- **Processes and tmux servers a headless run leaves behind are ended** when it ends, and its private `TMPDIR` is removed.
+  <!-- 92e62c0 90757ea -->
+- **`--timeout` and `--grace` refuse values that make no sense** (`--timeout` 0, negative, not finite or above 2000000 s;
+  a negative or not finite `--grace`) before anything starts. <!-- 9782071 a2b249e -->
+- **The output of a headless run is `<time>.jsonl`**, one event per line, instead of `<time>.json`. Old files are still read.
+  <!-- d54a5e7 -->
+- **The guard of round lanes refuses more**: deletes whose target it cannot verify, kills by name, writes through links, shell
+  standard input or a changed folder, `git diff`, `log` and `show` with `--output`, and unpacking or applying outside the
+  lane's folders. It also stopped refusing several kinds of read-only work. It remains a filter for the usual ways of
+  writing a command, not a sandbox. <!-- 8a6c96a 6ef0b6b a1255f0 18ec37b 41d73cb caa7443 dbf4b33 -->
+- **`round.toml` is looked for under `$XDG_CONFIG_HOME/pai/`** when that variable is set; it was always `~/.config/pai/`.
+  Move the file if you have the variable set to another folder. Until you do, `pai doctor` only prints an `info` line
+  (`no round configuration at …`) and the round runs on the built-in default: your `[headless] allowed_tools` and
+  `disallowed_tools`, `[budget]` and the other settings are not applied. <!-- 2e0e631 -->
+
+Going back to 1.0.0 after you used the new version: run `bin/pai install` from the 1.0.0 folder. Rounds, handoffs and
+notes still read. 1.0.0 does not know the new `round.toml` keys (`[run]` and `add_round_docs`, `[budget] pause_at_usd`,
+`[headless] quiet_after_s` and `disallowed_tools`): its `pai doctor` reports each as a PROBLEM and exits 1, so delete
+those lines first. It also does not know the `pause` key of `ROUND.json`: a round that is paused is not paused for
+1.0.0, and its `launch` does not refuse it. Run `pai round resume --write` before you go back.
+
 ### Changed
 
 - The first line of a worker prompt no longer prints the path of a local or mirror origin: it shows the folder name and
@@ -67,6 +253,23 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
 
 ### Fixed
 
+- `pai round integrate --with-reviews` now gives the "read it first" line for a `REVIEW.md` that counts the other way
+  round (`1 blocker, 0 major`); the 0 of the next count was taken for "no blockers".
+- `pai round pause` / `resume` and the budget pause list a headless lane that ended cleanly with `DONE` as "accept"
+  (`pai round collect --accept --lane X`), not as "restart" with a launch command; its row in the pause summary is
+  "finished". A lane that never started in a headless round still gets the interactive launch command (not changed).
+- The `USED UP ... continue with:` command and the `wait` lines that `pai round launch --headless` prints quote the
+  round path (the real vault folder is `Agent Inbox`, with a space).
+- `pai round brief` and `report` no longer say a headless lane has no `DONE` when it has and only a later run failed.
+- `pai init` and `pai doctor` quote paths with spaces in the commands they print (`rm -rf`, `nano`); a control
+  character in a path is refused with a message instead of a traceback.
+- `pai handoff new --preview` now shows the same draft the write makes (round, lane, checkpoint, SHAs, queue items,
+  sources) and refuses what the write refuses.
+- `pai round close --write` on an already closed round writes nothing.
+- `pai round launch --write` exits 1 with NOT RUNNING when claude is not running after the start.
+- `pai init` with a home folder whose path has a space makes its local origin as a `file://` URL; before, every run
+  ended with a PROBLEM.
+- `pai doctor` no longer reports `[headless] quiet_after_s` as an unknown field.
 - A remote URL's user name, password or token is removed also when it contains characters such as `@`. <!-- e20f268 -->
 - `pai round pause --now` no longer ends an idle session whose lane has an item in progress in its queue; a lane that was
   sent a message after its newest checkpoint was sealed is sent the stop request too; of two overlapping
@@ -106,7 +309,7 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   while the round is paused. The line now says so and names the ways out: resume, ask it to seal, pause `--now` again,
   or stop the session yourself. <!-- a032beb -->
 - `docs/frontmatter.schema.json` and the schema in `pai/vault.py` list the `paused` and `paused_at` keys of lane and
-  round notes. <!-- d824ff7 -->
+  round notes, and the `headless_*` keys of lane notes. <!-- d824ff7 -->
 - `tools/full_checks.py` removes the short folder it makes under `/tmp` for a long working path when the run ends.
   <!-- 5af434c -->
 
@@ -153,6 +356,10 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
 
 ### Known limitations
 
+- The private `XDG_CONFIG_HOME` was tried with a real Claude (Code 2.1.332) on one Linux machine only: sign-in, Git
+  and file edits worked, and `go` and `npm` started. The tests use a stand-in.
+- The deny rules for the writing forms of `git apply --check` were checked with a pattern matcher that reads `*` as any
+  text, not with a real Claude. The guard refuses the same forms by itself.
 - Pause covers `pai round` on one machine only: `pai paste`, `pai run`, keys you type into tmux and your own timers are
   not held. Pausing on a usage threshold is not implemented.
 - A lane that is idle when the pause is written is not asked to stop; if something of its own wakes it, it goes on as

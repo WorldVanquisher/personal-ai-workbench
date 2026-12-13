@@ -211,7 +211,7 @@ pai round status [ROUND.json | STATE_DIR | --round-file ROUND.json] [--json] [--
 | checkpoint | lane 的 handoff 文件夹里最新的 `cp-*`；有 RESTART.md 时加 `+R` |
 | queue | 这条 lane 的 `queue`（ROUND.json；否则 `<work_dir>/queue`）的合计和下一项 |
 
-这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json（没设 `$VAULT` 时，用 `round.toml` 里的 `vault`，`pai init` 会写它）。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
+这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json（没设 `$VAULT` 时，用 `round.toml` 里的 `vault`，`pai init` 会写它）。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。有无头 lane（`pai round launch --headless`）的轮次里，BOARD.md、lane 笔记和这一轮的笔记不再对它们写 `no-window`（无头 lane 本来就没有窗口），而是写 `pai round brief` 写的状态（正在跑、已交、跑完没有 DONE、失败、登录失效、被杀、没启动），花费和 `pai round budget` 是同一个数；lane 笔记的 front matter 新增 `headless_state`、`headless_exit`、`headless_cost_usd`、`headless_runs`、`headless_usd`、`headless_done`（已有的字段和取值不变，`status` 仍是 `no-window`）。只有登录失效会把 `needs_owner` 置为 true。没有无头 lane 的轮次写出的页面和以前一样。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
 `name_ok` 和 `why`，以及 `l2` 和 `l2_problems`（`[{level, code, message}]`，来自 `pai round l2 LANE --check`）。
 带 `--write-vault` 时，lane 笔记会显示 L2 的状态，缺失、过期或 dirty 的 L2 算作需要 owner。
 
@@ -332,7 +332,7 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--stop-at-5h PERCENT] [--stop-at-week PERCENT] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write   # 一次开多条线，全开或全不开
 pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
@@ -345,7 +345,7 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   文件夹里（worktree、仓库和任何人的全局设置里都不放任何东西）。它包含针对 git/gh 写操作的 `permissions.deny`，以及
   `swarm/guard.py` 的 PreToolUse hook（经由 `swarm/round_guard.py`）：不做 git/gh 写操作，不碰 `.git`，除了这条 lane 的 handoff 和 work 文件夹以及 /tmp 之外不在 worktree 之外写入，并且对于在 LANES.toml 里有 scope 的 lane，不在 worktree 里
   `scope.write` + `scope.append_only` 之外写入。`--no-guard` 不带它启动。`pai round status` 根据正在运行的进程自己的
-  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，而不是脚本在内部做了什么。真正的 Claude
+  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，拒绝信息会写出是哪个脚本的哪一行；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 16 KiB 且不超过 300 行、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、300 行及以上的脚本、通过变量、通配符、`if`/`then`、`timeout`、`xargs` 或 `<` 运行的，先 `cd` 再运行的，复制成别的名字再运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
   Code 是否遵守它，由 mastermind 在一次真实运行中检查。
   写目标检查（`swarm/guard.py`）读什么：写目标必须是字面路径，只有一个例外。变量在确定它装的是什么时按它的值算：只赋值一次，由顶层自己的一句赋值
   （`W=/abs/dir; cp a $W/x`，或 `export W=/abs/dir`；不在 `&&`、`||`、`|`、`&` 之后，不在 `( )`、`{ }`、`if`、`for`、函数里），值是字面绝对路径
@@ -428,16 +428,28 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | 权限模式 | lane 的 `permission_mode`，否则 `acceptEdits`；绝不加绕过权限的参数 |
 | MCP | 总是 `--strict-mcp-config`，**没有关掉它的开关**：不加载任何 MCP 服务器，不管用户自己的 Claude 设置里配了什么。round.toml 的 `[headless] mcp_config = "/绝对/路径.json"`（owner 写的、只列允许的服务器的文件）会加 `--mcp-config` 指向这一个文件；文件不存在、不是 JSON、不是对象，就在启动任何东西之前拒绝 |
 | allow 规则 | PAIR12 起（O14）每次无头运行默认放行四条只读规则，即 `swarm/round_headless.py` 里 `DENY` 旁边的 `DEFAULT_ALLOW`：`Bash(git apply --check:*)`、`Bash(git status:*)`、`Bash(git log:*)`、`Bash(git show:*)`（不含 `git diff`：给它仓库外的路径就能打印用户能读的任何文件，而守卫只判写不判读；没有写、提交、推送或联网的命令；守卫 hook 照样判每一次调用）。round.toml `[headless] allowed_tools` 里 owner 的规则在前，后面接 owner 没写的默认规则（一起以 `--allowedTools` 传；预览一行是 `allow    N built-in read-only rule(s) and M from round.toml [headless] allowed_tools: …`，被 deny 覆盖的默认规则标 `(default; also denied: no effect)` 或 `(default; covered by deny RULE: no effect)`；要停掉某条默认规则，就把它加进 `disallowed_tools`）。除了默认规则，owner 不写就没有别的放行；round.toml 一条放行规则都没写时预览会警告（`no allow rule in round.toml (only the read-only defaults)`） |
-| deny 规则 | 总是 `--disallowedTools`，带内置的 20 条，和 NAS runner 一样：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合、或比 deny 的 `Tool(prefix:*)` 更窄的规则（`Bash(curl https://x:*)` 对 `Bash(curl:*)`）不起作用（deny 优先），预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)`；比 deny 更宽的规则不标。**只管无头**：有窗口的 launch（owner 看着的）不变 |
-| 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
+| deny 规则 | 总是 `--disallowedTools`，带内置清单：`git apply --check` 会写文件的几种写法（`--apply`、`--index`、`--cached`、`--3way`、`-3`、`--reject`、`--intent-to-add`、`--build-fake-ancestor` 和它们的缩写；守卫也会拒这些，`-3` 和别的短选项连写时只有守卫拒），加上和 NAS runner 一样的 20 条：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合、或比 deny 的 `Tool(prefix:*)` 更窄的规则（`Bash(curl https://x:*)` 对 `Bash(curl:*)`）不起作用（deny 优先），预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)`；比 deny 更宽的规则不标。**只管无头**：有窗口的 launch（owner 看着的）不变 |
+| 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane、claude 明确说自己没登录（见下面“登录检查”） |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
 | `--timeout` | 默认 7200 秒；必须是大于 0 且不超过 2000000（约 23 天；更大的值在 claude 起来之后才报错）的数（`-1`、`0`、`nan`、`inf` 在开跑前就被拒，退出码 2；一次多条时一条都不开）；超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
 | `--grace` | 默认 30 秒（0 = 不等；负数或非有限数在开跑前就被拒，退出码 2）：超时或中断时 SIGTERM 到 SIGKILL 的间隔；再中断一次就跳过等待。随后写 `<时间>.partial.md`（git status 和相对 base 的 diff、最新 checkpoint、`.err` 尾部、回收清单），外加一节“claude 做到哪了”：assistant 事件数（流里一条消息按内容块拆成多行，所以不是 claude 的轮数）、工具调用次数、最后 10 次调用的工具名（不抄参数）、最后一段 assistant 文字的前 500 字，都从输出文件读 |
 | 私有 TMPDIR | 每次运行有 `<work_dir>/headless/<时间>.tmp/` 和 `PAI_RUN_ID`；结束时，本用户带这个 `PAI_RUN_ID` 的进程被结束，socket 在其中的 tmux 服务器用 `-S` 停掉，目录删除。清空了环境变量的进程找不到 |
-| worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude。PAIR12 起 claude 还会拿到私有的 `PAI_SWARM_HOME=<本次运行的 TMPDIR>/pai-swarm`（worker 里的 pai 绝不用真实的 `~/.cache/pai-swarm`：JEV 用量账本和 worktree 锁）和空的 `XDG_CONFIG_HOME=<本次运行的 TMPDIR>/xdg`（0700），所以它跑的 pai 读不到 `~/.config/pai/round.toml` 和 `config.toml`；两者在运行结束时随 TMPDIR 一起删掉。`HOME` 不变（其他跟随 `XDG_CONFIG_HOME` 的工具，例如 git 的 `~/.config/git/config` 和 gh，也看到空目录） |
+| worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude。PAIR12 起 claude 还会拿到私有的 `PAI_SWARM_HOME=<本次运行的 TMPDIR>/pai-swarm`（worker 里的 pai 绝不用真实的 `~/.cache/pai-swarm`：JEV 用量账本和 worktree 锁）和空的 `XDG_CONFIG_HOME=<本次运行的 TMPDIR>/xdg`（0700），所以它跑的 pai 读不到 `~/.config/pai/round.toml` 和 `config.toml`；两者在运行结束时随 TMPDIR 一起删掉。`HOME` 不变（其他跟随 `XDG_CONFIG_HOME` 的工具，例如 git 的 `~/.config/git/config` 和 gh，也看到空目录）。`PAI_NO_GIT_POINTERS` 是 worker 所在仓库的 Git 目录：它跑的 pai 不跟随这个仓库的 `pai.*` 键（`pai.config`、`pai.roundconfig`、`pai.workbenchhome`，指向 owner 的文件），`pai init` 也拒绝改它们；别的仓库的键照常生效，同一项目的另一个 clone 也算别的仓库。它防误用，不是屏障：worker 可以把它去掉 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
+
+### 登录检查：启动前先问 `claude auth status`
+
+2026-12-13 有一台机器上 claude 的登录过期了，`pai round launch --headless --detach` 照样启动，几秒后零花费退出。PAIR19 起，启动前先问一次，预览和带 `--write` 都问（输出里的 `sign-in` 行）：
+
+- **`claude auth status` 明确说没登录**（`{"loggedIn": false}`）：拒绝启动，什么都不起，退出码 1，提示 `claude auth login`。多条线（`L1 L2 ... --detach`）**只问一次**，后台各运行不再问；被拒时一条都不起。单条 `--detach` 由它要起的那个运行自己拒绝，文字和退出码相同。
+- **查不出来**（旧版 claude 没有 `auth status`、超时、输出不认识、找不到 claude）：打印 `sign-in  could not be checked (...); starting anyway`，照样启动。问话在 `swarm/round_headless.py` 的 `SIGNIN_TIMEOUT`（5 秒）后放弃。
+- **设了凭据变量**（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_FOUNDRY`；空值不算）：claude 不用 `claude auth login` 也能跑，而 `auth status` 对这些变量什么也不说，所以**不问**，也不会因登录而拒绝。只看变量在不在：值不读、不打印、不记录（输出里只写变量名）。变量有没有效不检查。
+- **这一轮里某条线上一次运行因登录而结束**（`headless` 事件里的 `reason.login`，即 claude 的 `authentication_failed` 标记），而且之后整个轮次没有成功的运行（退出码 0 且不是 failed）：预览多一行 `sign-in  note:`，点出那条线。只是提醒，不拒绝（登录可能已经修好了）；下一次成功运行后就不再出现。
+- claude 自己的回答从不打印、不保存：里面可能有账号信息。
+
+**这不保证什么。** 只挡“claude 明确说没登录”这一种。登录**已过期且不能续**时 `claude auth status` 怎么回答，没有对真的 claude 验证过；它可能在真正发请求之前仍报 `loggedIn: true`。那样的启动照常开始，运行立刻结束，和以前一样；结束报告会写明原因（`login    claude's sign-in on this machine is not valid ...`），下一次预览会带上面的提醒。不要把这个检查理解成“挡住所有过期”。测试只用假 claude，没有跑真的 `claude auth status`。
 
 ### 无头放后台：`--detach` 和 `pai round wait`
 
@@ -451,7 +463,7 @@ pai round wait [LANE ...] [--timeout SECONDS]
 - `--detach` 只能和 `--headless --write` 一起用；别的组合（预览、窗口 launch，含带 `--paste-prompt` 的）退出码 2，什么都不起。
 - 它在**自己的会话**里（`setsid`：没有控制终端，调用方的 SIGHUP 到不了它）起同一个 `pai round launch LANE --headless --write`（选项、检查都一样），标准输入是 `/dev/null`，自己的输出写到 `<work_dir>/headless/<时间>.detach.log`。**等到这次运行拿到线的锁、写了 `headless-start` 和心跳后返回 0**，打印后台 pid、输出文件、`.err` 文件、日志文件和 `pai round wait` 那一行。调用方走了，运行照跑：照记花费、照回收，超时或被中断后照写部分报告。
 - 开跑前就被拒（轮次暂停、线的锁被占、没有预算、L2 过期、提示词变了……）：打印和前台一样的拒绝原因，退出码相同且非零，不留后台进程，日志删掉；`--detach` 这次新建的 `headless/` 目录也删掉（原来就有的保留）。120 秒内没开跑的后台进程会被结束（先 SIGTERM，再过 10 秒 SIGKILL）并拒绝，日志保留并点名。“开跑”指线的锁被占且心跳已写；心跳写不进去时（它只是显示，从不拦运行），锁被占加 ROUND.json 里多了一条 `headless-start` 也算开跑，所以调用方不会结束一个已经开跑的运行，输出里会说心跳没写成。
-- `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`），再说交接目录里有没有 `DONE`。
+- `pai round wait` **只读**：不写 ROUND.json、锁或心跳。心跳没有 `ended_at` 且启动者还活着，或别的进程持有 `headless.lock`（用立刻释放的共享 flock 探测，不创建文件），都算还在跑。等到列出的每条线的运行都结束（不写线名：现在正在跑的所有线；一条都没有就说一声，退出 0；点了名但没在跑的线，立即按它最后一次记录报告），每半秒看一次。每条线按 ROUND.json 里这次运行的记录打印和前台 launch 结尾一样的几行（`ended`、`cost`、`reaped`、`partial`，出错时还有 `reason`（claude 的原话）和登录失效时的 `login`），再说交接目录里有没有 `DONE`。
 - `wait` 的退出码：**0** 每次运行都正常结束；**1** 有运行失败（被停、退出码非零、没有 result、`is_error`）、ROUND.json 里没有记录，或花费 `UNKNOWN`；**2** `--timeout` 到了（运行不受影响，仍在跑的线会点名）或命令写错（线名不存在、`--timeout` 不合法）。已结束的线在超时时也会打印。
 - `wait` 对每条线也打印这次运行的 `refused` 行（见下面“被拒的工具调用”）。
 
@@ -466,6 +478,21 @@ pai round wait [--timeout SECONDS]
 - **开跑前全开或全不开。** 先按每条线自己开跑时的检查把所有线检查一遍（轮次暂停、线的锁被占、没有预算、L2 缺失或过期、提示词变了、worktree 缺失、窗口里已有 Claude）。有任何一条会被拒，就一条都不开：逐条打印原因（`REFUSED  线名: ...`，没问题的线打 `ok  线名`），最后一行 `nothing was started`，退出码 1。
 - 都通过后一条接一条地开，每条和单独 `--detach` 一样（自己的锁、预算、暂停、L2 检查在它自己的进程里再做一遍；各打印后台 pid、输出文件、`.err`、日志文件）。检查之后某条开不起来（中间有东西变了）：已开的照跑，输出点明 `started` 和 `NOT started` 的线，退出码 1。
 - 最后一行是给已开的线的一条 `pai round wait L1 L2 ... --round-file F`；不写线名的 `wait` 等全部。
+
+#### 5 小时和每周额度读数（`quota`）
+
+claude -p 会在 stream-json 输出里用 `rate_limit_event` 行自报账号的 5 小时和每周额度用量（`rate_limit_info.unifiedWindows.five_hour` 和 `seven_day`：`utilization`，0.32 即 32%；`resetsAt`，Unix 秒；`status`）。`pai` 从本轮每条线的 `<work_dir>/headless/*.jsonl` 里读这些行（`round_budget.quota_latest`）。不向任何服务器查询，不读凭据。
+
+- **这是 claude 报的整个账号的数，不是这一轮或这条线花的**：同一账号的其他会话也在里面。事件本身没有时间，所以读数的时间取它所在日志最后一次写入的时间（运行在事件之后继续的话，事件实际比这个时间早）。
+- **取哪一条**：最后写入、并且含可用事件的那份日志胜出，其中最后一个可用事件为准。一个窗口要有有限的 `utilization`（0 到 1）和合理的 Unix 时间 `resetsAt` 才可用；缺失、是字符串、是布尔、超范围、格式变了，该窗口都算“不知道”，不猜、不报错。重置时间已过的窗口标为**过期**：照样显示，但绝不用来拒绝启动。
+- **`status`、`budget`、`wait`** 有读数时各多打一行，没有读数时什么也不多打（输出和以前相同）：
+  `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
+  （`wait` 在各线摘要之后只打一次，且只在各线都结束时打；`--timeout` 超时退出时不打）。读数只来自磁盘上已有的日志，可能是几个小时以前的：没有任何东西会去向 claude 要新的。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
+- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
+- **一次开多条线**（`launch L1 L2 ... --detach --write --stop-at-5h N`）：额度线不属于“全开或全不开”的预检。每条线启动前再问一次；一旦达到，剩下的线不再启动，输出列出它们（`not started  L2 L3: the quota line was reached ...`），已经开了的继续跑，退出 1。
+- **因额度用尽而结束的运行**：一次运行最后一个 `rate_limit_event` 的 `status`（事件的或某个窗口的）是 `allowed`、`allowed_warning` 以外的字符串时，运行结束的摘要写
+  `  quota    USED UP: claude reported status rejected for five_hour; resets 2026-12-13 17:00 UTC; continue with: pai round launch LANE --headless --resume --max-budget-usd N --write --round-file F`。
+  同样的内容在 `headless` 事件里（`quota_exhausted: {window, status, resets_at, resume}`）、`pai round wait` 里，以及在更新的运行开始之前的 `pai round status` 里（一行 `quota used up: ...`；`--json`：`lanes[].headless.quota_exhausted`）。只看这个字段：结果文字里的字眼（“usage limit reached”之类）一律不算。`allowed_warning` 是 claude 的预警，不是结束。**检查用的真实日志里没有这种事件**（451 条 `allowed`，4 条 `allowed_warning`）；测试里的 `rejected` 事件是按字段含义造的。
 
 #### 被拒的工具调用
 
@@ -616,7 +643,8 @@ pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-wor
 ```
 
 1. 它先为每条 lane 打印验收清单：状态、干净的 worktree、分支上的 commit、带 HANDOFF.md、NEXT-PR.md 和 SEAL.json（或更旧的 SHA256SUMS）的最新 checkpoint，以及空的
-   queue。清单只提供信息；它不做任何决定。
+   queue。清单只提供信息；它不做任何决定。无头运行过的 lane 查的是它该交的东西：运行已经结束（锁是空的）、最近一次运行退出码 0 且花费已知、
+   worktree 干净、有 RESULTS.md（复核 lane 是 REVIEW.md）、有 DONE、交接没有缺口（和 `pai round wait` 同一个检查）。还在无头运行的 lane，worktree 保留。
 2. 然后它按 r6-worktrees.sh 的规则回收 worktree。候选是这一轮的 lane worktree；带 `--all-worktrees` 时，是这一轮仓库的每个 linked worktree。
    - 绝不动 main checkout，也绝不动别的 clone 的 worktree。
    - `--only-re`：不匹配的路径保留。
@@ -705,6 +733,23 @@ pai round report [ROUND.json | --round-file ROUND.json] [--short]
 
 给 owner 的不超过 10 行汇报，只读文件：已备好 / 没做完 / 全部 lane 已封存 final；每条 lane 一行（条目、checkpoint、封存）；启动前给出 prompt 和 sha256，启动后给集成结果；未回答的决策（以及哪些只有 owner 能勾）；owner 下一步。它从不说结果已验收。
 
+用 `pai round launch --headless` 跑的轮次（没有窗口、没有 checkpoint、queue 不逐条勾），逐条 lane 的那几行换成一行 `headless:`：几条做完（有 DONE）、几条结束了但没有 DONE、失败、登录失效、被杀、正在跑、没启动，没做完的列出名字；再加上这一轮的花费，算法和 `pai round budget` 一样（还有运行没结束时写 `so far`，花费未知的运行点名）。每条没做完的 lane 另有一行（退出码、原因），`you:` 写每条该怎么办（重新登录、看 `pai round wait LANE`、等、启动）。每条 lane 最近一次运行都是退出码 0 且有 DONE 时，`all lanes done (DONE there)` 代替 `all lanes sealed final`。`pai round brief` 和 `pai round close` 用的是同一个判断（`swarm/round_wait.py` 的 `hl_state`）。
+
+## pai round night
+
+```
+pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]
+```
+
+一个晚上常有十几轮，`pai round report` 一次只看一轮。`night` 把它们都读一遍，输出一份汇总；什么都不改（不写 vault、不用 tmux、不调模型）。不写 ROUND 时，取 `<vault>/Agent Inbox` 下创建日期（本机日期）不早于 `--since` 的轮次（默认昨天，即昨天和今天）。ROUND 可以是轮次名、状态目录或 ROUND.json；写了轮次名就不看 `--since`。`--vault` 指定到哪个 vault 找（默认和其他命令一样）。输出是 Markdown，在终端里和贴进 Obsidian 是同一份文字；`--json` 给同样的内容的数据形式。
+
+- **每个项目一张表**，一条线一行：轮次、线、状态、复核线和它的状态、复核结论、补丁、花费。复核线（LANES.toml 里的 `review = true`，或者叫 `<线名>rev` 的线）合并进被复核那条线的行；被复核的线不在这一轮里的复核线自己一行。补丁一格数的是这条线的 `patches/*.patch`、它的 `proposals/*.patch`，以及复核线的 `proposals/*.patch`（都没有写 `none`）。花费一格是这条线的花费，括号里是它复核线的；有花费未知的运行就写出来。
+- **复核结论**是复核线 `REVIEW.md` 里第一处说结论的行，原样引用：`结论` / Conclusion / Verdict 标题下的第一行，（单独一行只写这个词的，比如粗体的 `**结论**`，也算标题；自己带了结论的标题就是那一行），没有就取第一处含 `结论`、`verdict` 或 `conclusion` 的行（`|` 写成 `\|`，表格不会错位）。找不到写 `没找到结论行 (no conclusion line found)`；复核线还没有 `REVIEW.md` 写 `no REVIEW.md`。不从复核文字里数数或归纳。
+- **Not finished（还没完的）**：没做完的线（没有 DONE、失败、被杀、正在跑、没启动）；做完了但没有复核线的线（或复核线已完成但没有 `REVIEW.md`）；结论行里写了 blocker 或 major 且数量大于 0 的线（`blocker 0，major 1`、`1 个 major`），这种只摘复核自己的那句话，不判断修没修。数量指词旁边的数字（`2 major`、`major: 2`、`blocker / major / minor: 0 / 1 / 3`）；只写 blocker 或 major 却没有数字、或数字在后面几行的，不标。
+- **Totals（合计）**：几轮、几条线、已知花费（算法和 `pai round budget` 一样，`round_collect.round_total`）、花费未知的运行次数。线的状态用 `round_wait.hl_state`，和 `pai round report` 同一个判断。
+
+ROUND.json 坏了、缺字段或读不了，或者 REVIEW.md 读不了：在 `Could not be read` 下写一行，其余照常，退出码 1。退出码 2 是用法错误（找不到 vault、`--since` 写错）。
+
 ## pai round collect
 
 ```
@@ -785,6 +830,10 @@ owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|-
 ## pai round web
 
 浏览器里只读的 board；见 `docs/WORKSPACE.md`。
+
+**无头运行。** 某条 lane 有无头运行（`pai round launch --headless`）时，页面多一块“无头运行”；没有无头运行的轮次，页面和以前一样。这样的 lane 没有 tmux 窗口时，lane 表里的状态是 `headless: running` 或 `headless: ended`，不再是红色的 `no-window`；该有窗口却没有的 lane 仍然是红的（`pai round status` 不变）。数据和 `pai round status`、`pai round wait` 读的是同一批函数（`round_status` 的 lane 行、`beat_view`、ROUND.json 里最新的 `headless` 事件），每条 lane 显示：正在跑（从什么时候、`--timeout` 还剩多久、最后一次活动是多久前、按 `[headless] quiet_after_s` 判断的“安静太久”）或没在跑；运行次数；累计花费（花费未知的运行单独算，不进合计）；上一次运行（exit、为什么停、花费）；被拒的调用（guard、permission、classifier、builtin 和前几条原因）；运行以错误结束时 claude 的原话（`reason`），以及 claude 没登录时那句提示；还有这条 lane 的 `DONE` 在不在。另有一行给出整轮的花费（按 `pai round budget` 的算法，其中无头运行的部分单列）和 `[budget] pause_at_usd`（没设置就说没设置）。页面上没有任何会启动、停止或发送的按钮。来自文件的文字一律当文本显示（不是 HTML），超过 1000 个字符就截断；某条记录坏了、缺了或是旧格式，只影响那一项，不会让整页报错。`GET /api/round/status` 里带同样的数据：每条 lane 一个 `headless`，整轮一个 `headless`。
+
+**手机上。** 宽度 ≤ 640 像素时，lane 表、无头运行表和交接核对表的每一行是一张卡：线名和状态在最上面，接着是要紧的值（无头线是：`DONE` 在不在、上一次结果、花费），每个值都带列名；长文字（被拒的调用、claude 的原话、tmux 窗口、worktree、分支、会话名、说明）收在一段摘要下面，点一下，或用 Tab 加 Enter／空格展开。更宽时仍是表格（到 760 像素还是在自己的框里横向滚动），无头运行表多一列“结果”，lane 表里无头线的状态后面接下面这个词。无头线的状态用人话说，判断和 `pai round wait` 是同一个（`hl_state`）：“已交”（跑完且 `DONE` 在）、“⚠ 跑完了，但没有 DONE”（跑完没有 `DONE`：高亮，卡片左边是红边）、“⚠ 失败”、“⚠ 登录失效”、“⚠ 中途被杀”、“在跑”、“没开始”。`GET /api/round/status` 里这个状态是 `headless.hl`。页面跟随系统的浅色或深色设置。刷新时卡片仍会重画，但长文字保持你给它的状态：展开过的仍然展开，收起的仍然收起，没动过的仍按默认（宽屏展开、手机收起）。一个折叠用“表 + 线 + 列名”认：线从这一轮里没了，它的记录就丢掉；键盘焦点原来在某个折叠的摘要上，刷新后回到同一个摘要。跨过手机/宽屏的断点时，所有折叠重置为默认，和以前一样。这个状态只在页面内存里，不写任何浏览器存储，所以重新载入页面会回到默认。“无头运行”上方有一行额度（claude 在无头日志里报的 5 小时和每周用量）：就是 `pai round status` 打印的那一行，由同一个函数生成，用词相同（读数的时间、来自哪条线、是 claude 报的整个账号的数字而不是这一轮的用量、重置时间已过的窗口写“expired”、读不出的窗口写“unknown”）；这个数只来自磁盘上已有的日志，可能是几个小时前的（那一行写明了读数的时间），刷新页面不会去问 claude 要新的。没有读数就不显示这一行。`GET /api/round/status` 用新增的键 `quota_text`（字符串，没有读数时是 `null`）带着它；其余的键不变。仍然只读，不加载任何外部资源，Content-Security-Policy 不变。
 
 ## worktree 的规则：`pai rules show` 和 `pai worktree web --round`
 
@@ -962,7 +1011,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--with-reviews] [--resolutions FILE] [--test] [--write]
 ```
 
 这是对 merge 的一次演练，在一份临时副本上进行，绝不在分支上。它只从
@@ -975,6 +1024,12 @@ pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2
    - 对于 seal 时没有它的 lane，用它 worktree 的 `git diff BASE` 加上未跟踪的文件。
      这是只读的，报告会把它标为 `worktree (… has no cumulative.patch)`；
 2. 提议默认**不打**：它们没有被批准。加 `--proposals all` 才按 lane 打所有 `proposals/*.patch`。两种情况输出和 INTEGRATION.md 都逐个写明打了或没打（INTEGRATION.json 里是 `proposals_not_applied`）。
+3. `--with-reviews`（默认关，关着时输出不变）：在每条线自己的补丁之后、下一条线之前，打上它的**复核线**的 `proposals/*.patch`。
+   线 `X` 的复核线就是同一轮里名字正好是 `Xrev` 的线，不猜别的名字。没有 `Xrev` 线、`Xrev` 没有 `DONE`、`Xrev` 没有补丁，各写一行，不算错。
+   每个复核补丁单独一行：能不能打上、碰到哪些文件、之前哪些补丁碰过同样的文件、和谁冲突。空的、二进制的、重命名或复制的、
+   符号链接的、路径跑到仓库外的补丁标 `REFUSED` 并写原因（和冲突一起算，退出码 1），其余照常继续。复核线的 `REVIEW.md`
+   里提到 blocker 时，计划里写一行"先读 REVIEW.md"，命令本身不下结论。复核线已 `DONE` 时，`--proposals all` 不会把它的补丁再打一遍。
+   INTEGRATION.json 里是 `with_reviews`，INTEGRATION.md 里有一节。
 
 **怎么应用**：
 - `git archive BASE` 进入 `<work_root>/integrate/<time>-<random>/tree`，旁边还有一份原样的
@@ -1078,3 +1133,82 @@ R6 暴露了这个问题（review 发现 F6）。round lane 在 20:25Z 运行了
   结果，或者用带有已解决内容的 `file`。
 
 退出码：运行为 STALE 时是 3；否则当仍有冲突或测试失败时是 1。
+
+## pai round review-input
+
+```
+pai round review-input LANE REVLANE [--round-file ROUND.json] [--spec FILE] [--write]
+```
+
+用一条已完成 lane 的补丁，生成复核 lane 的只读输入，不再手工拼。lane 在交接目录里留下 `patches/1.patch`、`2.patch`……
+和 `commit-messages/1.txt`……（它不 commit），以及 `DONE`。命令写出 `<REVLANE 的工作目录>/input/`：
+
+| 内容 | 说明 |
+|---|---|
+| `tree/` | 打完补丁后的代码：`git archive BASE`，按序打上补丁 |
+| `lane.diff` | 从 BASE 到 `tree/` 的一个 diff |
+| `lane-commits.txt` | 提交说明，每个补丁一块，按序（没有哈希：没有提交过） |
+| `patches/` | 编号的补丁 |
+| `proposals/` | lane 的 `proposals/`，有才放 |
+| `spec.md` | 这条线的任务：轮次提示文件里这条线的那一块（第一个点名这条线的 `# ` 标题，到下一个 `# ` 标题，占位符已填），或 `--spec FILE` |
+| `INPUT.md` | 文件夹里有什么、故意没放什么 |
+
+不带 `--write` 时，所有检查都在临时副本上跑，并打印会写什么；什么都不留。
+
+**Git 仓库不变**：不建分支、不提交、不改任何 worktree。补丁用 `git apply` 打在导出的 base 副本上，diff 来自一个用完即丢的索引。
+
+**故意不放的东西。** 复核应该根据结果和任务来判断，而不是根据 lane 自己的说法。所以里面没有：`RESULTS.md`、`DECISIONS.md`、
+`HANDOFF.md` 和 `cp-*` 目录、`NEXT-PR.md`、`evidence/`、`NOTES-FOR-*.md`、lane 工作目录里的 `STATUS.md` / `RESTART.md` 和
+queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条线实际存在的这类文件。复核确实需要其中某个（比如 lane 的
+`input/` 里的源码复核），在复核开始前手工拷进去。
+
+**拒绝（写明原因，什么都不写）：**
+
+- lane 没有 `DONE`；
+- `patches/` 不存在或为空、编号断档或重复、文件名前面没有编号、某个补丁没有 `commit-messages/N.txt`；
+- 某个补丁在 base（加上前面的补丁）上打不上；
+- 补丁里的路径是绝对路径、含 `..` 或空的路径段，或者创建符号链接（模式 120000），或者打完的副本里有指到副本之外的符号链接；
+- 打完的副本和 lane 的 worktree 不一样：每个不同的文件都列出来（补丁漏掉的改动、worktree 没有的文件、内容或模式不同）；
+  worktree 里 git 忽略的文件不比较；
+- `<REVLANE 工作目录>/input` 已存在（从不替换）；
+- REVLANE 或 LANE 不在这一轮里，或者 REVLANE 就是 LANE；
+- 没有 spec：轮次没有提示文件，或者里面没有标题点名这条线（用 `--spec FILE`）。
+
+**权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
+拒绝时退出码 1。只用标准库，不联网。
+
+## pai round review
+
+```
+pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-budget-usd N] [--timeout SECONDS] [--resume] [--write]
+```
+
+把复核的四个手工步骤合成一条命令：`pai round wait LANE`、`pai round review-input LANE REVLANE --write`、
+`pai round launch REVLANE --headless --detach --write`、`pai round wait REVLANE`。每一步都是调用那条命令自己的函数，没有复制。
+`REVLANE` 是 `review = true` 给 LANE 建的那条（`<lane>rev`）；没有这样一条、也没写 `REVLANE` 时，命令说明原因并以退出码 2 结束。
+
+- **不加 `--write`**：只打印，每步一行，说这一步会做什么、现在到了哪里（线有没有 DONE、输入存在且一致与否、复核是否在跑）。
+  不写任何东西，不启动任何东西。
+- **加 `--write`**：按顺序做这几步，每步一行，最后一段总结：两条线怎么结束、花费（它们无头运行记下的费用）、`REVIEW.md` 在哪、复核有没有留下补丁。
+  启动先于写输入检查，所以会被拒绝的启动（轮次已暂停、没有预算、没登录、L2 过期）不会留下输入。
+- **任何一步不成立就停**，并说明停在哪一步、为什么、怎么接着做：线没有 DONE；补丁打不上（`review-input` 的各种拒绝）；轮次已暂停；
+  claude 没登录；没有预算（`--max-budget-usd`，或 round.toml 的 `[headless]` 里的 `max_budget_usd`）；复核结束了但没有 DONE
+  （预算到线也是这样：加大 `--max-budget-usd` 再加 `--resume` 重跑）。
+- **可以重来**：同一条命令从停下的地方接着做。已有 DONE 的线不再等；`input/` 已存在且就是现在这些补丁会生成的（补丁文件逐字节、
+  还有 `lane-commits.txt`）就不再生成；`input/` 和线现在的补丁不一致就停下，绝不覆盖；复核正在跑就等它，不会开第二个；
+  复核已经 DONE 就只打印总结。输入是在旁边建好再改名的（见 `review-input`），所以 Ctrl-C 或断线不会留下半截输入；复核在自己的会话里启动
+  （和 `launch --detach` 一样），断线后它继续跑，再运行这条命令就是等它。
+- `--max-budget-usd`、`--timeout`、`--resume` 原样传给 `launch --headless`；`--spec` 传给 `review-input`。
+- 退出码：0 复核已交（有 DONE 和 `REVIEW.md`）；1 停在某一步；2 用法错误（线不存在、没有复核线、选项不对）。不加 `--write` 时同样的码表示：
+  0 现在没有什么会让这几步停下（不表示复核已经存在），1 有一步会停（轮次已暂停、没预算、没登录、输入和补丁不一致……）；预览为此会做
+  `launch --headless --write` 的启动检查。
+- 停下时会打印接着做用的命令：已按 shell 加引号，并带上你给的 `--spec`、`--max-budget-usd`、`--timeout`、`--resume`。
+
+它不合并任何东西，不改任何 Git 仓库、分支或 worktree，也不碰被复核的线。复核的补丁怎么处理（`pai round integrate --with-reviews`）仍由你决定。
+
+## LANES.toml 里的复核线
+
+LANES.toml 里某条 lane 写了 `review = true`，`pai round new` 会再建一条 `<lane>rev`（key、生成的定义、内置任务书和拒绝的情形见
+[LANES.zh-CN.md](LANES.zh-CN.md)）。它在 `status` 和 `web` 里是一条普通的 lane。`pai round new` 不会启动它，pai 也不会
+自动合并它的结果：被复核的 lane 做完后，运行 `pai round review LANE --write`（见上），或者手工分步：先 `pai round review-input LANE LANErev --write`，再 `pai round launch LANErev`。
+复核线为 blocker 和 major 写的补丁照旧由 `pai round integrate --with-reviews` 处理。

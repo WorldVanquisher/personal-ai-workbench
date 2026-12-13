@@ -54,7 +54,7 @@ CODEX_UNVERIFIED = "Codex reading of AGENTS.override.md: docs only, not verified
 
 # pai-lanes/1: the keys a lane (or [defaults]) may have; anything else is a typo and refused
 LANE_KEYS = {"prefix", "goal", "items", "scope", "checks", "contracts", "overrides", "agent", "permission_mode",
-             "decisions_worker", "add_dirs", "model", "effort", "git"}
+             "decisions_worker", "add_dirs", "model", "effort", "git", "review", "review_template"}
 GIT_RULES = ("read-only", "none")  # what the worker prompt says about git (swarm/round_prompt.py)
 SCOPE_KEYS = {"write", "append_only", "read"}
 AGENTS = ("claude", "codex")
@@ -169,6 +169,14 @@ def validate_lane(name, d):
         for f in re.findall(r"\{([^}]*)\}", p):
             if f not in ADD_DIR_FIELDS:
                 out.append("add_dirs %r: unknown field {%s} (known: %s)" % (p, f, ", ".join(ADD_DIR_FIELDS)))
+    if "review" in d and not isinstance(d["review"], bool):
+        out.append("review %r: true or false (true adds a review lane named %srev)" % (d["review"], name))
+    if "review_template" in d:
+        t = d["review_template"]
+        if not isinstance(t, str) or not t.strip():
+            out.append("review_template: the path of a template file (a non-empty string)")
+        elif not d.get("review"):
+            out.append("review_template is set but review is not true: it only applies to the review lane")
     import agentsmd
     for k in d.get("decisions_worker") or []:
         if k not in agentsmd.DECISIONS:
@@ -224,6 +232,74 @@ def scope_overlaps(lanes):
     return out
 
 
+REVIEW_SUFFIX = "rev"
+REVIEW_TEMPLATE = "review-lane.md"
+# The folder below which a review lane's scope.write path is `<REVIEW_SCRATCH>/<lane>rev` (one per lane, so two review lanes
+# never share a path). It names nothing in the repository: the guard
+# (swarm/round_guard.py) only blocks worktree writes when a lane has an allowed path, so with no path at all the whole worktree
+# would be writable; with this one every write in the worktree is outside the scope.
+REVIEW_SCRATCH = "review-scratch-nothing-here"
+
+
+def review_lane(name, d, template=None):
+    """The definition of the review lane `<name>rev` of lane `name` (`review = true`): same agent and model, a scope
+    whose only path is a placeholder below REVIEW_SCRATCH (its guard allows that path, the handoff and the work folder),
+    one item, and the built-in review template or the lane's `review_template`. Pure; the caller has checked the name and the template."""
+    pfx = d["prefix"] + "-REV"
+    ids = item_ids(d)
+    out = {"name": name + REVIEW_SUFFIX, "prefix": pfx, "git": "read-only", "items": ["%s-001" % pfx],
+           "goal": "Independent review of lane %s: redo its checks, probe its boundaries, check its claims, report REVIEW.md" % name,
+           "scope": {"write": ["%s/%s" % (REVIEW_SCRATCH, name + REVIEW_SUFFIX)]}, "decisions_worker": ["implementation", "testing"],
+           "review_of": {"lane": name, "items": "%s..%s" % (ids[0], ids[-1]) if len(ids) > 1 else (ids[0] if ids else "")}}
+    for k in ("agent", "permission_mode", "model", "effort"):
+        if k in d:
+            out[k] = d[k]
+    if template:
+        out["review_template"] = template
+    return out
+
+
+def expand_reviews(lanes, base_dir):
+    """(lanes with each `review = true` lane followed by its review lane, [problem text]). A lane that already has the
+    name `<lane>rev`, a review lane that asks for a review of its own, a prefix already in use, a name that is too
+    long and a missing template are problems; nothing is guessed."""
+    problems, out = [], {}
+    prefixes = {d.get("prefix"): n for n, d in lanes.items()}
+    for n, d in lanes.items():
+        out[n] = d
+        if d.get("review") is not True:
+            continue
+        rn = n + REVIEW_SUFFIX
+        if n.endswith(REVIEW_SUFFIX) and n[:-len(REVIEW_SUFFIX)] in lanes:
+            problems.append("lanes.%s: review = true on a review lane (the review of %s): a review lane gets no review of its "
+                            "own" % (n, n[:-len(REVIEW_SUFFIX)]))
+            continue
+        if rn in lanes:
+            problems.append("lanes.%s: review = true wants a lane named %s, but the file already defines lanes.%s; rename "
+                            "it or drop review" % (n, rn, rn))
+            continue
+        if not LANE_NAME_RE.match(rn):
+            problems.append("lanes.%s: the review lane name %r is not valid (letters, digits, _ and -, at most 40)" % (n, rn))
+            continue
+        pfx = str(d.get("prefix")) + "-REV"
+        if pfx in prefixes:
+            problems.append("lanes.%s: the review lane's prefix %s is already lanes.%s's prefix" % (n, pfx, prefixes[pfx]))
+            continue
+        tmpl = d.get("review_template")
+        if tmpl:
+            tpath = os.path.abspath(os.path.join(base_dir, os.path.expanduser(tmpl)))
+            try:
+                with open(tpath, "rb") as f:
+                    if not f.read(1 << 20).strip():
+                        problems.append("lanes.%s: review_template %s is empty" % (n, tmpl))
+            except OSError as e:
+                problems.append("lanes.%s: review_template %s cannot be read: %s" % (n, tmpl, e.strerror or e))
+            tmpl = tpath
+        prefixes[pfx] = rn
+        out[rn] = review_lane(n, d, tmpl)
+    return out, problems
+
+
 def load_lanes(path):
     """LANES.toml -> {"round", "defaults", "lanes": {name: def}, "path", "sha256", "warnings"}; each def has the
     defaults merged in and its `name`; every problem in the file is reported at once (L2Error), nothing is guessed.
@@ -272,6 +348,9 @@ def load_lanes(path):
                                 % (n, merged["prefix"], prefixes[merged["prefix"]]))
             prefixes.setdefault(merged["prefix"], n)
         lanes[n] = merged
+    if not problems:
+        lanes, more = expand_reviews(lanes, os.path.dirname(os.path.abspath(path)))
+        problems += more
     if problems:
         raise L2Error("%s: %d problem(s); nothing was read:\n  %s" % (path, len(problems), "\n  ".join(problems)))
     return {"round": d["round"], "defaults": base, "lanes": lanes, "path": os.path.abspath(path),
@@ -527,6 +606,10 @@ def render_body(round_rec, ln, d, contracts, template=None):
                   % _paths(scope["append_only"]))
     if scope.get("read"):
         sc.append("Read for reference: %s" % _paths(scope["read"]))
+    if d.get("review_of"):
+        sc.append("Review lane for `%s`: write only into your handoff folder `%s` and your work folder `%s`. "
+                  "The repository, including this worktree, is read only." % (
+                      d["review_of"].get("lane"), ln.get("handoff_dir") or "<handoff_dir>", ln.get("work_dir") or "<work_dir>"))
     if not sc:
         sc.append("Scope: the whole repository; keep changes to what the goal needs.")
     ho = ln.get("handoff_dir") or "<handoff_dir>"

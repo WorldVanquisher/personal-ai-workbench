@@ -348,6 +348,10 @@ def main(a, cfg, out):
             for line in lines:
                 log(line)
         if not pending:
+            import round_budget  # PAIR26: claude's own usage figure, once, after the lanes' summaries
+            q = round_budget.quota_latest(rnd.load_round(path))
+            if q:
+                log(round_budget.quota_line(q))
             return 1 if bad else 0
         if deadline is not None and time.time() >= deadline:
             log("pai round wait: timeout; still going: %s" % ", ".join(pending))
@@ -355,3 +359,98 @@ def main(a, cfg, out):
         for n in pending:  # the run may have started after the wait did: keep its output file for the summary
             outputs[n] = outputs[n] or live_output(by[n])
         time.sleep(POLL if deadline is None else max(0.0, min(POLL, deadline - time.time())))
+
+
+# -- where a headless lane stands (PAIR21 hlreport): one judgment for report, brief, budget, close, metrics ----------
+# A lane that ran with `pai round launch --headless` has no window and no checkpoint, and its queue is not ticked item by item:
+# it hands in RESULTS.md, patches/ and DONE. hl_state puts together what round_headless.running (the lane's lock),
+# last_run (the newest `headless` record in ROUND.json) and the DONE file already say. Its "state" is one of
+#   running   a run holds the lane's lock now
+#   done      the last run ended with exit 0 (or none is recorded) and the handoff folder has DONE
+#   no-done   the last run ended with exit 0 and there is no DONE
+#   failed    the last run ended with a non-zero exit (or claude said it failed)
+#   login     as failed, and claude said the sign-in is no longer valid
+#   killed    a run was started and left no end record
+#   never     nothing started, nothing handed in
+STARTED = ("headless", "headless-start")
+
+
+def hl_is(ln):
+    """True for a lane that ran, is running, or was started headless (the same test as `pai round status`)."""
+    if ln.get("headless") or os.path.isfile(os.path.join(ln.get("work_dir") or "", "headless.lock")):
+        return True
+    return any(isinstance(e, dict) and e.get("kind") in STARTED for e in ln.get("events") or [])
+
+
+def hl_bare(ln):
+    """A lane that nothing was launched for (no event, no headless record): in a round that ran headless it is a lane
+    that has not started, or that someone handed in by hand, and its hl_state is read from DONE like the others."""
+    return not ln.get("events") and not ln.get("headless")
+
+
+def hl_any(r):
+    return any(hl_is(ln) for ln in r["lanes"])
+
+
+def hl_state(ln):
+    evs = [e for e in ln.get("events") or [] if isinstance(e, dict)]
+    ev = last_run(ln)
+    started = sum(1 for e in evs if e.get("kind") == "headless-start")
+    # killed = the newest run left a start and no end. Counting starts against ends would call a lane "killed" for ever
+    # once one run was killed, however many runs ended well after it (each launch writes its own start).
+    kinds = [e.get("kind") for e in evs if e.get("kind") in STARTED]
+    open_start = bool(kinds) and kinds[-1] == "headless-start"
+    done = os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
+    reason = (ev or {}).get("reason") or {}
+    out = {"done": done, "last": ev, "exit": (ev or {}).get("exit"), "cost_usd": (ev or {}).get("cost_usd"),
+           "login": bool(reason.get("login")), "reason": reason.get("text")}
+    if rh.running(ln):
+        s = "running"
+    elif ev is None and not started:
+        s = "done" if done else "never"
+    elif ev is None or open_start:
+        s = "killed"
+    elif ev.get("exit") not in (0, None) or ev.get("failed"):
+        s = "login" if out["login"] else "failed"
+    else:
+        s = "done" if done else "no-done"
+    out["state"] = s
+    out["unknown_cost"] = bool(ev) and ev.get("cost_usd") is None
+    return out
+
+
+HL_ORDER = ("done", "no-done", "failed", "login", "killed", "running", "never")
+HL_WORDS = {"done": "done", "no-done": "ended without DONE", "failed": "failed", "login": "sign-in expired", "killed": "killed",
+         "running": "running", "never": "not started"}
+
+
+def hl_summary(r):
+    """{"lanes": {name: hl_state dict}, "count": {state: n}, "names": {state: [lane...]}} of the headless lanes of the round."""
+    lanes, count, names = {}, {}, {}
+    for ln in r["lanes"]:
+        if hl_is(ln):
+            st = hl_state(ln)
+            lanes[ln["name"]] = st
+            count[st["state"]] = count.get(st["state"], 0) + 1
+            names.setdefault(st["state"], []).append(ln["name"])
+    return {"lanes": lanes, "count": count, "names": names}
+
+
+def hl_text(name, st):
+    """One lane in a few English words: `okdone: headless done (exit 0, DONE)`."""
+    s = st["state"]
+    cost = "" if st["cost_usd"] is None else ", %.4f USD" % st["cost_usd"]
+    if s == "running":
+        return "%s: headless run going now" % name
+    if s == "never":
+        return "%s: not started" % name
+    if s == "killed":
+        return "%s: a headless run was started and has no end record (killed)" % name
+    if s == "login":
+        return "%s: headless exit %s, sign-in expired%s; %s" % (name, st["exit"], " (%s)" % st["reason"] if st["reason"] else "",
+                                                              "DONE there" if st["done"] else "no DONE")
+    if s == "failed":
+        return "%s: headless exit %s%s, %s" % (name, st["exit"], cost, "DONE there" if st["done"] else "no DONE")
+    if s == "no-done":
+        return "%s: headless exit 0%s, no DONE" % (name, cost)
+    return "%s: headless done (exit %s%s, DONE)" % (name, st["exit"] if st["exit"] is not None else "-", cost)

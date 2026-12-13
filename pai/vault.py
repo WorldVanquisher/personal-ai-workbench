@@ -68,7 +68,8 @@ SCHEMA = {
                        "queued": {"enum": ["true", "false"]}},
             "owner_fields": [],
             "optional": ["project", "lane", "dialog", "queued", "current_id", "last_cp", "totals", "blockers",
-                         "needs_owner", "needs_owner_why", "branch", "worktree_state", "paused", "paused_at", "updated"],
+                         "needs_owner", "needs_owner_why", "branch", "worktree_state", "paused", "paused_at", "headless_state",
+                         "headless_exit", "headless_cost_usd", "headless_runs", "headless_usd", "headless_done", "updated"],
             "written_by": "pai round (round lane, swarm/round_vault.py: PAI/rounds/<ROUND>/<lane>.md)",
         },
         # R6-COR-078: the other notes the round and prompts lanes write (F3 of the 2026-11-22 acceptance)

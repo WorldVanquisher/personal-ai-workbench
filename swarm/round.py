@@ -26,7 +26,10 @@
     pai round collect --accept                   acceptance checks: what to send back, what to read yourself
     pai round receipt --dir CP --base SHA -- CMD run tests and record what really happened
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
+    pai round review-input LANE REVLANE [--write] the read-only input of a review lane, from LANE's patches
+    pai round review LANE [REVLANE] [--write]    wait for LANE, build the review input, start the review lane, wait for it
     pai round report [--short]                   the owner's report in at most 10 lines
+    pai round night [ROUND ...] [--since DATE]   every round of a night: lanes, reviews, what is open, cost (reads only)
     pai round web                                the read-only board in the browser (loopback only)
 
 Every command that reads a round takes its ROUND.json (or state folder) both ways: positionally (`status ROUND.json`,
@@ -911,6 +914,10 @@ def render_new(p, write):
             lines.append("       CONFLICT: %s" % x["why"])
         if ln["name"] in l2:
             lines.append("       %s" % l2[ln["name"]])
+        of = (ln.get("def") or {}).get("review_of")
+        if of:  # a review lane that LANES.toml's `review = true` adds (docs/LANES.md)
+            lines.append("       review lane of %s (%s); writes only its handoff and work folders; task book: %s" % (
+                of["lane"], of["items"], ln["def"].get("review_template") or "built-in review-lane.md"))
     note = size_note(p)
     if note:
         lines.append("  note        %s" % note)
@@ -1074,12 +1081,16 @@ def parser():
                     "budget cap; stays in the foreground and records the cost (swarm/round_headless.py)")
     la.add_argument("--max-budget-usd", type=float, help="with --headless: the run's cap in US dollars (required, or "
                     "max_budget_usd under [headless] in round.toml)")
+    la.add_argument("--stop-at-5h", type=float, metavar="PERCENT", help="with --headless: refuse to start when the newest unexpired "
+                    "5-hour reading in the round's headless logs is at or above PERCENT (claude's figure for the whole account)")
+    la.add_argument("--stop-at-week", type=float, metavar="PERCENT", help="with --headless: the same for the weekly reading")
     la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
     la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "
                     "SIGKILL of the run (default 30)")
     la.add_argument("--detach", action="store_true", help="with --headless --write: run it in a session of its own and return once it "
                     "has started (pai round wait LANE waits for it)")
+    la.add_argument("--signin-checked", action="store_true", help=argparse.SUPPRESS)  # set by a batch for its background runs
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
     round_file_args(nx)
@@ -1179,6 +1190,12 @@ def parser():
     rp = sub.add_parser("report", help="the report for the owner in at most 10 lines: done, acceptable, what to do")
     round_file_args(rp)
     rp.add_argument("--short", action="store_true", help="the short form (the only one; accepted so the manual's command reads as meant)")
+    nt = sub.add_parser("night", help="every round of a night in one read-only summary: lanes, reviews, what is not finished, cost")
+    nt.add_argument("rounds", nargs="*", metavar="ROUND", help="round names, state folders or ROUND.json files "
+                    "(default: the rounds of --since)")
+    nt.add_argument("--since", metavar="YYYY-MM-DD", help="the rounds created on this local date or later (default: yesterday)")
+    nt.add_argument("--vault", metavar="DIR", help="the vault whose Agent Inbox holds the rounds (default: as the other commands)")
+    nt.add_argument("--json", action="store_true", help="the same facts as JSON")
     rt = sub.add_parser("route", help="the model and effort for a kind of work ([routing] in round.toml)")
     rt.add_argument("kind")
     rt.add_argument("--text", help="the item text, for a JEV tier suggestion (--jev)")
@@ -1197,8 +1214,16 @@ def parser():
     ig.add_argument("--order", help="lane order, comma-separated (default: ROUND.json's)")
     ig.add_argument("--proposals", choices=("all", "none"), default="none", help="also apply the lanes' proposals/*.patch "
                     "to the scratch copy (default none: nobody has approved them)")
+    ig.add_argument("--with-reviews", action="store_true", help="after each lane's own patch, apply the proposals/*.patch of its "
+                    "review lane (the lane named <lane>rev in the same round, once it has DONE); default off")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
+    rv = sub.add_parser("review-input", help="the read-only input of a review lane from a finished lane's patches (changes no repository)")
+    rv.add_argument("lane", metavar="LANE", help="the lane to be reviewed (its handoff has DONE and patches/)")
+    rv.add_argument("revlane", metavar="REVLANE", help="the review lane; the input goes to its work folder, input/")
+    round_file_args(rv)
+    rv.add_argument("--spec", metavar="FILE", help="the task text for the reviewer (default: the lane's block of the round prompt note)")
+    rv.add_argument("--write", action="store_true", help="create input/ (default: check everything and preview)")
     wt = sub.add_parser("wait", help="wait for headless runs to end and print each one's summary (reads only)")
     wt.add_argument("targets", nargs="*", metavar="LANE|ROUND.json", help="lanes to wait for (default: every lane with a headless run "
                     "going); an argument ending in .json, or a round folder, is the round file")
@@ -1210,6 +1235,17 @@ def parser():
                     help="with the refusals, show each refused command whole (default: a here-document's body is left out)")
     wt.add_argument("--strict-handoff", action="store_true",
                     help="exit 1 when a lane's handoff folder is incomplete (default: only a line is printed)")
+    rr = sub.add_parser("review", help="the whole review of a finished lane in one command: wait, review-input, launch, wait "
+                        "(preview unless --write; run again to go on after a stop)")
+    rr.add_argument("targets", nargs="+", metavar="LANE|REVLANE|ROUND.json",
+                    help="LANE, the lane to be reviewed, and REVLANE, the review lane (default: the one `review = true` made for "
+                    "LANE); an argument ending in .json, or a round folder, is the round file")
+    round_file_args(rr, positional=False)
+    rr.add_argument("--spec", metavar="FILE", help="as for review-input: the task text for the reviewer")
+    rr.add_argument("--write", action="store_true", help="do the steps (default: print what each would do and where it stands)")
+    rr.add_argument("--max-budget-usd", type=float, help="the review run's cap in US dollars, as for launch --headless")
+    rr.add_argument("--timeout", type=float, help="kill the review run after SECONDS, as for launch --headless (default 7200)")
+    rr.add_argument("--resume", action="store_true", help="continue the review lane's last headless session")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
     round_file_args(w)
     w.add_argument("--port", type=int, default=0)
@@ -1322,6 +1358,9 @@ def main(argv=None):
         if a.cmd == "report":
             import round_report
             return round_report.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "night":
+            import round_night
+            return round_night.main(a, cfg, out)
         if a.cmd == "route":
             import round_collect
             return round_collect.route_main(a, cfg, out)
@@ -1331,6 +1370,12 @@ def main(argv=None):
         if a.cmd == "integrate":
             import round_integrate
             return round_integrate.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "review-input":
+            import round_review
+            return round_review.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "review":
+            import round_review
+            return round_review.review_main(a, cfg, out)
         if a.cmd == "wait":
             import round_wait
             return round_wait.main(a, cfg, out)

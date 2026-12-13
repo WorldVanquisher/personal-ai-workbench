@@ -215,6 +215,19 @@ class Main(unittest.TestCase):
                 self.assertEqual(doc_check.main([os.path.join(d, "absent.md")]), 2)
 
 
+class Prefetch(unittest.TestCase):
+    def test_prefetched_help_is_what_a_sequential_read_gets(self):
+        """The overlapped reads fill the cache with exactly what `help` would have read, one entry per command line."""
+        wanted = [["queue", "status", "q"], ["doctor"], ["queue", "status", "q"], ["nosuchcommand"]]
+        fast, slow = doc_check.Pai(ROOT), doc_check.Pai(ROOT)
+        fast.prefetch(wanted, workers=2)
+        self.assertEqual(sorted(fast.cache), [("doctor",), ("nosuchcommand",), ("queue", "status", "q")])
+        for key in fast.cache:
+            self.assertEqual(fast.cache[key], slow.help(list(key)), key)
+        self.assertEqual(fast.resolve(["queue", "status", "q"])[0], ["queue", "status"])
+        self.assertIsNone(fast.resolve(["nosuchcommand"])[0])
+
+
 class Shown(unittest.TestCase):
     def test_relative_with_slashes_or_absolute_on_another_drive(self):
         self.assertEqual(doc_check.shown(os.path.join(ROOT, "pai", "templates", "t.md"), ROOT), "pai/templates/t.md")

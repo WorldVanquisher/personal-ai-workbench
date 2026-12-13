@@ -20,6 +20,15 @@ import round_headless  # noqa: E402
 FAKE = '''#!%s
 import json, os, signal, subprocess, sys, time
 d = os.environ["FAKE_HEADLESS"]
+if sys.argv[1:3] == ["auth", "status"]:  # the sign-in check before a launch: answered from behavior.json "auth", logged apart
+    ab = json.load(open(os.path.join(d, "behavior.json"))).get("auth", {}) if os.path.exists(os.path.join(d, "behavior.json")) else {}
+    with open(os.path.join(d, "auth.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin_tty": sys.stdin.isatty()}) + "\\n")
+    time.sleep(ab.get("sleep", 0))
+    print(ab.get("out", json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.invalid"})), flush=True)
+    if ab.get("err"):
+        print(ab["err"], file=sys.stderr, flush=True)
+    sys.exit(ab.get("exit", 0))
 text = sys.stdin.read()
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": text,
@@ -72,6 +81,10 @@ for text in b.get("refusals", []):  # tool calls that were refused: a tool_use a
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": text}]}})
 if b.get("not_refused"):  # a successful result that merely holds the words (a file that was read)
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "text", "text": b["not_refused"]}]}]}})
+for ev in b.get("rate_events", []):  # claude's own rate_limit_event lines (P26A-001), as the test builds them
+    emit(ev)
+if b.get("auth_failed"):  # as Claude Code 2.1.332 writes it when the login has expired (12-13)
+    emit(dict(assistant({"type": "text", "text": b["result"]}), error="authentication_failed"))
 if b.get("tick"):  # an event every `tick` seconds for `ticks` times: a run that is working
     for i in range(b.get("ticks", 1)):
         time.sleep(b["tick"])
@@ -81,7 +94,7 @@ if b.get("cut"):  # a line cut off in the middle, as a kill may leave it
 time.sleep(b.get("sleep", 0))
 if not b.get("silent"):
     print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
-                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": "done"}), flush=True)
+                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": b.get("result", "done")}), flush=True)
 sys.exit(b.get("exit", 0))
 '''
 
@@ -91,6 +104,10 @@ RUNNER_DENY = [  # the deny list of the NAS runner (bench runner.py), copied her
     "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
     "Bash(printenv:*)", "Bash(env)"]
+# D6: the writing forms that the prefix rule `Bash(git apply --check:*)` would let through
+APPLY_DENY = ["Bash(git apply * --ap*)", "Bash(git apply * --ind*)", "Bash(git apply * --ca*)", "Bash(git apply * --3*)",
+              "Bash(git apply * -3*)", "Bash(git apply * --rej*)", "Bash(git apply * --int*)", "Bash(git apply * --bu*)"]
+BUILT_IN_DENY = RUNNER_DENY + APPLY_DENY
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's; written out here on purpose
 DEFAULTS = ["Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)"]
 
@@ -250,8 +267,54 @@ class Headless(L2Fixture):
         self.assertEqual(positional, [])
         self.assertEqual(argv.count("--strict-mcp-config"), 1)
         self.assertNotIn("--mcp-config", argv)  # no server is named: none loads
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY)
-        self.assertEqual(list(round_headless.DENY), RUNNER_DENY)
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY)
+        self.assertEqual(list(round_headless.DENY), BUILT_IN_DENY)
+
+    def test_the_writing_forms_of_git_apply_check_meet_a_deny_rule_and_the_guard_and_the_reading_ones_neither(self):
+        import fnmatch
+        import guard
+        import round_headless
+        globs = [r[len("Bash("):-1] for r in round_headless.DENY if r.startswith("Bash(git apply ")]
+        for flag in ("--apply", "--index", "--cached", "--3way", "-3", "--reject", "--ap", "--ind", "--cac", "--3", "--rej",
+                     "--intent-to-add", "--build-fake-ancestor=x"):
+            for cmd in ("git apply --check %s fix.patch" % flag, "git apply --check fix.patch %s" % flag):
+                self.assertTrue(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
+                self.assertIsNotNone(guard.check_command(cmd), cmd)
+        for cmd in ("git apply --check fix.patch", "git apply --check -p1 a/b-3.patch", "git apply --stat --check apply-index.patch"):
+            self.assertFalse(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
+            self.assertIsNone(guard.check_command(cmd), cmd)
+
+    def test_an_expired_login_is_named_at_the_end_of_the_run_and_by_wait(self):
+        said = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again"
+        self.behave(auth_failed=True, is_error=True, exit=1, cost=0, result=said + "\nTOKEN=abcdefghijklmnopqrstuvwxyz0123456789")
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 1, out + err)
+        lines = out.splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("  ended    exit 1"))
+        self.assertTrue(lines[i + 1].startswith("  reason   claude said: " + said), lines[i + 1])
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", out)
+        self.assertIn("`claude auth login`", lines[i + 2])
+        self.assertTrue(lines[i + 2].startswith("  login    claude's sign-in on this machine is not valid"), lines[i + 2])
+        code, waited, err = self.run_round("wait", "alpha", "--round-file", self.file)
+        self.assertEqual(code, 1, waited + err)
+        self.assertIn(lines[i + 1], waited.splitlines())
+        self.assertIn(lines[i + 2], waited.splitlines())
+
+    def test_another_error_is_quoted_without_the_login_line_and_a_good_run_has_neither(self):
+        self.behave(is_error=True, exit=1, result="usage limit reached \x1b[31m " + "x" * 400)
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 1, out + err)
+        (line,) = [x for x in out.splitlines() if x.startswith("  reason ")]
+        self.assertIn("claude said: usage limit reached", line)
+        self.assertNotIn("\x1b", line)
+        self.assertLess(len(line), 300)
+        self.assertLessEqual(len(line.split("claude said: ", 1)[1]), round_headless.REASON_MAX)
+        self.assertNotIn("  login  ", out)
+        self.behave(result="Failed to authenticate: only words in a good answer")
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("  reason ", out)
+        self.assertNotIn("  login  ", out)
 
     def test_the_variadic_flags_are_each_followed_by_a_flag_also_on_resume(self):
         mcp = os.path.join(self.tmp, "mcp.json")
@@ -275,7 +338,7 @@ class Headless(L2Fixture):
             self.assertEqual(groups["--mcp-config"], [mcp])
             self.assertIn("--strict-mcp-config", argv)
             self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)"] + DEFAULTS)
-            self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])
+            self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])
         self.assertEqual(self.argv_groups(second["argv"])[0]["--resume"], ["s-1"])
 
     def test_round_toml_adds_to_the_deny_list_and_cannot_take_a_built_in_rule_away(self):
@@ -285,12 +348,12 @@ class Headless(L2Fixture):
             self.assertEqual(self.go_cfg(body, "--write")[0], 0, body)  # the last key is unknown: doctor says so, launch ignores it
         first, second, third = self.calls()
         self.assertIn("--strict-mcp-config", third["argv"])
-        self.assertEqual(self.argv_groups(first["argv"])[0]["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # WebFetch once
-        self.assertEqual(self.argv_groups(second["argv"])[0]["--disallowedTools"], RUNNER_DENY)
+        self.assertEqual(self.argv_groups(first["argv"])[0]["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])  # WebFetch once
+        self.assertEqual(self.argv_groups(second["argv"])[0]["--disallowedTools"], BUILT_IN_DENY)
         cfg = {"headless": {"disallowed_tools": ["Bash(make deploy:*)"], "deny_builtin": False, "strict_mcp": False}}
         deny = round_headless.deny_of(cfg)
-        self.assertEqual(deny[:len(RUNNER_DENY)], RUNNER_DENY)
-        self.assertEqual(deny[len(RUNNER_DENY):], ["Bash(make deploy:*)"])
+        self.assertEqual(deny[:len(BUILT_IN_DENY)], BUILT_IN_DENY)
+        self.assertEqual(deny[len(BUILT_IN_DENY):], ["Bash(make deploy:*)"])
         argv = round_headless.command(self.lane(), [], {"model": None, "effort": None}, 1.0, "s.json", None, (), deny, None)
         self.assertIn("--strict-mcp-config", argv)  # no argument and no setting switches it off
         for bad in ("-x", "", 3):
@@ -325,7 +388,7 @@ class Headless(L2Fixture):
         code, out, err = self.go("--max-budget-usd", "2")
         self.assertEqual(code, 0, out + err)
         self.assertIn("  MCP      none: --strict-mcp-config, no server loads", out)
-        self.assertIn("  deny     %d built-in rule(s) + 0 from round.toml [headless] disallowed_tools" % len(RUNNER_DENY), out)
+        self.assertIn("  deny     %d built-in rule(s) + 0 from round.toml [headless] disallowed_tools" % len(BUILT_IN_DENY), out)
         mcp = os.path.join(self.tmp, "mcp.json")
         with open(mcp, "w") as f:
             f.write("{}")
@@ -333,11 +396,11 @@ class Headless(L2Fixture):
         code, out, err = self.go_cfg(body)
         self.assertEqual(code, 0, out + err)
         self.assertIn("  MCP      %s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp, out)
-        self.assertIn("%d built-in rule(s) + 2 from round.toml" % len(RUNNER_DENY), out)
+        self.assertIn("%d built-in rule(s) + 2 from round.toml" % len(BUILT_IN_DENY), out)
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][0]
         self.assertEqual((start["mcp_config"], start["deny_builtin"], start["deny_extra"], start["strict_mcp"]),
-                         (mcp, len(RUNNER_DENY), 2, True))
+                         (mcp, len(BUILT_IN_DENY), 2, True))
         self.assertEqual(self.go("--max-budget-usd", "2", "--write")[0], 0)
         start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][-1]
         self.assertEqual((start["mcp_config"], start["deny_extra"]), (None, 0))
@@ -376,7 +439,7 @@ class Headless(L2Fixture):
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
         self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"] + DEFAULTS)
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
         code, out, err = self.go_cfg('[headless]\nallowed_tools = ["Bash(go test:*)"]\n')
         self.assertNotIn("also denied", out)
 
@@ -455,7 +518,7 @@ class Headless(L2Fixture):
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
         self.assertEqual(groups["--allowedTools"], DEFAULTS)  # deny wins in claude; both lists stay as written
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(git show:*)"])
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(git show:*)"])
 
     def test_auto_mode_with_only_the_defaults_has_no_warning(self):
         import round_headless

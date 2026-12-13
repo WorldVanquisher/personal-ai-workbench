@@ -96,6 +96,12 @@ def render(r, rows):
             _fmt(x["next_pr_exec"]), x["totals_vs_queue"].split(":")[0][:8], "ok" if x["next_pr_readable"] else "NO", x["sealed"]))
         for w in x["warnings"]:
             L.append("             warning: %s" % w)
+    if not rows:
+        import round_wait as hs
+        names = [ln["name"] for ln in r["lanes"] if hs.hl_is(ln)]
+        if names:  # PAIR21 hlreport: an empty table is not "nothing to measure"
+            L.append("  no checkpoints: the metrics are per checkpoint, and headless lanes (%s) hand in RESULTS.md, patches/ and DONE "
+                     "instead (pai round wait LANE reads that)" % ", ".join(names[:6]) + (" …" if len(names) > 6 else ""))
     return "\n".join(L)
 
 

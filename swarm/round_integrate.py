@@ -1,7 +1,17 @@
 """pai round integrate: put every lane's work together on a scratch copy of the base, and say what
 breaks, before anything is merged.
 
-    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--test] [--write]
+    pai round integrate [ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--with-reviews] [--test] [--write]
+
+--with-reviews (off by default; without it nothing below changes)
+  After each lane's own patch and before the next lane, the proposals/*.patch of its review lane are
+  applied. The review lane of X is the lane of the same round named exactly `Xrev`; nothing else is
+  guessed. No such lane, no DONE in its handoff folder, or no patch: one plan line each, not an error.
+  Each review patch gets its own line (applies or not, files touched, earlier patches that touch the
+  same files or conflict). A patch that is empty, binary, a rename or copy, a symbolic link, or has a
+  path outside the repository is REFUSED with the reason (counted with the conflicts, exit 1); the rest
+  goes on. A REVIEW.md that mentions a blocker gets one line "read it first": nothing is concluded.
+  A DONE review lane's patches are not applied a second time by --proposals all.
 
 --plan
   For each lane, in --order (default: ROUND.json's lane order):
@@ -134,7 +144,11 @@ def lane_patch(r, ln, scratch):
 def touched(patch_path):
     """Paths a patch touches (git or plain unified diff headers)."""
     out = set()
-    with open(patch_path, encoding="utf-8", errors="replace") as f:
+    try:
+        f = open(patch_path, encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with f:
         for line in f:
             m = re.match(r"^diff --git a/(\S+) b/(\S+)", line)
             if m:
@@ -712,12 +726,159 @@ def proposal_patches(r, order):
     for n in order:
         pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
         for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
+            try:
+                digest = rnd.sha256_file(p)
+            except OSError:  # a folder, a dangling link, a file nobody can read: listed, not a crash
+                digest = "-" * 64
             out.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
-                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": digest})
     return out
 
 
-def integrate(r, order=None, proposals="none", test=False, log=print, resolutions=None):
+REVIEW_SUFFIX = "rev"  # the reviewer of lane X is the lane named exactly X + "rev", in the same round
+BLOCKER_RE = re.compile(r"blocker|阻塞", re.I)
+# "0 blockers", "no blocker", "没有 blocker": the word is there but the review says there are none
+BLOCKER_NONE_RE = re.compile(r"(?:\b0|零|没有|无|\bno|\bnone)\s*(?:条|个|处)?\s*\W{0,2}\s*(?:blockers?|阻塞)", re.I)
+# "blocker: 0", "阻塞 无": the count after the word; not when a count stands before it ("1 blocker, 0 major": the 0 is major's)
+BLOCKER_NONE_AFTER_RE = re.compile(r"(?:blockers?|阻塞)\W{0,8}(?:\b0\b|零|无|none\b)", re.I)
+COUNT_BEFORE_RE = re.compile(r"\d\s*(?:条|个|处)?\s*$")
+
+
+def _says_none(line):
+    if BLOCKER_NONE_RE.search(line):
+        return True
+    return any(not COUNT_BEFORE_RE.search(line[:m.start()]) for m in BLOCKER_NONE_AFTER_RE.finditer(line))
+
+
+def mentions_blocker(text):
+    """A line of the review that names a blocker and does not say there are none. When in doubt: yes (it is only a reminder)."""
+    return any(BLOCKER_RE.search(l) and not _says_none(l) for l in text.splitlines())
+
+
+def natural_key(path):
+    """1.patch, 2.patch, 10.patch in that order (a plain sort puts 10 before 2)."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", os.path.basename(path))]
+
+
+def reviewer_of(r, name):
+    """The round's lane named `<name>rev`, or None. Nothing else counts: no guessing from a similar name."""
+    want = name + REVIEW_SUFFIX
+    for ln in r["lanes"]:
+        if ln["name"] == want:
+            return ln
+    return None
+
+
+def review_patch_problem(path):
+    """Why a review patch is refused (a sentence), or None. Looks only at the text: nothing is applied here."""
+    if not os.path.isfile(path):
+        return "not a readable file (a folder, or a link to nothing)"
+    try:
+        size = os.path.getsize(path)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        return "cannot be read (%s)" % e.strerror
+    if size == 0 or not text.strip():
+        return "empty"
+    if not re.search(r"^(diff --git |--- )", text, re.M):
+        return "no file change in it (not a unified diff)"
+    if re.search(r"^(GIT binary patch|Binary files )", text, re.M):
+        return "binary change (not applied: read it and apply it by hand)"
+    m = re.search(r"^(rename from|rename to|copy from|copy to|similarity index) ", text, re.M)
+    if m:
+        return "rename or copy (%s): not applied, a rename cannot be told from a delete plus an add here" % m.group(1)
+    if re.search(r"^(new|old) file mode 120000", text, re.M) or re.search(r"^index \S+ 120000", text, re.M):
+        return "symbolic link in the patch"
+    old = new = 0  # lines still to come in the current hunk: a removed "-- ../x" line is content, not a file header
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            old = new = 0
+        elif old > 0 or new > 0:
+            c = line[:1]
+            if c == "+":
+                new -= 1
+            elif c == "-":
+                old -= 1
+            elif c != "\\":
+                old -= 1
+                new -= 1
+            continue
+        h = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+        if h:
+            old = 1 if h.group(1) is None else int(h.group(1))
+            new = 1 if h.group(2) is None else int(h.group(2))
+            continue
+        m = re.match(r"^(?:diff --git (\S+) (\S+)|--- (\S+)|\+\+\+ (\S+))", line)
+        if not m:
+            continue
+        for raw in m.groups():
+            if not raw or raw == "/dev/null":
+                continue
+            rel = raw.strip('"')
+            if rel[:2] in ("a/", "b/"):
+                rel = rel[2:]
+            norm = os.path.normpath(rel).replace(os.sep, "/")
+            if rel.startswith("/") or norm == ".." or norm.startswith("../") or "/.git/" in "/" + norm + "/":
+                return "path outside the repository (%s)" % raw[:120]
+    return None
+
+
+def review_items(r, name, log):
+    """(items, entry): the reviewer's proposals/*.patch for lane `name` as integration items, and the plan line for it."""
+    entry = {"lane": name, "reviewer": None, "state": None, "patches": [], "review_md": None}
+    rv = reviewer_of(r, name)
+    if not rv:
+        entry["state"] = "no review lane (%srev is not in this round)" % name
+        log("  review    %-10s %s" % (name, entry["state"]))
+        return [], entry
+    hd = rv.get("handoff_dir") or ""
+    entry["reviewer"] = rv["name"]
+    if not hd:  # never look in the current folder instead
+        entry["state"] = "%s has no handoff folder in ROUND.json, nothing applied" % rv["name"]
+        log("  review    %-10s %s" % (name, entry["state"]))
+        return [], entry
+    for cand in [hd] + checkpoints(hd)[:1]:
+        md = os.path.join(cand, "REVIEW.md")
+        if os.path.isfile(md):
+            try:
+                with open(md, encoding="utf-8", errors="replace") as f:
+                    has = mentions_blocker(f.read())
+            except OSError:
+                has = False
+            entry["review_md"] = {"path": md, "mentions_blocker": has}
+            break
+    if not os.path.isfile(os.path.join(hd, "DONE")):
+        entry["state"] = "%s has no DONE: its review is not final, nothing applied" % rv["name"]
+        log("  review    %-10s %s" % (name, entry["state"]))
+        return [], entry
+    found = sorted(glob.glob(os.path.join(glob.escape(hd), "proposals", "*.patch")), key=natural_key)
+    if not found:
+        entry["state"] = "%s is DONE and has no proposals/*.patch" % rv["name"]
+    else:
+        entry["state"] = "%s is DONE: %d review patch(es) after %s's own" % (rv["name"], len(found), name)
+    log("  review    %-10s %s" % (name, entry["state"]))
+    items = []
+    for p in found:
+        it = {"lane": rv["name"], "reviews": name, "kind": "review", "name": "%s-review-%s" % (name, os.path.basename(p)[:-6]),
+              "source": "%s/proposals/%s" % (rv["name"], os.path.basename(p)), "path": p, "sha256": "-" * 64}
+        why = review_patch_problem(p)
+        if why is None:
+            try:
+                it["sha256"] = rnd.sha256_file(p)
+            except OSError as e:  # unreadable after all: refused, never a crash
+                why = "cannot be read (%s)" % e.strerror
+        if why:
+            it["refused"] = why
+        items.append(it)
+        entry["patches"].append(it["name"])
+    if entry["review_md"] and entry["review_md"]["mentions_blocker"]:
+        log("  review    %-10s REVIEW.md mentions a blocker: read it first (%s); this command does not judge it" % (
+            name, entry["review_md"]["path"]))
+    return items, entry
+
+
+def integrate(r, order=None, proposals="none", test=False, log=print, resolutions=None, with_reviews=False):
     names = [l["name"] for l in r["lanes"]]
     order = order or names
     for n in order:
@@ -737,13 +898,22 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
     subprocess.run(["tar", "-x", "-C", base_tree], input=arch.stdout, check=True)
     log("pai round integrate %s: base %s exported to %s" % (r["round"], r["base_sha"][:12], tree))
     items = []
+    reviews = []
     for n in order:
         it = lane_patch(r, rnd.lane(r, n), out_dir)
         if it:
             items.append(dict(it, kind="lane", name="%s-lane" % n))
         else:
             log("  %-10s nothing to apply (no checkpoint patch, no worktree changes)" % n)
+        # right after the lane's own patch, before the next lane; a lane that `review = true` made has no review lane itself
+        if with_reviews and not (rnd.lane(r, n).get("def") or {}).get("review_of"):
+            got, entry = review_items(r, n, log)
+            items += got
+            reviews.append(entry)
     found = proposal_patches(r, order)
+    if with_reviews:  # a DONE reviewer's patches are handled above, once: never also as proposals
+        taken = {e["reviewer"] for e in reviews if e["patches"]}
+        found = [x for x in found if x["lane"] not in taken]
     names_of = ["%s/%s" % (it["lane"], it["source"]) for it in found]
     not_applied = [] if proposals == "all" else names_of
     if proposals == "all":
@@ -757,13 +927,25 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
             % (len(found), ", ".join(names_of)))
     seen = {}
     for it in items:
+        if it.get("refused"):  # a bad review patch: said so, not applied, and the command goes on
+            it.update(result="REFUSED", files=[], detail="not applied: " + it["refused"], paths=[])
+            log("  %-9s %-40s %s  (%s)" % (it["result"], it["name"], it["sha256"][:12], it["refused"]))
+            continue
         it["paths"] = sorted(touched(it["path"]))
+        earlier = {pth: list(seen.get(pth, [])) for pth in it["paths"]}
         for pth in it["paths"]:
             seen.setdefault(pth, []).append(it["name"])
         if it.get("kind") == "lane":  # never a proposal: only what the lane's definition allows it to append to
             it["append_only"] = ((rnd.lane(r, it["lane"]).get("def") or {}).get("scope") or {}).get("append_only") or []
         res = apply_patch(tree, it, os.path.join(out_dir, "rejects"), base_tree, resolutions)
         it.update(res)
+        if it.get("kind") == "review":
+            bad = not it["result"].startswith("ok")
+            it["overlaps"] = sorted({x for v in earlier.values() for x in v})
+            it["conflicts_with"] = sorted({x for f in (res.get("files") or []) for x in earlier.get(f, [])}) if bad else []
+            log("            review patch touches %s%s%s" % (
+                ", ".join(it["paths"]) or "-", "; also touched by %s" % ", ".join(it["overlaps"]) if it["overlaps"] else "",
+                "; CONFLICTS with %s" % (", ".join(it["conflicts_with"]) or "the copy as it is") if bad else ""))
         log("  %-9s %-40s %s%s" % (it["result"], it["name"], it["sha256"][:12],
                                    "  (%s)" % ", ".join(res.get("files") or []) if res.get("files") else ""))
     hot = sorted(((p, ns) for p, ns in seen.items() if len(ns) > 1 or p in HOT), key=lambda x: (x[0] not in HOT, x[0]))
@@ -771,7 +953,8 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
     report = {"format": "pai-integration", "version": 1, "round": r["round"], "base_sha": r["base_sha"], "at": rnd.now(),
               "order": order, "proposals": proposals, "proposals_not_applied": not_applied, "tree": tree,
               "patches": [{k: it.get(k) for k in ("name", "lane", "kind", "source", "checkpoint", "sha256", "result", "files", "union",
-                                                  "resolved", "appended", "detail", "paths")} for it in items],
+                                                  "resolved", "appended", "detail", "paths") + (
+                  ("reviews", "overlaps", "conflicts_with") if it.get("kind") == "review" else ())} for it in items],
               "stale": stale_reasons(r, order, items),
               "resolutions": {k: resolutions[k] for k in ("path", "sha256", "approved_by")} if resolutions else None,
               "resolved": [dict(x, patch=it["name"]) for it in items for x in (it.get("resolved") or [])],
@@ -784,6 +967,8 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
                             if it["result"] == "ok (already in the merged copy)"],
               "hot_files": [{"path": p, "patches": ns} for p, ns in hot], "dependencies": deps, "pr_plan": pr_plan(r, order),
               "test": None}
+    if with_reviews:
+        report["with_reviews"] = reviews
     for why in report["stale"]:
         log("  STALE     %s" % why)
     leftover = [p for p in glob.glob(os.path.join(glob.escape(tree), "**", "__pycache__"), recursive=True)]
@@ -817,6 +1002,21 @@ def render(r, rep):
     for i, p in enumerate(rep["patches"], 1):
         L.append("| %d | %s | %s | `%s` | %s |" % (i, c(p["name"]), c(p["source"]), p["sha256"], c(p["result"] + (
             "：" + "、".join(p.get("files") or []) if p.get("files") else ""))))
+    if "with_reviews" in rep:
+        L += ["", "## 复核线的补丁（--with-reviews：复核线 = 名字是 `<线名>rev` 的同轮线；打在该线自己的补丁之后）", ""]
+        for e in rep["with_reviews"]:
+            L.append("- **%s**：%s" % (e["lane"], c(e["state"])))
+            md = e.get("review_md")
+            if md and md.get("mentions_blocker"):
+                L.append("  - 先读 REVIEW.md（里面提到了 blocker；这条命令不替人判断能不能合）：`%s`" % c(md["path"]))
+            for p in rep["patches"]:
+                if p.get("kind") == "review" and p.get("reviews") == e["lane"] and p["result"] == "REFUSED":
+                    L.append("  - `%s`：REFUSED，没有打；拒绝原因：%s" % (c(p["name"]), c(p.get("detail") or "")))
+                elif p.get("kind") == "review" and p.get("reviews") == e["lane"]:
+                    L.append("  - `%s`：%s；碰到：%s；%s" % (c(p["name"]), c(p["result"]), c("、".join(p.get("paths") or []) or "（无）"),
+                             "和 %s 冲突" % c("、".join(p["conflicts_with"]) or "合并副本现有内容") if p.get("conflicts_with") is not None
+                             and not p["result"].startswith("ok") else "同一文件也被 %s 改过" % c("、".join(p["overlaps"]))
+                             if p.get("overlaps") else "没有别的补丁碰这些文件"))
     L += ["", "## 冲突（%d）" % len(rep["conflicts"]), ""]
     L += ["- **%s**：%s%s" % (x["patch"], "、".join(x["files"]) or "（整份没打上）", "；" + c(x["detail"]) if x.get("detail") else "")
           for x in rep["conflicts"]] or ["（没有）"]
@@ -896,7 +1096,7 @@ def main(a, r, out):
         raise rnd.RoundError("give --plan (and --test to run the checks on the merged copy)")
     order = [x.strip() for x in a.order.split(",")] if a.order else None
     res = load_resolutions(a.resolutions) if getattr(a, "resolutions", None) else None
-    rep = integrate(r, order, a.proposals, a.test, log, resolutions=res)
+    rep = integrate(r, order, a.proposals, a.test, log, resolutions=res, with_reviews=bool(getattr(a, "with_reviews", False)))
     log("  %d patch(es), %d conflict(s), %d hot file(s), %d open dependenc(ies)" % (
         len(rep["patches"]), len(rep["conflicts"]), len(rep["hot_files"]), len(rep["dependencies"])))
     if a.write:

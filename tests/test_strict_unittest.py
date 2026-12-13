@@ -52,6 +52,44 @@ class StrictRunner(unittest.TestCase):
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, "why the strict runner exists: the plain command misses it")
 
+    def test_timing_lines_are_printed_per_module_and_change_no_result(self):
+        """C5: a cancelled run still shows how far it got; --durations adds the slowest tests; exit codes stay."""
+        d = tempfile.mkdtemp(prefix="pai-strict-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        for name in ("clean", "failing"):
+            with open(os.path.join(d, "test_%s.py" % name), "w") as f:
+                f.write("import unittest\n\n\nclass T(unittest.TestCase):\n    %s" % CASES[name])
+        p = subprocess.run([sys.executable, "-B", str(STRICT), d, "--durations", "5"], capture_output=True, text=True,
+                           timeout=120)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # the failing module still fails the run
+        for module in ("test_clean", "test_failing"):
+            self.assertRegex(p.stderr, r"strict_unittest: module %s done: 1 tests in [\d.]+s, \d+s since the start" % module)
+        self.assertIn("the 2 slowest tests:", p.stderr)
+        self.assertIn("test_clean.T.test_ok", p.stderr)
+        p = subprocess.run([sys.executable, "-B", str(STRICT), d, "--pattern", "test_clean.py", "--durations", "x"],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_durations_list_the_slowest_first_and_jobs_passes_them_on(self):
+        """--durations N puts the slowest test first, and --jobs hands N to every module's process."""
+        d = tempfile.mkdtemp(prefix="pai-strict-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        with open(os.path.join(d, "test_pace.py"), "w") as f:
+            f.write("import time\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                    "    def test_a_quick(self):\n        pass\n\n"
+                    "    def test_b_slow(self):\n        time.sleep(0.4)\n")
+        p = subprocess.run([sys.executable, "-B", str(STRICT), d, "--durations", "2"], capture_output=True, text=True,
+                           timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertLess(p.stderr.index("test_pace.T.test_b_slow"), p.stderr.index("test_pace.T.test_a_quick"), p.stderr)
+        p = subprocess.run([sys.executable, "-B", str(STRICT), d, "--jobs", "2", "--durations", "2"], capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("the 2 slowest tests:", p.stdout)
+        self.assertLess(p.stdout.index("test_pace.T.test_b_slow"), p.stdout.index("test_pace.T.test_a_quick"), p.stdout)
+        p = subprocess.run([sys.executable, "-B", str(STRICT), d, "--jobs", "2"], capture_output=True, text=True, timeout=120)
+        self.assertNotIn("slowest tests", p.stdout + p.stderr)  # without the option nothing more is printed
+
     def test_jobs_runs_each_module_in_its_own_strict_process(self):
         """R6-COR-007: --jobs N keeps the strict checks per module and fails on any failing module."""
         d = tempfile.mkdtemp()

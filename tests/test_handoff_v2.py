@@ -4,6 +4,7 @@ the queue record) and `handoff approve/reject --expect-sha`. Synthetic data only
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -70,6 +71,28 @@ class V2(unittest.TestCase):
                              "--commit", "none (owner-only)", "--merge", "not merged (owner-only)", "--deployment", "none",
                              "--blocker", "none", "--next", "PAI-R6-COR-003", *extra)
         return Path(out.strip())
+
+    def test_preview_shows_what_new_would_write(self):
+        """P29B-003: `handoff new --preview` takes every flag `handoff new` takes (it used to drop --round, --lane,
+        --checkpoint, --queue, --base-sha, --head-sha and --source) and refuses what the write would refuse."""
+        args = ("handoff", "new", "demo", "--task-id", "PAI-R6-COR-002", "--round", "R6-20261122", "--lane", "core",
+                "--checkpoint", "cp-A", "--queue", self.q, "--base-sha", BASE, "--head-sha", HEAD, "--summary", "Block A",
+                "--implementation", "two items", "--source", "implementation=real run")
+        before = sorted(Path(self.p.inbox).rglob("*"))
+        _, out, _ = self.cli(*args, "--preview")
+        self.assertEqual(sorted(Path(self.p.inbox).rglob("*")), before, "the preview wrote nothing")
+        for line in ("round: R6-20261122", "lane: core", "checkpoint: cp-A", "base_sha: " + BASE, "head_sha: " + HEAD):
+            self.assertIn("\n" + line + "\n", out)
+        self.assertIn("| Implementation | two items | real run |", out)
+        self.assertIn("| PAI-R6-COR-001 | done |", out)
+        self.assertNotIn("No queue given", out)
+        _, written, _ = self.cli(*args)
+        body = Path(written.strip()).read_text(encoding="utf-8")
+        stamp = lambda t: re.sub(r"\(set when written\)|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "WHEN", t)  # noqa: E731
+        self.assertEqual(stamp(out.split("\n", 1)[1]), stamp(body))
+        rc, _, err = self.cli("handoff", "new", "demo", "--task-id", "PAI-R6-COR-002", "--head-sha", "abc", "--preview", ok=False)
+        self.assertEqual(rc, 2)
+        self.assertIn("--head-sha must be a full 40-character commit sha", err)
 
     def worker_copy(self, text=None, next_pr=NEXT_PR):
         """The handoff as a worker keeps it in its work folder, with NEXT-PR.md next to it."""

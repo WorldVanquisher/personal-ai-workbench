@@ -22,9 +22,10 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            under [headless] mcp_config in round.toml (an absolute path to a JSON object, passed as `--mcp-config`) load;
            without that key no MCP server loads at all, whatever the user's own Claude settings list. A file that is
            missing or is not JSON refuses the run before anything starts
-  deny     always `--disallowedTools` with the built-in list DENY (the same 20 rules as the NAS runner: WebFetch,
+  deny     always `--disallowedTools` with the built-in list DENY (the 20 rules of the NAS runner: WebFetch,
            WebSearch, git push and git remote, curl, wget, ssh, scp, rsync, sudo, su, rm -rf of / and ~, crontab,
-           systemctl, docker, pip install, npm install, printenv, env). `[headless] disallowed_tools` in round.toml can
+           systemctl, docker, pip install, npm install, printenv, env; and the forms of `git apply --check` that write:
+           with --apply, --index, --cached, --3way, -3 or --reject). `[headless] disallowed_tools` in round.toml can
            only ADD rules; nothing removes a built-in one (to drop one, change DENY in the code: deliberate). The
            guard hooks do not look at the network; this list blocks only these tools and command prefixes and is not a
            sandbox (an allowed interpreter such as Bash(python3:*), git fetch or gh can still reach the network). Only
@@ -82,6 +83,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -94,6 +96,12 @@ import round as rnd
 import round_guard
 import round_launch as rl
 import round_pause
+
+try:
+    from pai import config as pai_config
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from pai import config as pai_config
 
 DEFAULT_TIMEOUT = 7200.0
 DEFAULT_GRACE = 30.0
@@ -127,6 +135,14 @@ def worker_env(environ):
 # owner's JEV ledger, the worktree lock). XDG_CONFIG_HOME: empty, so the pai the worker runs reads no ~/.config/pai
 # (round.toml, config.toml). HOME is not changed.
 PRIVATE_DIRS = (("PAI_SWARM_HOME", "pai-swarm"), ("XDG_CONFIG_HOME", "xdg"))
+
+
+def no_pointers_env(worktree):
+    """D4: {NO_POINTERS_VAR: the Git directory of the worker's repository}. The `pai.*` keys of that repository name the
+    owner's own files (pai init writes them), so the pai a worker runs there must not follow them. Only that repository:
+    a test that makes a repository of its own sees its keys as before. {} when the worktree is in no repository."""
+    common = pai_config.git_common_dir(worktree)
+    return {pai_config.NO_POINTERS_VAR: os.path.realpath(common)} if common else {}
 
 
 def private_dirs(tmpdir):
@@ -623,7 +639,14 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
     "WebFetch", "WebSearch", "Bash(git push:*)", "Bash(git remote:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)",
     "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
-    "Bash(printenv:*)", "Bash(env)")
+    "Bash(printenv:*)", "Bash(env)",
+    # D6: `Bash(git apply --check:*)` of DEFAULT_ALLOW is a prefix rule, so it also lets `git apply --check --apply p.patch`
+    # through without a prompt. The guard refuses these forms (and their abbreviations) too; this is the second check.
+    # git takes any unambiguous start of a long option, so the rules end at the shortest one: --ap, --ind, --ca, --3, --rej, and
+    # --int(ent-to-add) and --bu(ild-fake-ancestor), which the guard refuses as well. Short options bundled with -3 (-v3)
+    # are left to the guard: a `*` pattern cannot tell them from a file name.
+    "Bash(git apply * --ap*)", "Bash(git apply * --ind*)", "Bash(git apply * --ca*)", "Bash(git apply * --3*)",
+    "Bash(git apply * -3*)", "Bash(git apply * --rej*)", "Bash(git apply * --int*)", "Bash(git apply * --bu*)")
 
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's [headless] allowed_tools. In
 # 12-08 runs claude's permission layer refused mostly `git apply --check`, and a lane handed in a patch that did not apply.
@@ -866,6 +889,32 @@ def result_in(text):
     return None
 
 
+REASON_MAX = 240  # characters of claude's error text in ROUND.json and in the `reason` line
+
+
+def error_reason(text, res):
+    """{"text": ..., "login": bool} of a run whose result says is_error, or None: claude's own error text on one line,
+    masked and cut. The result of such a run reads `subtype: success`, so without it `ended    exit 1, success` is all
+    a reader sees. `login` is claude's `authentication_failed` mark on an assistant event, not a guess from the words."""
+    if not res.get("is_error"):
+        return None
+    login = False
+    for line in text.splitlines():
+        if '"authentication_failed"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        login = login or (isinstance(ev, dict) and ev.get("type") == "assistant" and ev.get("error") == "authentication_failed")
+    said = res.get("result")
+    said = " ".join(mask_secrets(said).split()) if isinstance(said, str) else ""
+    said = "".join(c if c.isprintable() else " " for c in said)
+    if not said and not login:
+        return None
+    return {"text": said if len(said) <= REASON_MAX else said[:REASON_MAX - 1] + "…", "login": login}
+
+
 def reported_cost(res):
     """The total USD claude reported in a result, or None (a number only: an int such as 0 counts, a bool does not)."""
     v = res.get("total_cost_usd", res.get("cost_usd"))
@@ -933,10 +982,104 @@ def end_lines(entry, cost, h):
              "  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
                  reaped.get("processes", 0), reaped.get("tmux_servers", 0),
                  "removed" if reaped.get("tmpdir_removed") else "NOT removed: " + str(reaped.get("tmpdir")))]
+    reason = entry.get("reason") or {}
+    if reason.get("text"):
+        lines.insert(1, "  reason   claude said: %s" % reason["text"])
+    if reason.get("login"):
+        lines.insert(2 if reason.get("text") else 1, "  login    claude's sign-in on this machine is not valid, so a lane cannot run here: sign in "
+                     "with `claude auth login`, then launch again")
+    if isinstance(entry.get("quota_exhausted"), dict):
+        import round_budget
+        lines.append("  quota    " + round_budget.quota_exhausted_text(entry["quota_exhausted"]))
     lines += refused_lines(entry.get("refused"))
     if entry.get("partial"):
         lines.append("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
     return lines
+
+
+# PAIR19 preflight: is claude signed in? Asked before anything starts (a preview as well), once for a batch.
+SIGNIN_TIMEOUT = 5.0  # seconds `claude auth status` may take; a slower answer is "could not be checked", never a refusal
+# Variables that give claude its credentials (or its provider) without `claude auth login`: only whether one is set is looked at,
+# never its value, and `claude auth status` is not asked then (it says nothing about them, so it could refuse a run that works).
+CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                   "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+SIGNIN_LOGIN = "sign in with `claude auth login`, then launch again"
+
+
+def signin_state(environ):
+    """(state, text) for the sign-in of the claude that a headless run would start: state "no" only when `claude auth status`
+    says so in so many words ({"loggedIn": false}); "env" when a credential variable is set (named, not read); "ok" when it
+    says {"loggedIn": true}; "unknown" for anything else (no such subcommand, a timeout, an output nobody knows, claude not
+    found). `text` never holds claude's own answer (it may name the account). An expired login that `auth status` still
+    reports as signed in is not caught here: that is only seen when a run ends (`reason.login`)."""
+    named = [v for v in CREDENTIAL_VARS if (environ.get(v) or "").strip()]
+    if named:
+        return "env", "not asked: %s is set, claude uses it (only that it is set was looked at; whether it works is not)" % named[0]
+    try:
+        p = subprocess.Popen([rl.claude_program(), "auth", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=worker_env(environ), start_new_session=True)
+    except OSError:
+        return "unknown", "claude could not be started"
+    try:
+        out, _ = p.communicate(timeout=SIGNIN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid)
+        try:
+            p.communicate(timeout=1.0)
+        except subprocess.TimeoutExpired:  # a grandchild that left the group still holds the pipes: do not wait for it
+            for pipe in (p.stdout, p.stderr):
+                pipe.close()
+            p.wait()
+        return "unknown", "`claude auth status` timed out after %g s" % SIGNIN_TIMEOUT
+    try:
+        auth = json.loads(out.decode("utf-8", errors="replace")) if out.strip() else None
+    except ValueError:
+        auth = None
+    if isinstance(auth, dict) and auth.get("loggedIn") is False:
+        return "no", "claude is not signed in on this machine"
+    if isinstance(auth, dict) and auth.get("loggedIn") is True and p.returncode == 0:
+        return "ok", "claude is signed in (`claude auth status`; an expired login that it still reports as signed in is not caught)"
+    return "unknown", "`claude auth status` gave no answer this check knows (exit %s)" % p.returncode
+
+
+def prior_login_failure(r):
+    """The name of the lane whose latest run ended on a sign-in (`reason.login`) when no run of the round has succeeded since,
+    else None. Read from the lanes' headless events in ROUND.json; a run is a success when it exited 0 and is not `failed`."""
+    bad, good = None, ""
+    for ln in r.get("lanes") or []:
+        for ev in ln.get("events") or []:
+            if not isinstance(ev, dict) or ev.get("kind") != "headless":
+                continue
+            at = str(ev.get("at") or "")
+            if isinstance((ev.get("reason") or {}).get("login"), bool) and ev["reason"]["login"]:
+                if bad is None or at >= bad[0]:
+                    bad = (at, ln.get("name"))
+            elif ev.get("exit") == 0 and not ev.get("failed"):
+                good = max(good, at)
+    return bad[1] if bad and bad[0] > good else None  # a tie (times are whole seconds): the success wins, the note is only a note
+
+
+def signin_gate(r, a, log):
+    """True when the launch may go on. Prints the `sign-in` line(s). `a.signin` holds an answer already asked for (a batch asks
+    once); a.signin_checked (the background run of a batch) skips the question and says nothing."""
+    if getattr(a, "signin_checked", False):
+        return True
+    state = getattr(a, "signin", None)
+    if state is None:
+        state = a.signin = signin_state(os.environ)
+    if state[0] == "no":
+        log("  REFUSED: %s: %s; nothing was started" % (state[1], SIGNIN_LOGIN))
+        return False
+    if state[0] == "unknown":
+        log("  sign-in  could not be checked (%s); starting anyway: if claude is not signed in the run ends at once, "
+            "and `claude auth login` fixes that" % state[1])
+    else:
+        log("  sign-in  %s" % state[1])
+    who = prior_login_failure(r)
+    if who:
+        log("  sign-in  note: the last run (lane %s) ended because claude was not signed in, and no run has succeeded since; "
+            "if that is still so, run `claude auth login` first" % who)
+    return True
 
 
 def check_timing(a):
@@ -951,8 +1094,31 @@ def check_timing(a):
             raise rnd.RoundError("%s %r: a number of seconds, %s; nothing was started" % (flag, val, lo))
 
 
+def quota_refused(r, a, log, now=None):
+    """True when `--stop-at-5h` / `--stop-at-week` is met by the newest unexpired reading of the round's headless logs: the
+    refusal is logged. No reading, or an expired one: "unknown" is logged and the launch goes on. Neither option: silent."""
+    import round_budget as rb
+    five, week = getattr(a, "stop_at_5h", None), getattr(a, "stop_at_week", None)
+    if five is None and week is None:
+        return False
+    if five is not None:
+        rb.quota_percent("--stop-at-5h", five)
+    if week is not None:
+        rb.quota_percent("--stop-at-week", week)
+    stop, notes = rb.quota_gate(rb.quota_latest(r, now=now), five, week, now)
+    for n in notes:
+        log("  quota    " + n)
+    if stop:
+        log("  REFUSED: quota: " + stop)
+    return bool(stop)
+
+
 def launch(r, ln, a, cfg, log):
     check_timing(a)
+    import round_budget
+    for flag, v in (("--stop-at-5h", getattr(a, "stop_at_5h", None)), ("--stop-at-week", getattr(a, "stop_at_week", None))):
+        if v is not None:
+            round_budget.quota_percent(flag, v)
     if a.write:
         round_pause.refuse(r, "pai round launch --headless --write")
     if a.no_guard:
@@ -996,6 +1162,10 @@ def launch(r, ln, a, cfg, log):
         if w and row.get("agent_pid"):
             log("  REFUSED: Claude already runs for this lane in %s (pid %s)" % (ln["tmux_target"], row["agent_pid"]))
             return 1
+    if quota_refused(r, a, log):
+        return 1
+    if not signin_gate(r, a, log):
+        return 1
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
         return 1
@@ -1019,6 +1189,7 @@ def launch(r, ln, a, cfg, log):
         tmux_dir, _short = tmux_dir_for(tmpdir)
         env.update({"TMPDIR": tmpdir, "TMUX_TMPDIR": tmux_dir, RUN_ID_VAR: run_id})
         env.update(private_dirs(tmpdir))
+        env.update(no_pointers_env(ln["worktree"]))
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
                                         "effort": st["effort"], "guard": gpath, "output": out_path,
                                         "strict_mcp": True, "mcp_config": mcp, "deny_builtin": len(DENY),
@@ -1088,6 +1259,14 @@ def launch(r, ln, a, cfg, log):
                  "reaped_ended": reaped["ended"][:MAX_LISTED]}
         if len(reaped["ended"]) > MAX_LISTED:
             entry["reaped_ended_more"] = len(reaped["ended"]) - MAX_LISTED  # "…and N more": counted in reaped.processes
+        reason = error_reason(text_out, res)
+        if reason:
+            entry["reason"] = reason
+        used_up = round_budget.quota_exhausted_in(text_out)  # claude's own status field; never the words of the result
+        if used_up:
+            used_up["resume"] = "pai round launch %s --headless --resume --max-budget-usd %g --write --round-file %s" % (
+                ln["name"], budget, shlex.quote(r.get("_path") or "ROUND.json"))
+            entry["quota_exhausted"] = used_up
         if why:
             entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
@@ -1119,11 +1298,12 @@ def detach_argv(r, a):
     argv += ["launch", a.lane, "--round-file", r["_path"], "--headless", "--write"]
     if a.max_budget_usd is not None:
         argv += ["--max-budget-usd", repr(a.max_budget_usd)]
-    for flag, val in (("--timeout", a.timeout), ("--grace", getattr(a, "grace", None))):
+    for flag, val in (("--timeout", a.timeout), ("--grace", getattr(a, "grace", None)),
+                      ("--stop-at-5h", getattr(a, "stop_at_5h", None)), ("--stop-at-week", getattr(a, "stop_at_week", None))):
         if val is not None:
             argv += [flag, repr(val)]
     for flag, on in (("--resume", a.resume), ("--allow-stale-l2", a.allow_stale_l2), ("--no-guard", a.no_guard),
-                     ("--paste-prompt", a.paste_prompt)):
+                     ("--paste-prompt", a.paste_prompt), ("--signin-checked", getattr(a, "signin_checked", False))):
         if on:
             argv.append(flag)
     return argv
@@ -1215,7 +1395,7 @@ def detach(r, ln, a, cfg, log):
             else:
                 log("  heartbeat  not written (the run goes on; its output file is in ROUND.json events)")
             log("  log      %s" % log_path)
-            log("  wait     pai round wait %s --round-file %s" % (ln["name"], r["_path"]))
+            log("  wait     pai round wait %s --round-file %s" % (ln["name"], shlex.quote(r["_path"])))
             return 0
         if code is not None:  # ended without a heartbeat: refused (or failed) before it started
             try:
@@ -1288,9 +1468,22 @@ def batch(r, names, a, cfg, log):
         a.grace = DEFAULT_GRACE
     lanes = [rnd.lane(r, n) for n in names]  # an unknown name: a RoundError that lists the lanes, nothing started
     log("pai round launch %s --headless --detach  (%d lanes, all or none)" % (" ".join(names), len(names)))
+    a = copy.copy(a)
+    a.signin = signin_state(os.environ)  # one question for all lanes; each lane's own check below reuses the answer
+    if a.signin[0] == "no":
+        signin_gate(r, a, log)
+        log("  nothing was started: %d lane(s) not launched" % len(names))
+        return 1
     bad = {}
+    quota_flags = (getattr(a, "stop_at_5h", None), getattr(a, "stop_at_week", None))
+    import round_budget
+    for flag, v in zip(("--stop-at-5h", "--stop-at-week"), quota_flags):
+        if v is not None:
+            round_budget.quota_percent(flag, v)
+    a_pre = copy.copy(a)  # the quota line is not all-or-none: it is asked again before each lane starts (below)
+    a_pre.stop_at_5h = a_pre.stop_at_week = None
     for ln in lanes:
-        why = precheck(r, ln, a, cfg)
+        why = precheck(r, ln, a_pre, cfg)
         if why:
             bad[ln["name"]] = why
     if bad:
@@ -1301,17 +1494,25 @@ def batch(r, names, a, cfg, log):
                 log("  ok       %s (would have started)" % n)
         log("  nothing was started: %d of %d lane(s) would be refused" % (len(bad), len(names)))
         return 1
-    started, failed = [], []
-    for ln in lanes:
+    started, failed, quota_skipped = [], [], []
+    signin_gate(r, a, log)  # prints the line(s) once for the batch; the background runs are told not to ask again
+    a.signin_checked = True
+    for i, ln in enumerate(lanes):
+        if any(x is not None for x in quota_flags) and quota_refused(r, a, log):
+            quota_skipped = [x["name"] for x in lanes[i:]]
+            break
         a2 = copy.copy(a)
         a2.lane = ln["name"]
         code = detach(r, ln, a2, cfg, lambda s: None if s.startswith("  wait ") else log(s))
         (started if code == 0 else failed).append(ln["name"])
         if code:
             log("  NOT STARTED  %s (exit %s)" % (ln["name"], code))
-    if failed:
+    if failed or quota_skipped:
         log("  started  %s" % (", ".join(started) or "none"))
+    if failed:
         log("  NOT started  %s" % ", ".join(failed))
+    if quota_skipped:
+        log("  not started  %s: the quota line was reached; none of them was tried, runs already going are not touched" % ", ".join(quota_skipped))
     if started:
-        log("  wait     pai round wait %s --round-file %s" % (" ".join(started), r["_path"]))
-    return 1 if failed else 0
+        log("  wait     pai round wait %s --round-file %s" % (" ".join(started), shlex.quote(r["_path"])))
+    return 1 if failed or quota_skipped else 0

@@ -150,17 +150,29 @@ class Pai:
     def __init__(self, root):
         self.root, self.cache = root, {}
 
+    def prefetch(self, wordlists, workers=4):
+        """Reads the help of every one of WORDLISTS at once (the first thing `resolve` asks for), so the
+        sequential check below finds most of it cached. The answers are the same ones; only the waiting overlaps."""
+        from concurrent.futures import ThreadPoolExecutor
+        keys = sorted({tuple(w) for w in wordlists} - set(self.cache))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for key, got in zip(keys, pool.map(self.fetch, keys)):
+                self.cache[key] = got
+
+    def fetch(self, key):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", COLUMNS="200")
+        try:
+            p = subprocess.run([sys.executable, "-B", os.path.join(self.root, "bin", "pai.py")] + list(key)
+                               + ["--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, env=env, stdin=subprocess.DEVNULL)
+            return (p.returncode, p.stdout + p.stderr)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return (None, str(e))
+
     def help(self, words):
         key = tuple(words)
         if key not in self.cache:
-            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", COLUMNS="200")
-            try:
-                p = subprocess.run([sys.executable, "-B", os.path.join(self.root, "bin", "pai.py")] + list(words)
-                                   + ["--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   timeout=60, env=env, stdin=subprocess.DEVNULL)
-                self.cache[key] = (p.returncode, p.stdout + p.stderr)
-            except (OSError, subprocess.TimeoutExpired) as e:
-                self.cache[key] = (None, str(e))
+            self.cache[key] = self.fetch(key)
         return self.cache[key]
 
     def resolve(self, words):
@@ -469,6 +481,11 @@ def main(argv=None):
         print("doc_check: no such file: %s" % ", ".join(missing), file=sys.stderr)
         return 2
     pai = Pai(root)
+    wanted = []
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            wanted += [words[:3] for _, _, words, _ in commands(fh.read()) if words]
+    pai.prefetch(wanted)
     problems, notes = [], []
     for f in files:
         p, n = check_file(f, root, pai)

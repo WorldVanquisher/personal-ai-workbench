@@ -425,12 +425,15 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         while time.time() < seen_by and not lane_state(tmux, ln)[0]["agent_pid"]:
             time.sleep(READY_POLL)
     deadline = time.time() + min(max(wait, 0.0), 15.0)
-    while time.time() < deadline:
-        row, _ = lane_state(tmux, ln)
-        if row["state"] in ("blocked-on-dialog", "idle", "running", "owner-draft", "queued"):
-            break
+    row, _ = lane_state(tmux, ln)  # at least one look after the start, also with --wait 0 (`row` was taken before it)
+    while time.time() < deadline and row["state"] not in ("blocked-on-dialog", "idle", "running", "owner-draft", "queued"):
         time.sleep(READY_POLL)
+        row, _ = lane_state(tmux, ln)
     log("  state    %s (%s)" % (row["state"], row["why"]))
+    if row["state"] in ("exited", "no-window") and START_SEEN > 0:  # it had START_SEEN seconds to show: not a success
+        log("  NOT RUNNING: claude is not running in %s (not signed in, or the command failed?). Attach with "
+            "`tmux attach -t %s` to read why, then run this command again" % (row["window"] or ln["tmux_target"], sess))
+        return 1
     if row["state"] == "blocked-on-dialog":
         log("  TRUST: answer the folder-trust dialog yourself in %s (tmux attach -t %s); pai never answers it. "
             "Then run pai round launch %s --paste-prompt --write if you want the prompt pasted."
@@ -543,8 +546,9 @@ def main(a, r, cfg, out):
         return round_headless.launch(r, ln, a, cfg, log)
     if a.cmd == "launch":
         if getattr(a, "max_budget_usd", None) is not None or getattr(a, "resume", False) or getattr(a, "timeout", None) is not None \
-                or getattr(a, "grace", None) is not None:
-            raise rnd.RoundError("--max-budget-usd, --resume, --timeout and --grace go with --headless; nothing was started")
+                or getattr(a, "grace", None) is not None \
+                or getattr(a, "stop_at_5h", None) is not None or getattr(a, "stop_at_week", None) is not None:
+            raise rnd.RoundError("--max-budget-usd, --resume, --timeout, --grace, --stop-at-5h and --stop-at-week go with --headless; nothing was started")
         return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
                       allow_stale_l2=getattr(a, "allow_stale_l2", False), cfg=cfg, guard=not getattr(a, "no_guard", False))
     if a.cmd == "inject" and getattr(a, "clear_draft", False):

@@ -15,6 +15,7 @@ detection is a PATH lookup only.
 import hashlib
 import json
 import os
+import shlex
 import stat
 import shutil
 import sys
@@ -385,7 +386,7 @@ def config_rows(cwd=None):
                      "state": "missing" if probs else "ok", "need": "essential" if probs else "info",
                      "detail": (str(probs[0]).split("\n")[0] + (" (+%d more)" % (len(probs) - 1) if len(probs) > 1
                                                                   else "")) if probs else path,
-                     "fix": "nano %s" % path if probs else None})
+                     "fix": "nano %s" % shlex.quote(path) if probs else None})
     return rows
 
 

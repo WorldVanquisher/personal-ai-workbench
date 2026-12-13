@@ -300,9 +300,18 @@ class GitReadOnly(Lane):
         for cmd in ("git apply --check p.patch", "git apply --stat p.patch", "git apply --numstat p.patch",
                     "git apply --summary p.patch", "git apply --check --stat --summary p.patch", "git -C @WT@ apply --check -p1 p.patch",
                     "git apply -R --check p.patch", "git apply --check --directory=docs p.patch", "git apply --check - < p.patch",
-                    "git apply --check -p3 p.patch", "git apply --check --whitespace=nowarn p.patch", "git apply --check -v p.patch"):
+                    "git apply --check -p3 p.patch", "git apply --check --whitespace=nowarn p.patch", "git apply --check -v p.patch",
+                    "git apply --check -- p.patch", 'P=/x/a.patch; git apply --check -- "$P"', "git apply --check $HANDOFF/p.patch", 'git apply --check "${HANDOFF}/p.patch"',
+                    "git apply --check --directory=$D/docs p.patch"):
             with self.subTest(cmd):
                 self.allowed(cmd)
+
+    def test_a_word_the_shell_builds_is_told_from_a_path_under_a_variable(self):
+        """The lexer sometimes leaves the quote on a word (`"$H/p.patch"`): still a file, not an option."""
+        for w in ('$H/p.patch', '"$H/p.patch"', '"${H}/p.patch"', "--directory=$D/docs", '"$H"/p.patch'):
+            self.assertFalse(guard._built_by_the_shell(w), w)
+        for w in ("$X", '"$X"', "${X}", "$(echo", "`x`", "--$X", '"--$X"', "-v$X", "$@", '"$X/"$Y'):
+            self.assertTrue(guard._built_by_the_shell(w), w)
 
     def test_the_other_applies_are_refused(self):
         for why, cmd in (("applies the patch", "git apply p.patch"),
@@ -320,6 +329,13 @@ class GitReadOnly(Lane):
                          ("an abbreviation of --reject", "git apply --check --rej p.patch"),
                          ("an abbreviation of --cached", "git apply --stat --cac p.patch"),
                          ("--intent-to-add", "git apply --check --intent-to-add p.patch"),
+                         ("an option the shell makes up", "git apply --check $X p.patch"),
+                         ("the same, assigned before", "X=--apply; git apply --check $X p.patch"),
+                         ("the same, quoted", 'git apply --check "$X" p.patch'),
+                         ("a command substitution", "git apply --check $(echo --apply) p.patch"),
+                         ("a variable inside an option name", "git apply --stat --$X p.patch"),
+                         ("a variable with a flag in front of it", "git apply --check -v$X p.patch"),
+                         ("--apply after --check, files come after --", "git apply --check --apply -- p.patch"),
                          ("an abbreviated --check is not the marker", "git apply --chec p.patch"),
                          ("with no marker at all, only options", "git apply -v p.patch"),
                          ("--exclude is no marker", "git apply --exclude=x p.patch"),

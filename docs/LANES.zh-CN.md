@@ -52,6 +52,8 @@ contracts = []                                       # empty: taken from AGENTS-
 | `permission_mode`, `model`, `effort` | lane | 否 | 给 `pai round launch` 用 |
 | `decisions_worker` | lane | 否 | implementation、testing、design 三类里，worker 可以自己决定哪几类；其余归 owner |
 | `add_dirs` | lane | 否 | worktree 之外、agent 可以使用的文件夹；`{handoff_dir}`、`{work_dir}`、`{worktree}`、`{state_dir}`、`{vault}` 会被填入实际路径。默认只有交接目录和工作目录：lane 读不到本轮的 INTAKE.md、DECISIONS.md、别的 lane 的交接，也读不到 prompt 库里的格式文件（`checkpoint.md`、`next-pr.md`、`decision-sheet.md`），需要的话在这里加上 `{state_dir}` 和 `{vault}/PAI/prompts`（守卫仍然拦截 lane 自己文件夹以外的写入；a12 F2）。round.toml 里 `[run] add_round_docs = true` 会给每条 lane 加上状态目录和 prompt 库（[ROUND.md](ROUND.md)） |
+| `review` | lane | 否 | `true` 会多建一条名为 `<lane>rev` 的复核线（默认 `false`；不写它的文件行为和以前完全一样），见下面的“复核线” |
+| `review_template` | lane | 否 | 配合 `review = true`：复核线自己的任务书文件路径（相对 LANES.toml 所在文件夹）；默认用内置的 `review-lane.md` |
 | `overrides` | lane | 否 | owner 为这一轮定的临时规则，在 L2 里排在最后 |
 
 `pai round new` 会拒绝这个文件，并一次列出所有问题，情形包括：某个 scope 路径是绝对路径、含有 `..` 或反斜杠、指向 `.git`，或带有
@@ -68,6 +70,48 @@ contracts = []                                       # empty: taken from AGENTS-
 lane 里都是 `append_only` 的条目，以及 `scope.read`。文件里的所有 lane 都参与比较，`--lane` 没选的也算。路径按文字比较：不展开
 `*`、`?`、`[`，也不跟随符号链接。所以只由通配符造成的重叠**不报**（一条 lane 写 `swarm/*.py`，另一条写
 `swarm/round.py`）：没有警告不等于两条 lane 不会撞，验收检查仍把匹配这种通配符的文件算在那条 lane 的范围内。
+
+## 复核线（`review = true`）
+
+```toml
+[lanes.alpha]
+prefix = "R9-ALP"
+goal = "..."
+items = "R9-ALP-001..R9-ALP-005"
+scope.write = ["src/alpha/"]
+review = true                       # 多建一条 lane：alpharev
+# review_template = "my-review.md"  # 可选：自己的任务书，代替内置的
+```
+
+`pai round new` 读到这个文件后，在 `alpha` 后面多加一条普通的 lane `alpharev`。它和其他 lane 一样被创建、显示、计数：有自己的
+worktree、分支 `worker/<ROUND>/alpharev`、queue、L2、worker prompt 和交接目录；`pai round status` 和 `web`
+都把它当作一条普通的 lane，没有特殊判断。生成的定义：
+
+| key | 值 |
+| --- | --- |
+| `prefix`、`items` | 被复核 lane 的前缀加 `-REV`（`R9-ALP-REV`），一个条目 `R9-ALP-REV-001` |
+| `goal` | 对 lane `alpha` 的独立复核 |
+| `scope` | `write = ["review-scratch-nothing-here/<lane>rev"]`，一个在仓库里不对应任何东西的路径：守卫拦截它 worktree 里除这个占位路径之外的所有写入，并允许写自己的交接目录和工作目录，L2 里也这样写（完全不写路径的 lane，守卫反而放开整个 worktree 的写入） |
+| `agent`、`permission_mode`、`model`、`effort` | 被复核 lane 写了就照抄，没写就用默认 |
+| `git` | `read-only` |
+
+复核线的 worker prompt = 通用 worker 规则 + 任务书：内置模板 `pai/prompts/review-lane.md`（或你的 `review_template`）。内置任务书是中性的、
+和具体项目无关：重做检查而不是相信报告；探测边界（空值、重复、超大、恶意输入、再跑一次）；改坏产品代码，看测试是否变红；把文档和交接里的每句话
+对到代码或输出；每个 blocker 和 major 附补丁；交 `REVIEW.md` 和 `DONE`。自定义模板可以用这些占位符：`{{RUN_ID}}`、`{{LANE}}`（复核线）、
+`{{REVIEWED_LANE}}`、`{{REVIEWED_ITEMS}}`、`{{REVIEWED_HANDOFF}}`、`{{REVIEW_INPUT}}`（复核线的 `input/` 文件夹，见 [ROUND.md](ROUND.md)
+里的 `pai round review-input`）、`{{HANDOFF_DIR}}`、`{{WORK_DIR}}`，以及本轮通用的那些；写了别的占位符，`pai round new` 会拒绝。
+用了 round prompt note（`--prompt`）时，lane 的 prompt 来自 note，不使用模板。
+
+`pai round new` 会拒绝这个文件，并一次列出所有问题，情形包括：`review` 不是 `true` 或 `false`；文件里已经有名为 `<lane>rev` 的 lane
+（改名，或者去掉 `review`）；复核线自己又写了 `review = true`（`alpha` 存在时 `alpharev` 上写它）；生成的名字不是合法的 lane 名（最长 40 个字符），
+或者前缀 `<prefix>-REV` 已被别的 lane 用了；写了 `review_template` 但没有 `review = true`，或者文件不存在、读不了、是空的。
+在 `[defaults]` 里写 `review = true` 会给每条 lane 都建复核线，所以文件里已有手写的 `<lane>rev` 时同样会拒绝。
+
+预览里复核线和其他 lane 一样列出，并多一行 `review lane of alpha (...)`。`--lane NAME` 仍然只创建你点名的 lane：`--lane alpha`
+**不会**带上 `alpharev`（要写 `--lane alpha --lane alpharev`）。
+
+故意不做：`pai round new` 不启动复核线，pai 也不自动合并它的结果。`alpha` 交活后，运行 `pai round review alpha --write`（见 [ROUND.zh-CN.md](ROUND.zh-CN.md)）：
+它等 `alpha`、生成输入、启动 `alpharev` 并等它做完。手工分步是：`pai round review-input alpha alpharev --write`，再 `pai round launch alpharev`。
 
 ## 它会变成什么
 

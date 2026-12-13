@@ -249,6 +249,12 @@
     "worktree_state",
     "paused",
     "paused_at",
+    "headless_state",
+    "headless_exit",
+    "headless_cost_usd",
+    "headless_runs",
+    "headless_usd",
+    "headless_done",
     "updated"
    ],
    "owner_fields": [],

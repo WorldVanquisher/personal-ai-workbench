@@ -12,6 +12,7 @@
 
 import json
 import os
+import pathlib
 import re
 import tomllib
 
@@ -65,7 +66,11 @@ def prepare(key, a):
     if not a.get("memory") or not a.get("inbox"):
         raise config.ConfigError("--memory and --inbox are required (paths relative to the vault)")
     text = render(key, a)
-    data = tomllib.loads(text)  # the file we would write must parse
+    try:
+        data = tomllib.loads(text)  # the file we would write must parse
+    except tomllib.TOMLDecodeError as e:
+        raise config.ConfigError("a path or name contains a control character that a configuration file cannot hold "
+                                 "(%s); nothing was written" % e)
     project = config.from_dict(key, data["projects"][key])
     return text, project
 
@@ -403,6 +408,14 @@ def identity_problem(repo):
             '  git config --global user.name "Your Name"\n  git config --global user.email "you@example.com"')
 
 
+def local_origin(path):
+    """The origin URL to record for a bare repository at `path`. A path with whitespace cannot be an origin_url (the
+    configuration refuses spaces), so it becomes a file:// URL with the same bytes percent-encoded; git decodes it."""
+    if not re.search(r"\s", path):
+        return path
+    return pathlib.Path(os.path.abspath(path)).as_uri()
+
+
 def make_local_remote(repo, bare, branch):
     """A bare repository on this machine as origin (FIRST-USE 2a, done by init)."""
     if os.path.exists(bare):
@@ -411,7 +424,7 @@ def make_local_remote(repo, bare, branch):
     p = git(os.path.dirname(bare), "init", "-q", "--bare", "-b", branch, bare)
     if p.returncode:
         raise InitStop("git init --bare failed: %s" % p.stderr.strip())
-    add_remote(repo, bare)
+    add_remote(repo, local_origin(bare))
     return bare
 
 
@@ -910,6 +923,9 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     if state == "linked":
         raise InitStop("%s is a linked worktree. Run pai init in the main clone%s: the mastermind manual belongs only "
                        "there." % (start, (" (" + root + ")") if root else ""))
+    if state not in ("none", "gitdir") and config.pointers_off(root or start, env):
+        raise InitStop("%s is the repository of a running lane (%s is set): pai init would change the pai.* keys every "
+                       "worktree of it shares. Run it outside the lane." % (root or start, config.NO_POINTERS_VAR))
     if state == "gitdir":
         raise InitStop("%s is inside a .git folder or a bare repository; run pai init in the working folder" % start, 2)
     clone = getattr(a, "clone", None)
@@ -1055,12 +1071,13 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     problems = []
     if new_repo:
         create_repo(repo, base)
-        out("created     Git repository %s   (undo: rm -rf %s)" % (repo, os.path.join(repo, ".git")))
+        out("created     Git repository %s   (undo: rm -rf %s)" % (repo, _shq(os.path.join(repo, ".git"))))
         log.append((repo, "repository"))
     if remote_action == "local":
         created_remote = make_local_remote(repo, url, base)
-        out("created     local remote %s as origin   (undo: git remote remove origin; rm -rf %s)" % (url, url))
+        out("created     local remote %s as origin   (undo: git remote remove origin; rm -rf %s)" % (url, _shq(url)))
         log.append((url, "remote"))
+        url = local_origin(url)  # what origin is, and what round.toml records as origin_url
     elif remote_action == "url":
         add_remote(repo, url)
         out("added       origin %s (not pushed; when ready: git push -u origin %s)" % (url, base))
@@ -1195,6 +1212,9 @@ def where(name=None, cwd=None, env=None, out=print):
             ("workbench", (lambda h: (os.path.join(h[0], "projects"), h[1]))(config.workbench_home(cwd, env))))
     for label, (path, src) in rows:
         out("%-10s %s   (%s%s)" % (label, path, src, "" if os.path.exists(path) else "; does not exist yet"))
+    if config.pointers_off(cwd, env):
+        out("note       the pai.* keys of this repository are not followed here (%s is set, as for a headless lane)"
+            % config.NO_POINTERS_VAR)
     return 0
 
 

@@ -302,6 +302,25 @@ class Launch(unittest.TestCase):
         self.assertEqual(rl.paste_lane_prompt(self.tmux, self.ln, 2.0, self.lines.append), 1)
         self.assertIn("changed since pai round new rendered it", "\n".join(self.lines))
 
+    def test_a_claude_that_exits_at_once_is_not_reported_as_started(self):
+        """P29B-007: `launch --write` used to end with exit code 0 and "state exited" when claude died right after the
+        start (not signed in, wrong command): the caller's `&&` went on as if the lane were up."""
+        with open(self.claude, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        saved = rl.START_SEEN
+        rl.START_SEEN = 0.5
+        self.addCleanup(setattr, rl, "START_SEEN", saved)
+        self.assertEqual(self.launch(wait=3.0), 1, self.lines)
+        text = "\n".join(self.lines)
+        self.assertIn("NOT RUNNING", text)
+        self.assertIn("exited", text)
+
+    def test_a_started_claude_is_not_reported_as_not_running_with_wait_zero(self):
+        """`--wait 0` skips the wait for the input box, not the look at the pane: a lane that did start must not be
+        judged by the row taken before the start (no window then), which printed NOT RUNNING and returned 1."""
+        self.assertEqual(self.launch(wait=0.0), 0, self.lines)
+        self.assertNotIn("NOT RUNNING", "\n".join(self.lines))
+
     def test_a_shell_only_window_is_respawned(self):
         self.assertEqual(self.launch(), 0)
         pid = self.jsonl("starts.jsonl")[0]["pid"]

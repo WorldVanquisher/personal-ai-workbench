@@ -150,14 +150,16 @@ const els = {};
 function el(id) {
   const e = { id, hidden: false, textContent: "", className: "", title: "", children: [],
     appendChild(c) { this.children.push(c); return c; },
-    addEventListener() {},
+    addEventListener() {}, setAttribute() {}, classList: { add() {} },
     querySelector() { return el(id + ">x"); } };
   return e;
 }
 global.document = {
   getElementById(id) { return els[id] || (els[id] = el(id)); },
   createElement() { return el("new"); },
+  querySelectorAll() { return []; },
 };
+global.window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
 global.fetch = async (path) => {
   const d = path === "/api/round/board" ? board : status;
   return { ok: !d.error, status: d.error ? 500 : 200, json: async () => d };

@@ -3,6 +3,7 @@ PROBLEM with its file, line and fix, and doctor exits 1; the three files must ag
 import contextlib
 import io
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -124,7 +125,20 @@ class StrictDoctor(unittest.TestCase):
         self.assertEqual(row["state"], "missing")
         self.assertIn("must be a branch name", row["detail"])
         self.assertIn("base_branch", row["detail"])
-        self.assertEqual((row["need"], row["fix"]), ("essential", "nano " + self.paths["round"]))
+        self.assertEqual((row["need"], row["fix"]), ("essential", "nano " + shlex.quote(self.paths["round"])))
+
+    def test_fix_command_is_one_shell_word_when_the_path_has_a_space(self):
+        """P29B-002: the `fix` line is meant to be copied into a shell."""
+        import shlex
+        folder = os.path.join(self.t, "my config")
+        os.makedirs(folder)
+        spaced = os.path.join(folder, "round.toml")
+        text = Path(self.paths["round"]).read_text().replace('base_branch = "main"', 'base_branch = "a..b"')
+        Path(spaced).write_text(text)
+        with mock.patch.object(doctor.config, "round_config_path", lambda cwd=None: (spaced, "test")):
+            row = doctor.config_rows()[1]
+        self.assertEqual(row["state"], "missing")
+        self.assertEqual(shlex.split(row["fix"]), ["nano", spaced])
 
 
 if __name__ == "__main__":

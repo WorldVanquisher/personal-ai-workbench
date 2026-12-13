@@ -12,6 +12,7 @@ import shutil
 import stat
 import types
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,16 @@ def one(problems):
     errors = [p for p in problems if p.level == "error"]
     assert len(errors) == 1, [str(p) for p in problems]
     return errors[0].line, errors[0].field, errors[0].message
+
+
+class PrepareRefusal(unittest.TestCase):
+    def test_a_control_character_in_a_path_is_refused_not_a_traceback(self):
+        """P29B-005: TOML cannot hold a raw DEL (U+007F); `pai init KEY --repo ...` used to end in a TOMLDecodeError traceback."""
+        a = dict(name="", repo=ABS + "/r", instructions=[], repo_docs=[], instruction_always=[], vault=ABS + "/v\x7fx",
+                 memory="m", inbox="i", markdown_roots=[], project_notes=[], proposal_files=[], budget=24000)
+        with self.assertRaises(config.ConfigError) as cm:
+            initcfg.prepare("t", a)
+        self.assertIn("control character", str(cm.exception))
 
 
 class StrictConfig(unittest.TestCase):
@@ -590,6 +601,43 @@ class RepoStep(Sandbox):
 
 class Flow(Sandbox):
     """R7-INIT-007, 009, 010: one run writes the repository files, the three configurations and the vault."""
+
+    @needs_git
+    def test_undo_commands_quote_paths_with_spaces(self):
+        """P29B-001: the `undo: rm -rf ...` lines are meant to be copied into a shell, so a folder with a space in its
+        name must come out as one word (unquoted, `rm -rf /a/My Folder/.git` removes /a/My and ./Folder/.git)."""
+        import shlex
+        d = self.folder("my practice")
+        code, out = self.init(d)
+        self.assertEqual(code, 0, out)
+        undo = [l.split("undo: ", 1)[1].rstrip(")") for l in out.splitlines() if l.startswith("created ") and "(undo: " in l and "rm -rf" in l]
+        self.assertEqual(len(undo), 2, out)
+        self.assertEqual(shlex.split(undo[0]), ["rm", "-rf", os.path.join(d, ".git")])
+        remote = os.path.join(self.pai_home, "remotes", "my-practice.git")
+        self.assertEqual([shlex.split(c) for c in undo[1].split("; ")],
+                         [["git", "remote", "remove", "origin"], ["rm", "-rf", remote]])
+
+    @needs_git
+    def test_a_home_with_a_space_still_gives_a_valid_round_toml(self):
+        """P29B-004: the practice remote lives under PAI_HOME. With a space in that path the origin_url that init wrote
+        was refused by its own validation ("must not contain spaces"), and editing it by hand could not help."""
+        os.environ["PAI_HOME"] = os.path.join(self.t, "Jo Smith", "pai")  # restored by the sandbox's patch
+        d = self.folder()
+        code, out = self.init(d)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("PROBLEM", out)
+        bare = os.path.join(os.environ["PAI_HOME"], "remotes", "practice.git")
+        self.assertTrue(os.path.isdir(bare))
+        undo = next(l for l in out.splitlines() if l.startswith("created ") and "local remote" in l).split("undo: ", 1)[1]
+        self.assertEqual([shlex.split(c) for c in undo.rstrip(")").split("; ")],  # the path, not its file:// form, is removed
+                         [["git", "remote", "remove", "origin"], ["rm", "-rf", bare]])
+        origin = initcfg._git_out(d, "remote", "get-url", "origin")
+        self.assertTrue(origin.startswith("file:///") and "Jo%20Smith" in origin, origin)
+        self.assertEqual(initcfg._git_out(d, "ls-remote", "origin", "refs/heads/main").split()[1], "refs/heads/main")
+        round_toml = initcfg.paths("practice", d, os.environ)["round"]
+        with open(round_toml, encoding="utf-8") as f:
+            self.assertIn('origin_url = "%s"' % origin, f.read())
+        self.assertEqual(config.check_file("round", round_toml), [])
 
     @needs_git
     def test_empty_folder_yes(self):
@@ -1030,6 +1078,27 @@ class CommandLine(Sandbox):
         self.assertIn("practice", tomllib.loads(Path(cfg).read_text())["projects"])
         self.assertFalse(os.path.exists(os.path.join(self.pai_home, "config.toml")))
         self.assertEqual(config.git_pointers()["pai.config"], cfg)
+
+    @needs_git
+    def test_a_lane_does_not_change_the_keys_of_its_repository_and_where_says_they_are_not_followed(self):
+        d = initcfg.create_repo(self.folder())
+        os.chdir(d)
+        self.assertEqual(self.run_cli("init", "--yes")[0], 0)
+        before = config.git_pointers(d)
+        self.assertIn("pai.config", before)
+        config_file = Path(config.git_common_dir(d), "config")
+        text = config_file.read_text()
+        with mock.patch.dict(os.environ, {config.NO_POINTERS_VAR: config.git_common_dir(d)}):
+            code, _, err = self.run_cli("init", "--yes", "--repo", d)
+            self.assertEqual(code, 1)
+            self.assertIn("running lane", err)
+            lines = []
+            self.assertEqual(initcfg.where(cwd=d, out=lines.append), 0)
+            self.assertIn("not followed here", lines[-1])
+        self.assertEqual(config_file.read_text(), text)
+        lines = []
+        initcfg.where(cwd=d, out=lines.append)
+        self.assertNotIn("not followed here", "\n".join(lines))
 
     @needs_git
     def test_linked_worktree_exit_code(self):

@@ -113,9 +113,10 @@ def render(project, task_id, created, states, summary, evidence, blockers, next_
 
 
 def create(project, task_id, states=None, summary="", evidence=(), blockers=(), next_steps=(), proposals=(), now=None,
-           decisions=(), needs_owner=(), where=None, sources=None):
+           decisions=(), needs_owner=(), where=None, sources=None, preview=False):
     """Write a new draft. With `where` round and lane, it goes to <inbox>/<round>/<lane>/<ID>-<UTC>/
-    (the version 2 layout; both folders are created when missing), else to <inbox>/<ID>-<UTC>/."""
+    (the version 2 layout; both folders are created when missing), else to <inbox>/<ID>-<UTC>/.
+    `preview`: run every check the write runs, write nothing (no folder either) and return the draft's text."""
     if not TASK_ID.match(task_id or ""):
         raise HandoffError("task id must be 1-40 characters of [A-Za-z0-9._-] starting with a letter or digit")
     states = {k: _one_line(v, k) for k, v in (states or {}).items() if v}
@@ -151,7 +152,10 @@ def create(project, task_id, states=None, summary="", evidence=(), blockers=(), 
             parent = os.path.join(parent, part)
             if os.path.islink(parent):
                 raise HandoffError(f"{os.path.relpath(parent, inbox)} in the inbox is a link; pai does not write through it")
-            os.makedirs(parent, 0o755, exist_ok=True)
+            if not preview:
+                os.makedirs(parent, 0o755, exist_ok=True)
+    if preview:
+        return render(project, task_id, "(set when written)", states, summary, *lists, where=w, sources=sources)
     moment = now or datetime.now(timezone.utc)
     created = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
     path = _create_dir(parent, task_id, moment.strftime("%Y%m%dT%H%M%SZ"))
