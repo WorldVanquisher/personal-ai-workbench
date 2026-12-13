@@ -15,6 +15,10 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   diff, the commit messages, the patches, the proposals and the lane's task. It refuses when the lane has no `DONE`,
   the patch numbers have a gap, a patch does not apply or names a path outside the copy, the result differs from the
   lane's worktree, or `input/` exists. It changes no Git repository. See docs/ROUND.md.
+- `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
+  review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
+  folders only. pai does not start the review lane or merge its patches, and `--lane alpha` alone does not bring
+  `alpharev`. Files without `review` behave as before. See docs/LANES.md.
 - `pai round pause [--now] [--write]` and `pai round resume [--write]`. While a round is paused, `launch --write`,
   `inject`, `next --send` and `new --write` into it are refused, and `status`, `report`, `brief`, the board and the
   round's vault note say so; `status --watch` holds once no lane is working. `--now` also runs `pai round stop`, so only
