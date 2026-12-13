@@ -146,6 +146,17 @@ class Reader(unittest.TestCase):
         ex = round_budget.quota_exhausted_in(log_text(e))
         self.assertEqual((ex["window"], ex["resets_at"]), ("seven_day", RW))
 
+    def test_an_empty_status_is_not_an_exhaustion(self):
+        self.assertIsNone(round_budget.quota_exhausted_in(log_text(event(0.5, 0.2, status=""))))
+        self.assertIsNone(round_budget.quota_exhausted_in(log_text(event(0.5, 0.2, status="  "))))
+
+    def test_the_window_that_says_rejected_is_named_even_when_the_event_is_about_the_other_one(self):
+        e = event(0.5, 1.0, status="rejected")  # the event's own status is rejected, five_hour is fine, seven_day is the one that ran out
+        e["rate_limit_info"]["unifiedWindows"]["five_hour"]["status"] = "allowed"
+        e["rate_limit_info"]["unifiedWindows"]["seven_day"]["status"] = "rejected"
+        ex = round_budget.quota_exhausted_in(log_text(e))
+        self.assertEqual((ex["window"], ex["resets_at"]), ("seven_day", RW))
+
 
 class Gate(unittest.TestCase):
     def reading(self, five=0.5, week=0.5, r5=R5, rw=RW):
@@ -311,6 +322,33 @@ class Wired(L2Fixture):
         self.assertIn("beta", out)
         self.assertIn("95%", out)
         self.assertEqual(self.calls(), 0)
+
+    def test_a_batch_that_reaches_the_line_after_the_first_lane_starts_that_one_and_not_the_rest(self):
+        # The line is asked again before each lane: the first answer is the seeded low reading, the next ones are "reached".
+        self.seed(e=event(0.30, 0.1, r5=int(time.time()) + 3600, rw=int(time.time()) + 86400))
+        real, asked = round_budget.quota_latest, []
+
+        def latest(r, lane=None, now=None):
+            asked.append(1)
+            q = real(r, lane, now)
+            if len(asked) > 1:
+                q["windows"]["five_hour"] = round_budget._quota_window({"utilization": 0.95, "resetsAt": int(time.time()) + 3600}, time.time())
+            return q
+        self.behave(sleep=2)
+        with mock.patch.object(round_budget, "quota_latest", latest):
+            code, out, err = self.run_round("launch", "alpha", "beta", "--round-file", self.file, "--headless", "--max-budget-usd", "1",
+                                            "--write", "--detach", "--stop-at-5h", "90")
+        self.assertEqual(code, 1, out + err)
+        self.assertRegex(out, r"(?m)^  started  alpha$")
+        self.assertRegex(out, r"(?m)^  not started  beta: the quota line was reached")
+        self.assertNotIn("NOT started", out)
+        deadline = time.time() + 30
+        while time.time() < deadline and self.calls() < 1:
+            time.sleep(0.05)
+        self.assertEqual(self.calls(), 1)  # alpha ran, beta never did
+        import round_headless
+        while time.time() < deadline and round_headless.running(self.lane("alpha")):
+            time.sleep(0.05)
 
     def test_a_run_that_is_going_is_not_touched_by_the_option(self):
         import round_headless

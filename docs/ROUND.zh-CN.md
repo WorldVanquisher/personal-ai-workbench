@@ -487,7 +487,7 @@ claude -p 会在 stream-json 输出里用 `rate_limit_event` 行自报账号的 
 - **取哪一条**：最后写入、并且含可用事件的那份日志胜出，其中最后一个可用事件为准。一个窗口要有有限的 `utilization`（0 到 1）和合理的 Unix 时间 `resetsAt` 才可用；缺失、是字符串、是布尔、超范围、格式变了，该窗口都算“不知道”，不猜、不报错。重置时间已过的窗口标为**过期**：照样显示，但绝不用来拒绝启动。
 - **`status`、`budget`、`wait`** 有读数时各多打一行，没有读数时什么也不多打（输出和以前相同）：
   `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
-  （`wait` 在各线摘要之后只打一次）。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
+  （`wait` 在各线摘要之后只打一次，且只在各线都结束时打；`--timeout` 超时退出时不打）。读数只来自磁盘上已有的日志，可能是几个小时以前的：没有任何东西会去向 claude 要新的。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
 - **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
 - **一次开多条线**（`launch L1 L2 ... --detach --write --stop-at-5h N`）：额度线不属于“全开或全不开”的预检。每条线启动前再问一次；一旦达到，剩下的线不再启动，输出列出它们（`not started  L2 L3: the quota line was reached ...`），已经开了的继续跑，退出 1。
 - **因额度用尽而结束的运行**：一次运行最后一个 `rate_limit_event` 的 `status`（事件的或某个窗口的）是 `allowed`、`allowed_warning` 以外的字符串时，运行结束的摘要写

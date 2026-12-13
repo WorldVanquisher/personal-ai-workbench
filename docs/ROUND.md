@@ -635,7 +635,8 @@ asked of any server and no credential is read.
 - **`status`, `budget` and `wait`** each print one line when there is a reading, and nothing at all when there is none (the output
   is then the same as before):
   `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
-  (`wait` prints it once, after the lanes' summaries). `status --json` and `budget --json` gain one key, `quota`
+  (`wait` prints it once, after the lanes' summaries, when it ends because the lanes are done; not after a `--timeout`). The reading
+  comes only from the logs already on disk, so it can be hours old: nothing asks claude for a fresh one. `status --json` and `budget --json` gain one key, `quota`
   (`scope`, `lane`, `read_at`, `output`, `status`, `five_hour` and `seven_day`: `{used_percent, resets_at, expired}` or null); the
   key is absent without a reading and no existing field changes.
 - **`--stop-at-5h PERCENT` and `--stop-at-week PERCENT`** (with `--headless`; a percent above 0 and up to 100; there is no
