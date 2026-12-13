@@ -23,6 +23,24 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   outside the repository is `REFUSED` with the reason, counted with the conflicts (exit 1), and the rest goes on. A
   `REVIEW.md` that mentions a blocker gets a "read it first" line; nothing is concluded from it. A review lane's patches
   are not applied a second time by `--proposals all`. See docs/ROUND.md.
+- `pai round status`, `pai round budget` and `pai round wait` now show how much of claude's 5-hour and weekly usage
+  limit is used, as claude itself reports it in the rate-limit events of its headless logs: one line with both
+  percentages, when each window resets, when the log the reading came from was last written, and which lane's log it
+  was. (`wait` prints it when it ends because the lanes are done, not after a `--timeout`.) The figure is claude's for
+  the whole account, not what the round spent. It is read only from the logs already on disk, so it can be hours old;
+  nothing asks claude for a fresh one. A window whose reset time has passed is marked expired, and a window that is
+  missing or has a value that cannot be right is shown as unknown. `pai round status --json` and `pai round budget
+  --json` gain a `quota` key when there is a reading; with no headless log, or no usable reading in it, the output is
+  unchanged. `pai round launch --headless` accepts `--stop-at-5h PERCENT` and `--stop-at-week PERCENT` (above 0, up to
+  100): a launch is refused when the newest unexpired reading is at or above PERCENT, and goes ahead, saying the usage
+  is unknown, when there is no reading or it has expired. When several lanes are launched together with one of these
+  options, the line is checked again before each lane; the lanes after the point where it is reached are not started
+  and the output names them, and runs that are already going are not touched. A run whose last rate-limit event from
+  claude has a status (the event's own or a window's) other than `allowed` or `allowed_warning` now ends with a `USED
+  UP` line that gives the reset time and the `pai round launch LANE --headless --resume` command to continue; the
+  words of the result text are not used for this. The real logs this was checked against (451 `allowed` and 4
+  `allowed_warning` events) contain no used-up event, so that case is covered only by events made up from the meaning
+  of the fields.
 - `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
   review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
   folders, and under one placeholder folder in its worktree that names nothing in the repository. pai does not start the
