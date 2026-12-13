@@ -193,7 +193,16 @@ def cell(v):
     return re.sub(r"(?<!\\)\|", r"\\|", str("-" if v is None or v == "" else v)).replace("\n", " ")
 
 
-def lane_facts(row, col):
+def hl_facts(r, ln, st):
+    """What a headless lane adds to its note's front matter (round_wait.hl_state, the judgment `pai round brief` and `report` use):
+    headless_state, headless_exit (last run, null when none ended), headless_cost_usd (last run, null when unknown),
+    headless_runs and headless_usd (all runs of the lane), headless_done (DONE in the handoff folder)."""
+    h = ln.get("headless") or {}
+    return {"headless_state": st["state"], "headless_exit": st["exit"], "headless_cost_usd": st["cost_usd"],
+            "headless_runs": h.get("runs", 0), "headless_usd": h.get("usd", 0.0), "headless_done": bool(st["done"])}
+
+
+def lane_facts(row, col, hl=None):
     q = row.get("queue") or {}
     cp = row.get("checkpoint") or {}
     why, blockers = [], ["%s: %s" % (b["id"], b.get("reason") or "") for b in q.get("blocked_items") or []]
@@ -214,27 +223,34 @@ def lane_facts(row, col):
         why.append("the worker runs without the guard hooks (started with --no-guard, or by hand)")
     if row.get("l2") in ("missing", "dirty", "stale", "error"):  # R7-RUL-012
         why.append("L2 %s: pai round l2 %s --write" % (row["l2"], row["lane"]))
-    if row["state"] in ("exited", "no-window") and q.get("todo"):
+    if hl and hl["state"] == "login":  # only the owner can sign in again
+        why.append("claude sign-in expired%s: sign in, then relaunch the lane" % (" (%s)" % hl["reason"] if hl.get("reason") else ""))
+    if row["state"] in ("exited", "no-window") and q.get("todo") and not hl:  # a headless lane has no window to be missing
         why.append("session %s with %d item(s) left" % (row["state"], q["todo"]))
     totals = {k: q.get(k, 0) for k in ("done", "prototype", "blocked", "owner-only", "doing", "todo")} if q else {}
     current = (q.get("doing_ids") or [None])[0] or q.get("next")
     return {"lane": row["lane"], "status": row["state"], "dialog": row.get("dialog"), "queued": row["state"] == "queued",
             "current_id": current, "last_cp": cp.get("name"),
-            "totals": totals, "blockers": blockers, "needs_owner": bool(why), "needs_owner_why": why}
+            "totals": totals, "blockers": blockers, "needs_owner": bool(why), "needs_owner_why": why, **({"headless": hl} if hl else {})}
 
 
 def paused_text(rec):
     return "**已暂停**（%s，pai round pause）：继续用 pai round resume --write。" % rec.get("paused_at")
 
 
-def lane_note(r, ln, row, col):
-    f = lane_facts(row, col)
-    fm = dict(f, round=r["round"], project=r["project"], branch=ln.get("branch"), worktree_state=row.get("worktree"))
+def lane_note(r, ln, row, col, hl=None):
+    import round_board
+    f = lane_facts(row, col, hl)
+    fm = {k: v for k, v in f.items() if k != "headless"}
+    fm.update(round=r["round"], project=r["project"], branch=ln.get("branch"), worktree_state=row.get("worktree"))
+    if hl:
+        fm.update(hl_facts(r, ln, hl))
     paused = round_pause.record(r)  # A18: these keys and the line exist only while paused
     if paused:
         fm.update(paused=True, paused_at=paused.get("paused_at"))
     q = row.get("queue") or {}
-    rows = [("状态", "%s（%s）" % (row["state"], row.get("why") or "")), ("需要 owner", "是：" + "；".join(f["needs_owner_why"])
+    rows = [("状态", "%s（%s）" % (row["state"], row.get("why") or "")) if not hl else
+            ("状态", "%s（没有 tmux 窗口是无头运行的常态，不是故障）" % round_board.HL_WORDS[hl["state"]]), ("需要 owner", "是：" + "；".join(f["needs_owner_why"])
             if f["needs_owner"] else "否"), ("当前条目", f["current_id"]), ("最近 checkpoint", f["last_cp"]),
             ("queue", ", ".join("%s %d" % (k, v) for k, v in f["totals"].items()) if f["totals"] else "-"),
             ("worktree", row.get("worktree")), ("tmux", row.get("window") or ln.get("tmux_target")),
@@ -242,6 +258,13 @@ def lane_note(r, ln, row, col):
                              if row.get("l2_problems") else "")),
             ("会话名", ln.get("session_name")), ("分支", ln.get("branch")),
             ("交接目录", link(r, ln["handoff_dir"], os.path.basename(ln["handoff_dir"])) if ln.get("handoff_dir") else "-")]
+    if hl:
+        h = ln.get("headless") or {}
+        rows.insert(1, ("无头运行", "；".join(x for x in (
+            "退出码 %s" % hl["exit"] if hl["exit"] is not None else "无结束记录",
+            "上一次花费 %.4f USD" % hl["cost_usd"] if hl["cost_usd"] is not None else ("上一次花费未知" if hl["last"] else None),
+            "共 %d 次运行，%.4f USD" % (h.get("runs", 0), h.get("usd", 0.0)),
+            "有 DONE" if hl["done"] else "没有 DONE", "登录失效：" + hl["reason"] if hl["login"] and hl.get("reason") else None) if x)))
     if col:
         rows.append(("交接核对", "sums %s · items %s · JEV %s" % (col.get("sums"), col.get("items"), col.get("jev_verdict"))))
     body = ["", BEGIN, "# %s · %s" % (r["round"], ln["name"]), "",
@@ -255,7 +278,7 @@ def lane_note(r, ln, row, col):
     return fm, "\n".join(body)
 
 
-def round_note(r, facts):
+def round_note(r, facts, hl_lines=None):
     fm = {"round": r["round"], "project": r["project"], "status": r.get("status", "open"), "base": r["base_sha"],
           "lanes": len(r["lanes"]), "needs_owner": sum(1 for f in facts if f["needs_owner"]),
           "round_json": r.get("_path")}
@@ -268,12 +291,15 @@ def round_note(r, facts):
     if paused:
         body += [paused_text(paused), ""]
     body += ["| lane | 状态 | 当前条目 | checkpoint | done / todo | 需要 owner |", "|---|---|---|---|---|---|"]
+    import round_board
     for f in facts:
         t = f["totals"]
         body.append("| %s | %s | %s | %s | %s | %s |" % (
-            link(r, os.path.join(pai_dir(r), "rounds", r["round"], lane_file(f["lane"])), f["lane"]), f["status"],
+            link(r, os.path.join(pai_dir(r), "rounds", r["round"], lane_file(f["lane"])), f["lane"]),
+            round_board.HL_WORDS[f["headless"]["state"]] if f.get("headless") else f["status"],
             cell(f["current_id"]), cell(f["last_cp"]), "%s / %s" % (t.get("done", "-"), t.get("todo", "-")) if t else "-",
             "是：" + "；".join(f["needs_owner_why"]) if f["needs_owner"] else "否"))
+    body += hl_lines or []
     body += [END, ""]
     return fm, "\n".join(body)
 
@@ -365,6 +391,7 @@ def home_note(r, log):
             continue
     pending = handoffs_pending(rjs)
     L = lambda p, label: link(r, p, label)  # noqa: E731
+    import round_board
     body = ["", BEGIN, "# PAI", "",
             "PAI 生成（`pai round status --write-vault`）。每一块都有 Dataview 查询（装了 Dataview 时显示）和纯文本表格（不装插件也能看，生成时的快照）。状态以笔记的 front matter 为准，查询只是视图。", "",
             "## 进行中的轮次", "", "```dataview",
@@ -376,7 +403,8 @@ def home_note(r, log):
     body += ["", "## 需要 owner 处理的 lane", "", "```dataview",
              'TABLE round, status, current_id, needs_owner_why AS "原因" FROM "PAI/rounds" WHERE pai_managed = "lane/1" AND needs_owner = true',
              "```", "", "| lane | 轮次 | 状态 | 原因 |", "|---|---|---|---|"]
-    body += ["| %s | %s | %s | %s |" % (L(p, fm.get("lane")), fm.get("round"), fm.get("status"), cell("；".join(fm.get("needs_owner_why") or [])))
+    body += ["| %s | %s | %s | %s |" % (L(p, fm.get("lane")), fm.get("round"),
+                                       round_board.HL_WORDS.get(fm.get("headless_state"), fm.get("status")), cell("；".join(fm.get("needs_owner_why") or [])))
              for p, fm in lanes if fm.get("needs_owner") is True] or ["| （没有） | | | |"]
     body += ["", "## 还没回答的决策", "", "```dataview",
              'TABLE round, question, default, deadline FROM "PAI/decisions" WHERE pai_managed = "decision/1" AND status = "open"',
@@ -410,12 +438,14 @@ def _write_vault(r, rows, collect, log):
     col = {x["lane"]: x for x in (collect or {}).get("lanes", [])} if collect else {}
     res, facts = {}, []
     folder = os.path.join(pai_dir(r), "rounds", r["round"])
+    import round_board
+    hl = round_board.hl_states(r, rows)
     for ln, row in zip(r["lanes"], rows):
-        fm, body = lane_note(r, ln, row, col.get(ln["name"]))
-        facts.append(lane_facts(row, col.get(ln["name"])))
+        fm, body = lane_note(r, ln, row, col.get(ln["name"]), hl.get(ln["name"]))
+        facts.append(lane_facts(row, col.get(ln["name"]), hl.get(ln["name"])))
         p = os.path.join(folder, lane_file(ln["name"]))
         res[p] = write_note(p, "lane/1", fm, body, log)
-    fm, body = round_note(r, facts)
+    fm, body = round_note(r, facts, round_board.hl_lines(r, hl))
     p = os.path.join(folder, "ROUND.md")
     res[p] = write_note(p, "round/1", fm, body, log)
     for p, result in decision_notes(r, log):

@@ -43,8 +43,9 @@ def cell(s):
     return str(s if s is not None else "-").replace("|", "\\|").replace("\n", " ")
 
 
-def board_block(r, rows):
+def board_block(r, rows, cfg=None):
     rows_by = {x["lane"]: x for x in rows or []}
+    hl = hl_states(r, rows or [])  # headless lanes: no window by design, so `no-window` is not their state (round_wait.hl_state)
     out = [BEGIN, "", "生成于 %s（`pai round status --board` 或 `pai round collect --write` 会刷新这一块；块外的内容不会被改）。"
            % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "",
            "| lane | 会话名 | tmux | 状态 | worktree | checkpoint | queue | 交接目录 |", "|---|---|---|---|---|---|---|---|"]
@@ -55,10 +56,11 @@ def board_block(r, rows):
         cp = (x or {}).get("checkpoint")
         out.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % tuple(cell(v) for v in (
             ln["name"], ln.get("session_name"), (x or {}).get("window") or ln.get("tmux_target"),
-            (x or {}).get("state", "未查"), (x or {}).get("worktree", "未查"),
+            HL_WORDS[hl[ln["name"]]["state"]] if ln["name"] in hl else (x or {}).get("state", "未查"), (x or {}).get("worktree", "未查"),
             (cp["name"] + ("（有 RESTART）" if cp.get("restart") else "")) if cp else "-",
             round_status.totals_text((x or {}).get("queue")) if x else "未查",
             os.path.relpath(ln["handoff_dir"], r["vault"]) if ln.get("handoff_dir") else "-")))
+    out += hl_lines(r, hl, cfg, level="###")
     collected = r.get("_collect") or {}
     if collected:
         out += ["", "### 交接核对（pai round collect）", "", "| lane | checkpoint | SHA256SUMS | JEV | 说明 |", "|---|---|---|---|---|"]
@@ -288,7 +290,7 @@ def paused_lines(r):
     return ["", "**PAUSED since %s**（`pai round pause`）：owner 说继续之前不开任何新 job；继续用 `pai round resume --write`。" % rec.get("paused_at")]
 
 
-def hl_lines(r, hl, cfg=None):
+def hl_lines(r, hl, cfg=None, level="##"):
     """The section of the headless lanes: exit, cost, DONE, and the round's spend as `pai round budget` counts it."""
     if not hl:
         return []
@@ -299,7 +301,7 @@ def hl_lines(r, hl, cfg=None):
         except Exception:  # noqa: BLE001  only the JEV price comes from it
             cfg = {}
     total, unknown = round_collect.round_total(r, cfg)
-    out = ["", "## 无头 lane（%d）" % len(hl), "",
+    out = ["", "%s 无头 lane（%d）" % (level, len(hl)), "",
            "累计花费 %.4f USD%s（`pai round budget` 同一个数）%s。" % (
                total, "，另有 %d 次运行花费未知，不在内" % unknown if unknown else "",
                "；正在跑的那次还没算进去" if any(s["state"] == "running" for s in hl.values()) else "")]
