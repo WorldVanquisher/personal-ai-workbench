@@ -110,8 +110,8 @@ worktree、分支 `worker/<ROUND>/alpharev`、queue、L2、worker prompt 和交�
 预览里复核线和其他 lane 一样列出，并多一行 `review lane of alpha (...)`。`--lane NAME` 仍然只创建你点名的 lane：`--lane alpha`
 **不会**带上 `alpharev`（要写 `--lane alpha --lane alpharev`）。
 
-故意不做：pai 不自动启动复核线，也不自动合并它的结果。`alpha` 交活后，照旧运行 `pai round review-input alpha alpharev --write`，
-再 `pai round launch alpharev`。
+故意不做：`pai round new` 不启动复核线，pai 也不自动合并它的结果。`alpha` 交活后，运行 `pai round review alpha --write`（见 [ROUND.zh-CN.md](ROUND.zh-CN.md)）：
+它等 `alpha`、生成输入、启动 `alpharev` 并等它做完。手工分步是：`pai round review-input alpha alpharev --write`，再 `pai round launch alpharev`。
 
 ## 它会变成什么
 

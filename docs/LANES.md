@@ -117,8 +117,9 @@ hand-written `<lane>rev`.
 The preview prints the review lane like the others, with a line `review lane of alpha (...)`. `--lane NAME` still names
 exactly the lanes to create: `--lane alpha` does **not** add `alpharev` (write `--lane alpha --lane alpharev`).
 
-Not done, on purpose: the review lane is never started and its result never merged by pai. When `alpha` has delivered,
-run `pai round review-input alpha alpharev --write` and then `pai round launch alpharev`, as before.
+Not done, on purpose: `pai round new` never starts the review lane, and pai never merges its result. When `alpha` has delivered,
+run `pai round review alpha --write` (see [ROUND.md](ROUND.md#pai-round-review)): it waits for `alpha`, builds the input, starts
+`alpharev` and waits for it. The same steps by hand: `pai round review-input alpha alpharev --write`, then `pai round launch alpharev`.
 
 ## What it becomes
 

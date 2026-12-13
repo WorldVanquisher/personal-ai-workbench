@@ -1177,9 +1177,35 @@ queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条
 **权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
 拒绝时退出码 1。只用标准库，不联网。
 
+## pai round review
+
+```
+pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-budget-usd N] [--timeout SECONDS] [--resume] [--write]
+```
+
+把复核的四个手工步骤合成一条命令：`pai round wait LANE`、`pai round review-input LANE REVLANE --write`、
+`pai round launch REVLANE --headless --detach --write`、`pai round wait REVLANE`。每一步都是调用那条命令自己的函数，没有复制。
+`REVLANE` 是 `review = true` 给 LANE 建的那条（`<lane>rev`）；没有这样一条、也没写 `REVLANE` 时，命令说明原因并以退出码 2 结束。
+
+- **不加 `--write`**：只打印，每步一行，说这一步会做什么、现在到了哪里（线有没有 DONE、输入存在且一致与否、复核是否在跑）。
+  不写任何东西，不启动任何东西。
+- **加 `--write`**：按顺序做这几步，每步一行，最后一段总结：两条线怎么结束、花费（它们无头运行记下的费用）、`REVIEW.md` 在哪、复核有没有留下补丁。
+  启动先于写输入检查，所以会被拒绝的启动（轮次已暂停、没有预算、没登录、L2 过期）不会留下输入。
+- **任何一步不成立就停**，并说明停在哪一步、为什么、怎么接着做：线没有 DONE；补丁打不上（`review-input` 的各种拒绝）；轮次已暂停；
+  claude 没登录；没有预算（`--max-budget-usd`，或 round.toml 的 `[headless]` 里的 `max_budget_usd`）；复核结束了但没有 DONE
+  （预算到线也是这样：加大 `--max-budget-usd` 再加 `--resume` 重跑）。
+- **可以重来**：同一条命令从停下的地方接着做。已有 DONE 的线不再等；`input/` 已存在且就是现在这些补丁会生成的（补丁文件逐字节、
+  还有 `lane-commits.txt`）就不再生成；`input/` 和线现在的补丁不一致就停下，绝不覆盖；复核正在跑就等它，不会开第二个；
+  复核已经 DONE 就只打印总结。输入是在旁边建好再改名的（见 `review-input`），所以 Ctrl-C 或断线不会留下半截输入；复核在自己的会话里启动
+  （和 `launch --detach` 一样），断线后它继续跑，再运行这条命令就是等它。
+- `--max-budget-usd`、`--timeout`、`--resume` 原样传给 `launch --headless`；`--spec` 传给 `review-input`。
+- 退出码：0 复核已交（有 DONE 和 `REVIEW.md`）；1 停在某一步；2 用法错误（线不存在、没有复核线、选项不对）。
+
+它不合并任何东西，不改任何 Git 仓库、分支或 worktree，也不碰被复核的线。复核的补丁怎么处理（`pai round integrate --with-reviews`）仍由你决定。
+
 ## LANES.toml 里的复核线
 
 LANES.toml 里某条 lane 写了 `review = true`，`pai round new` 会再建一条 `<lane>rev`（key、生成的定义、内置任务书和拒绝的情形见
-[LANES.zh-CN.md](LANES.zh-CN.md)）。它在 `status` 和 `web` 里是一条普通的 lane。pai 不会自动启动它，也不会
-自动合并它的结果：被复核的 lane 做完后，先运行 `pai round review-input LANE LANErev --write`（见上），再 `pai round launch LANErev`。
-复核线为 blocker 和 major 写的补丁由 `pai round integrate --with-reviews` 处理。
+[LANES.zh-CN.md](LANES.zh-CN.md)）。它在 `status` 和 `web` 里是一条普通的 lane。`pai round new` 不会启动它，pai 也不会
+自动合并它的结果：被复核的 lane 做完后，运行 `pai round review LANE --write`（见上），或者手工分步：先 `pai round review-input LANE LANErev --write`，再 `pai round launch LANErev`。
+复核线为 blocker 和 major 写的补丁照旧由 `pai round integrate --with-reviews` 处理。

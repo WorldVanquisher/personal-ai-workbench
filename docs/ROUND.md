@@ -1597,10 +1597,44 @@ folder. The command prints this list, and the files of that kind that exist for 
 or 0555 when executable; folders 0555) and then renamed to `input`; a failure removes the temporary folder, so there is
 no half folder. Exit 1 for a refusal. Standard library only; no network.
 
+## pai round review
+
+```
+pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-budget-usd N] [--timeout SECONDS] [--resume] [--write]
+```
+
+The four manual steps of a review in one command: `pai round wait LANE`, `pai round review-input LANE REVLANE --write`,
+`pai round launch REVLANE --headless --detach --write`, `pai round wait REVLANE`. Each step calls the function of that command; none
+is copied. `REVLANE` is the lane that `review = true` made for LANE (`<lane>rev`); without one and without `REVLANE` the command
+says so and exits 2.
+
+- **Without `--write`** it only prints, one line per step, what the step would do and where things stand now (the lane has
+  DONE or not, the input exists and matches or not, the review is running or not). It writes nothing and starts nothing.
+- **With `--write`** it does the steps in order, one line each, and ends with a summary: how the two lanes ended, what they cost
+  (the recorded cost of their headless runs), where `REVIEW.md` is, and whether the review left patches. The launch is checked
+  before the input is written, so a launch that would be refused (the round is paused, no budget, not signed in, L2 stale)
+  leaves no input behind.
+- **A step that does not hold stops the command** and says which step, why and how to go on: the lane has no DONE; a patch does not
+  apply (the `review-input` refusals); the round is paused; claude is not signed in; no budget (`--max-budget-usd`, or
+  `max_budget_usd` under `[headless]` in round.toml); the review ended without DONE (also when it reached its budget: run again with a
+  higher `--max-budget-usd` and `--resume`).
+- **It can be run again.** The same command goes on from where it stopped: a lane that has DONE is not waited for; an
+  `input/` that exists and is the one these patches would make (patch files byte for byte, and `lane-commits.txt`) is not built
+  again; an `input/` that differs from the lane's patches now stops the command and is never replaced; a review that is running is
+  waited for, never started a second time; a review that has DONE only prints the summary. The input is built beside and
+  renamed (see `review-input`), so Ctrl-C or a lost connection leaves no half input; the review is started in a session of its own
+  (as `launch --detach`), so it goes on, and running the command again waits for it.
+- `--max-budget-usd`, `--timeout` and `--resume` go to `launch --headless` as they are; `--spec` goes to `review-input`.
+- Exit code: 0 the review is handed in (DONE and `REVIEW.md`); 1 stopped at a step; 2 wrong use (unknown lane, no review lane,
+  a bad option).
+
+It does not merge anything, changes no Git repository, branch or worktree, and touches nothing of the reviewed lane. What to do
+with the review's patches (`pai round integrate --with-reviews`) stays a decision.
+
 ## Review lanes from LANES.toml
 
 A lane that sets `review = true` in LANES.toml gets a second lane `<lane>rev` from `pai round new` (keys, generated
 definition, the built-in task book and the refusals are in [LANES.md](LANES.md#review-lanes-review--true)). It is an
-ordinary lane in `status` and `web`. pai does not start it and does not merge its result: after the
-reviewed lane is done, run `pai round review-input LANE LANErev --write` (above) and `pai round launch LANErev`. The
-review lane's own patches (`proposals/*.patch`, for blockers and majors) go through `pai round integrate --with-reviews`.
+ordinary lane in `status` and `web`. `pai round new` does not start it, and pai never merges its result: after the
+reviewed lane is done, run `pai round review LANE --write` (above), or the steps by hand: `pai round review-input LANE
+LANErev --write` and `pai round launch LANErev`. The review lane's own patches (`proposals/*.patch`, for blockers and majors) go through `pai round integrate --with-reviews` as before.
