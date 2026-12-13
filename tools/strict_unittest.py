@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """unittest discovery that fails on leaked resources, not only on failed tests.
 
-    python3 -B tools/strict_unittest.py DIR [-v] [--jobs N] [--pattern GLOB]
+    python3 -B tools/strict_unittest.py DIR [-v] [--jobs N] [--pattern GLOB] [--durations N]
 
 `python -W error::ResourceWarning -m unittest` does not catch the common leak: a file left
 open is noticed only when it is garbage-collected, inside a finalizer, where the error turns
@@ -24,6 +24,11 @@ sentinel commands are POSIX shell scripts (not made on native Windows).
 same strict checks in every process, and prints each module's output whole when it ends. The run
 fails if any module fails or leaks. Modules share nothing: every fixture works in its own
 temporary folder, tmux socket and pai home. --pattern limits discovery (default test*.py).
+
+Timing, which never changes a result or the exit code: a run in one process prints a line on stderr as each test module
+finishes ("strict_unittest: module NAME done: N tests in Xs, Ys since the start"), so a run that is cancelled still shows
+how far it got and which module was running; --jobs prints each module's time as it ends. --durations N also prints the
+N slowest tests (the module's, with --jobs) once the run ends.
 """
 import atexit
 import fnmatch
@@ -60,7 +65,7 @@ def record(u):
 RAN_RE = re.compile(r"^Ran (\d+) tests? in ([\d.]+)s", re.M)
 
 
-def parallel(folder, jobs, verbose, pattern):
+def parallel(folder, jobs, verbose, pattern, durations=0):
     """Run every module of FOLDER in its own strict process, JOBS at a time; 0 when all pass."""
     mods = sorted(glob.glob(os.path.join(folder, pattern)), key=lambda p: (-os.path.getsize(p), p))
     if not mods:
@@ -72,7 +77,8 @@ def parallel(folder, jobs, verbose, pattern):
     while pending or running:
         while pending and len(running) < jobs:
             mod = pending.pop(0)
-            argv = [sys.executable, "-B", me, folder, "--pattern", os.path.basename(mod)] + (["-v"] if verbose > 1 else [])
+            argv = [sys.executable, "-B", me, folder, "--pattern", os.path.basename(mod)] + (["-v"] if verbose > 1 else []) + (
+                ["--durations", str(durations)] if durations else [])
             log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")  # not a pipe: no full-buffer stall
             running.append((mod, time.time(), log, subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                                                     stdin=subprocess.DEVNULL)))
@@ -88,7 +94,7 @@ def parallel(folder, jobs, verbose, pattern):
             ran = RAN_RE.search(out)
             results.append((name, proc.returncode, int(ran.group(1)) if ran else 0, time.time() - t0))
             sys.stdout.write("==== %s: %s (%.0fs)\n%s" % (name, "OK" if proc.returncode == 0 else "FAILED",
-                                                          time.time() - t0, out if (verbose > 1 or proc.returncode) else
+                                                          time.time() - t0, out if (verbose > 1 or proc.returncode or durations) else
                                                           "".join(out.splitlines(True)[-3:])))
             sys.stdout.flush()
         time.sleep(0.05)
@@ -208,6 +214,14 @@ class GuardedResult(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.leaks, self.last = [], None
+        self.began, self.module, self.module_began, self.module_tests = time.time(), None, None, 0
+        self.test_began, self.durations = None, []
+
+    def module_done(self):
+        if self.module is not None:
+            now = time.time()
+            print("strict_unittest: module %s done: %d tests in %.1fs, %.0fs since the start"
+                  % (self.module, self.module_tests, now - self.module_began, now - self.began), file=sys.stderr, flush=True)
 
     def look(self, where):
         self.leaks.extend((where, kind, value) for kind, value in self.guard.take())
@@ -216,10 +230,17 @@ class GuardedResult(unittest.TextTestResult):
         # Anything still there was made between tests by a class or module fixture that the hooks of `watch_fixtures`
         # could not see (a unittest without those private methods): both sides are named and no exception applies.
         self.look("%s (between it and %s)" % (self.last, test.id()) if self.last else "%s (setup before it)" % test.id())
+        module = type(test).__module__
+        if module != self.module:
+            self.module_done()
+            self.module, self.module_began, self.module_tests = module, time.time(), 0
+        self.module_tests += 1
+        self.test_began = time.time()
         super().startTest(test)
 
     def stopTest(self, test):
         super().stopTest(test)
+        self.durations.append((time.time() - self.test_began, test.id()))
         self.last = test.id()
         self.look(self.last)
 
@@ -276,12 +297,18 @@ def main(argv=None):
     drop_caller_env()
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = 2 if any(a in ("-v", "--verbose") for a in argv) else 1
-    jobs, pattern, dirs, i = 1, "test*.py", [], 0
+    jobs, pattern, dirs, i, durations = 1, "test*.py", [], 0, 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--jobs", "-j", "--pattern") and i + 1 < len(argv):
+        if a in ("--jobs", "-j", "--pattern", "--durations") and i + 1 < len(argv):
             if a == "--pattern":
                 pattern = argv[i + 1]
+            elif a == "--durations":
+                try:
+                    durations = max(0, int(argv[i + 1]))
+                except ValueError:
+                    print("strict_unittest: --durations takes a number", file=sys.stderr)
+                    return 2
             else:
                 try:
                     jobs = max(1, int(argv[i + 1]))
@@ -297,7 +324,7 @@ def main(argv=None):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
     if jobs > 1:
-        return parallel(dirs[0], jobs, verbose, pattern)  # every module's own process guards itself
+        return parallel(dirs[0], jobs, verbose, pattern, durations)  # every module's own process guards itself
     guard = Guard()
     atexit.register(guard.close)
     guard.apply(os.environ)
@@ -314,6 +341,11 @@ def main(argv=None):
     runner = unittest.TextTestRunner(verbosity=verbose, warnings=None, resultclass=GuardedResult)
     watch_fixtures()
     result = runner.run(suite)
+    result.module_done()
+    if durations:
+        print("strict_unittest: the %d slowest tests:" % min(durations, len(result.durations)), file=sys.stderr)
+        for took, name in sorted(result.durations, reverse=True)[:durations]:
+            print("  %7.2fs  %s" % (took, name), file=sys.stderr)
     gc.collect()
     result.look("%s (teardown after it)" % result.last if result.last else "setup or teardown, with no test run")
     leaks = unexcused(imported + result.leaks, KNOWN_LEAKS)
