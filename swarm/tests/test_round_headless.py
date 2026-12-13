@@ -91,6 +91,10 @@ RUNNER_DENY = [  # the deny list of the NAS runner (bench runner.py), copied her
     "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
     "Bash(printenv:*)", "Bash(env)"]
+# D6: the writing forms that the prefix rule `Bash(git apply --check:*)` would let through
+APPLY_DENY = ["Bash(git apply * --apply*)", "Bash(git apply * --index*)", "Bash(git apply * --cached*)",
+              "Bash(git apply * --3way*)", "Bash(git apply * -3*)", "Bash(git apply * --reject*)"]
+BUILT_IN_DENY = RUNNER_DENY + APPLY_DENY
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's; written out here on purpose
 DEFAULTS = ["Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)"]
 
@@ -250,8 +254,21 @@ class Headless(L2Fixture):
         self.assertEqual(positional, [])
         self.assertEqual(argv.count("--strict-mcp-config"), 1)
         self.assertNotIn("--mcp-config", argv)  # no server is named: none loads
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY)
-        self.assertEqual(list(round_headless.DENY), RUNNER_DENY)
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY)
+        self.assertEqual(list(round_headless.DENY), BUILT_IN_DENY)
+
+    def test_the_writing_forms_of_git_apply_check_meet_a_deny_rule_and_the_guard_and_the_reading_ones_neither(self):
+        import fnmatch
+        import guard
+        import round_headless
+        globs = [r[len("Bash("):-1] for r in round_headless.DENY if r.startswith("Bash(git apply ")]
+        for flag in ("--apply", "--index", "--cached", "--3way", "-3", "--reject"):
+            for cmd in ("git apply --check %s fix.patch" % flag, "git apply --check fix.patch %s" % flag):
+                self.assertTrue(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
+                self.assertIsNotNone(guard.check_command(cmd), cmd)
+        for cmd in ("git apply --check fix.patch", "git apply --check -p1 a/b-3.patch", "git apply --stat --check apply-index.patch"):
+            self.assertFalse(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
+            self.assertIsNone(guard.check_command(cmd), cmd)
 
     def test_the_variadic_flags_are_each_followed_by_a_flag_also_on_resume(self):
         mcp = os.path.join(self.tmp, "mcp.json")
@@ -275,7 +292,7 @@ class Headless(L2Fixture):
             self.assertEqual(groups["--mcp-config"], [mcp])
             self.assertIn("--strict-mcp-config", argv)
             self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)"] + DEFAULTS)
-            self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])
+            self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])
         self.assertEqual(self.argv_groups(second["argv"])[0]["--resume"], ["s-1"])
 
     def test_round_toml_adds_to_the_deny_list_and_cannot_take_a_built_in_rule_away(self):
@@ -285,12 +302,12 @@ class Headless(L2Fixture):
             self.assertEqual(self.go_cfg(body, "--write")[0], 0, body)  # the last key is unknown: doctor says so, launch ignores it
         first, second, third = self.calls()
         self.assertIn("--strict-mcp-config", third["argv"])
-        self.assertEqual(self.argv_groups(first["argv"])[0]["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # WebFetch once
-        self.assertEqual(self.argv_groups(second["argv"])[0]["--disallowedTools"], RUNNER_DENY)
+        self.assertEqual(self.argv_groups(first["argv"])[0]["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])  # WebFetch once
+        self.assertEqual(self.argv_groups(second["argv"])[0]["--disallowedTools"], BUILT_IN_DENY)
         cfg = {"headless": {"disallowed_tools": ["Bash(make deploy:*)"], "deny_builtin": False, "strict_mcp": False}}
         deny = round_headless.deny_of(cfg)
-        self.assertEqual(deny[:len(RUNNER_DENY)], RUNNER_DENY)
-        self.assertEqual(deny[len(RUNNER_DENY):], ["Bash(make deploy:*)"])
+        self.assertEqual(deny[:len(BUILT_IN_DENY)], BUILT_IN_DENY)
+        self.assertEqual(deny[len(BUILT_IN_DENY):], ["Bash(make deploy:*)"])
         argv = round_headless.command(self.lane(), [], {"model": None, "effort": None}, 1.0, "s.json", None, (), deny, None)
         self.assertIn("--strict-mcp-config", argv)  # no argument and no setting switches it off
         for bad in ("-x", "", 3):
@@ -325,7 +342,7 @@ class Headless(L2Fixture):
         code, out, err = self.go("--max-budget-usd", "2")
         self.assertEqual(code, 0, out + err)
         self.assertIn("  MCP      none: --strict-mcp-config, no server loads", out)
-        self.assertIn("  deny     %d built-in rule(s) + 0 from round.toml [headless] disallowed_tools" % len(RUNNER_DENY), out)
+        self.assertIn("  deny     %d built-in rule(s) + 0 from round.toml [headless] disallowed_tools" % len(BUILT_IN_DENY), out)
         mcp = os.path.join(self.tmp, "mcp.json")
         with open(mcp, "w") as f:
             f.write("{}")
@@ -333,11 +350,11 @@ class Headless(L2Fixture):
         code, out, err = self.go_cfg(body)
         self.assertEqual(code, 0, out + err)
         self.assertIn("  MCP      %s (round.toml [headless] mcp_config), --strict-mcp-config" % mcp, out)
-        self.assertIn("%d built-in rule(s) + 2 from round.toml" % len(RUNNER_DENY), out)
+        self.assertIn("%d built-in rule(s) + 2 from round.toml" % len(BUILT_IN_DENY), out)
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][0]
         self.assertEqual((start["mcp_config"], start["deny_builtin"], start["deny_extra"], start["strict_mcp"]),
-                         (mcp, len(RUNNER_DENY), 2, True))
+                         (mcp, len(BUILT_IN_DENY), 2, True))
         self.assertEqual(self.go("--max-budget-usd", "2", "--write")[0], 0)
         start = [e for e in self.lane()["events"] if e["kind"] == "headless-start"][-1]
         self.assertEqual((start["mcp_config"], start["deny_extra"]), (None, 0))
@@ -376,7 +393,7 @@ class Headless(L2Fixture):
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
         self.assertEqual(groups["--allowedTools"], ["Bash(go test:*)", "Bash(curl:*)", "WebFetch", "Bash(make deploy:*)"] + DEFAULTS)
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(make deploy:*)"])  # both lists stay as written
         code, out, err = self.go_cfg('[headless]\nallowed_tools = ["Bash(go test:*)"]\n')
         self.assertNotIn("also denied", out)
 
@@ -455,7 +472,7 @@ class Headless(L2Fixture):
         self.assertEqual(self.go_cfg(body, "--write")[0], 0)
         groups = self.argv_groups(self.calls()[-1]["argv"])[0]
         self.assertEqual(groups["--allowedTools"], DEFAULTS)  # deny wins in claude; both lists stay as written
-        self.assertEqual(groups["--disallowedTools"], RUNNER_DENY + ["Bash(git show:*)"])
+        self.assertEqual(groups["--disallowedTools"], BUILT_IN_DENY + ["Bash(git show:*)"])
 
     def test_auto_mode_with_only_the_defaults_has_no_warning(self):
         import round_headless

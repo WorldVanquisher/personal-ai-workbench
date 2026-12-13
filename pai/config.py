@@ -112,6 +112,9 @@ def config_path(explicit=None):
 
 # The repository's Git configuration (shared by every worktree of it) names this project's files (docs/INIT.md §4).
 POINTERS = {"PAI_CONFIG": "pai.config", "PAI_ROUND_CONFIG": "pai.roundconfig", "PAI_WORKBENCH_HOME": "pai.workbenchhome"}
+# The Git directory of a repository whose pointers are not followed: `pai round launch --headless` sets it for a worker, to
+# the worker's own repository (swarm/round_headless.py no_pointers_env). Other repositories are not affected.
+NO_POINTERS_VAR = "PAI_NO_GIT_POINTERS"
 
 
 def git_common_dir(start=None):
@@ -218,6 +221,13 @@ def workbench_home(cwd=None, env=None):
     return os.path.realpath(os.path.expanduser(os.path.join(base, "pai-workbench"))), "built-in default"
 
 
+def _pointers_off(cwd, env):
+    """True when NO_POINTERS_VAR names the Git directory of the repository around cwd."""
+    off = env.get(NO_POINTERS_VAR)
+    common = git_common_dir(cwd) if off else None
+    return bool(common) and os.path.normcase(os.path.realpath(common)) == os.path.normcase(os.path.realpath(off))
+
+
 def discover_env(cwd=None, env=None):
     """{variable: (value, source)} for each configuration variable that is not set yet and that PAI_HOME or the
     repository's `pai.*` keys decide. The launcher may export them so every command and every worker it starts sees
@@ -233,7 +243,7 @@ def discover_env(cwd=None, env=None):
                 out[var] = (value, "PAI_HOME")
     wanted = [v for v in POINTERS if not env.get(v) and v not in out
               and not (v == "PAI_ROUND_CONFIG" and (env.get("PAI_ROUND_HOME") or "PAI_ROUND_HOME" in out))]
-    if wanted:
+    if wanted and not _pointers_off(cwd, env):
         found = git_pointers(cwd)
         for var in wanted:
             if found.get(POINTERS[var]):

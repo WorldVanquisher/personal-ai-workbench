@@ -22,9 +22,10 @@ longer than the run: Claude Code's background Bash ends a command after 10 minut
            under [headless] mcp_config in round.toml (an absolute path to a JSON object, passed as `--mcp-config`) load;
            without that key no MCP server loads at all, whatever the user's own Claude settings list. A file that is
            missing or is not JSON refuses the run before anything starts
-  deny     always `--disallowedTools` with the built-in list DENY (the same 20 rules as the NAS runner: WebFetch,
+  deny     always `--disallowedTools` with the built-in list DENY (the 20 rules of the NAS runner: WebFetch,
            WebSearch, git push and git remote, curl, wget, ssh, scp, rsync, sudo, su, rm -rf of / and ~, crontab,
-           systemctl, docker, pip install, npm install, printenv, env). `[headless] disallowed_tools` in round.toml can
+           systemctl, docker, pip install, npm install, printenv, env; and the forms of `git apply --check` that write:
+           with --apply, --index, --cached, --3way, -3 or --reject). `[headless] disallowed_tools` in round.toml can
            only ADD rules; nothing removes a built-in one (to drop one, change DENY in the code: deliberate). The
            guard hooks do not look at the network; this list blocks only these tools and command prefixes and is not a
            sandbox (an allowed interpreter such as Bash(python3:*), git fetch or gh can still reach the network). Only
@@ -95,6 +96,12 @@ import round_guard
 import round_launch as rl
 import round_pause
 
+try:
+    from pai import config as pai_config
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from pai import config as pai_config
+
 DEFAULT_TIMEOUT = 7200.0
 DEFAULT_GRACE = 30.0
 MAX_TIMEOUT = 2000000.0  # about 23 days; Popen.communicate raises OverflowError from 2**31 ms (2147483 s) on, after claude has started
@@ -127,6 +134,14 @@ def worker_env(environ):
 # owner's JEV ledger, the worktree lock). XDG_CONFIG_HOME: empty, so the pai the worker runs reads no ~/.config/pai
 # (round.toml, config.toml). HOME is not changed.
 PRIVATE_DIRS = (("PAI_SWARM_HOME", "pai-swarm"), ("XDG_CONFIG_HOME", "xdg"))
+
+
+def no_pointers_env(worktree):
+    """D4: {NO_POINTERS_VAR: the Git directory of the worker's repository}. The `pai.*` keys of that repository name the
+    owner's own files (pai init writes them), so the pai a worker runs there must not follow them. Only that repository:
+    a test that makes a repository of its own sees its keys as before. {} when the worktree is in no repository."""
+    common = pai_config.git_common_dir(worktree)
+    return {pai_config.NO_POINTERS_VAR: os.path.realpath(common)} if common else {}
 
 
 def private_dirs(tmpdir):
@@ -623,7 +638,11 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
     "WebFetch", "WebSearch", "Bash(git push:*)", "Bash(git remote:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)",
     "Bash(scp:*)", "Bash(rsync:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
-    "Bash(printenv:*)", "Bash(env)")
+    "Bash(printenv:*)", "Bash(env)",
+    # D6: `Bash(git apply --check:*)` of DEFAULT_ALLOW is a prefix rule, so it also lets `git apply --check --apply p.patch`
+    # through without a prompt. The guard refuses these forms (and their abbreviations) too; this is the second check.
+    "Bash(git apply * --apply*)", "Bash(git apply * --index*)", "Bash(git apply * --cached*)",
+    "Bash(git apply * --3way*)", "Bash(git apply * -3*)", "Bash(git apply * --reject*)")
 
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's [headless] allowed_tools. In
 # 12-08 runs claude's permission layer refused mostly `git apply --check`, and a lane handed in a patch that did not apply.
@@ -1019,6 +1038,7 @@ def launch(r, ln, a, cfg, log):
         tmux_dir, _short = tmux_dir_for(tmpdir)
         env.update({"TMPDIR": tmpdir, "TMUX_TMPDIR": tmux_dir, RUN_ID_VAR: run_id})
         env.update(private_dirs(tmpdir))
+        env.update(no_pointers_env(ln["worktree"]))
         rl.record_event(r, ln["name"], {"kind": "headless-start", "budget_usd": budget, "model": st["model"],
                                         "effort": st["effort"], "guard": gpath, "output": out_path,
                                         "strict_mcp": True, "mcp_config": mcp, "deny_builtin": len(DENY),
