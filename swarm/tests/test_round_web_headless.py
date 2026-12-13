@@ -78,11 +78,40 @@ class Data(Fixture):
         self.r["lanes"][0]["headless"] = {"runs": 1, "usd": 1.25, "unknown_cost_runs": 0, "last_exit": 0}
         self.r["lanes"][1]["headless"] = {"runs": 2, "usd": 0.75, "unknown_cost_runs": 2, "last_exit": 0}
         t = self.status({"budget": {"pause_at_usd": 5}})["headless"]
-        self.assertEqual((t["usd"], t["unknown_cost_runs"], t["runs"], t["pause_at_usd"], t["pause_problem"]), (2.0, 2, 3, 5.0, None))
+        self.assertEqual((t["headless_usd"], t["unknown_cost_runs"], t["runs"], t["pause_at_usd"], t["pause_problem"]), (2.0, 2, 3, 5.0, None))
         t = self.status({"budget": {"pause_at_usd": "lots"}})["headless"]
         self.assertIsNone(t["pause_at_usd"])
         self.assertIn("ignored", t["pause_problem"])
         self.assertIsNone(self.status()["headless"]["pause_at_usd"])
+
+    def test_round_total_is_the_one_the_budget_line_counts(self):
+        """The page's total and its "over" are round_collect.round_total (headless, rc and jev spending of every lane),
+        not the sum of the headless summaries: the round pauses on that number."""
+        import round_collect
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 1.0, "unknown_cost_runs": 0, "last_exit": 0}
+        with open(os.path.join(a["work_dir"], "usage.jsonl"), "w") as f:
+            f.write(json.dumps({"total_cost_usd": 3.0}) + "\n")
+        cfg = {"budget": {"pause_at_usd": 2}}
+        t = self.status(cfg)["headless"]
+        self.write()
+        self.assertEqual(t["usd"], round_collect.round_total(dict(self.r, _path=self.file), cfg)[0])
+        self.assertEqual((t["usd"], t["headless_usd"], t["over"]), (3.0, 1.0, True))
+        self.assertFalse(self.status({"budget": {"pause_at_usd": 4}})["headless"]["over"])
+
+    def test_done_needs_the_lanes_own_handoff_dir(self):
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 0.1, "unknown_cost_runs": 0, "last_exit": 0}
+        del a["handoff_dir"]
+        open("DONE", "w").close()  # the working directory of the test run, which a relative path would find
+        self.addCleanup(os.remove, "DONE")
+        self.assertFalse(self.lane()["headless"]["done"])
+
+    def test_exit_true_is_not_exit_1(self):
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 0.1, "unknown_cost_runs": 0, "last_exit": 0}
+        a["events"] = [{"kind": "headless", "exit": True}]
+        self.assertIsNone(self.lane()["headless"]["last"]["exit"])
 
     def test_running_lane_beat_quiet_and_parity_with_round_status(self):
         a = self.r["lanes"][0]

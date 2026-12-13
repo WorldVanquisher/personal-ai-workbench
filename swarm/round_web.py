@@ -29,6 +29,7 @@ for d in (HERE, MD_DIR):
 import round as rnd  # noqa: E402
 import round_board  # noqa: E402
 import round_pause  # noqa: E402
+import round_collect  # noqa: E402
 import round_status  # noqa: E402
 import round_wait  # noqa: E402
 import server  # noqa: E402
@@ -90,7 +91,7 @@ def last_run_of(ln):
         first = ref.get("first")
         refused = dict({k: int(_n(ref.get(k))) for k in REFUSE_KINDS},
                        first=[_t(x) for x in first[:3] if isinstance(x, str)] if isinstance(first, list) else [])
-    return {"at": _t(ev.get("at")), "exit": ev.get("exit") if isinstance(ev.get("exit"), int) else None,
+    return {"at": _t(ev.get("at")), "exit": ev["exit"] if isinstance(ev.get("exit"), int) and not isinstance(ev["exit"], bool) else None,
             "stopped": _t(ev.get("stopped")), "subtype": _t(ev.get("subtype")),
             "cost_usd": ev["cost_usd"] if _n(ev.get("cost_usd"), None) is not None else None,
             "failed": bool(ev.get("failed")),
@@ -107,25 +108,32 @@ def headless_of(ln, row):
     beat = h.get("beat")
     if beat:
         beat = dict(beat, text=round_status.beat_text(beat))
-    done = os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
+    done = bool(ln.get("handoff_dir")) and os.path.isfile(os.path.join(ln["handoff_dir"], "DONE"))
     return {"running": bool(h.get("running")), "runs": h["runs"], "usd": h["usd"], "unknown_cost_runs": h["unknown_cost_runs"],
             "last_exit": h["last_exit"], "line": round_status.headless_flag(h), "beat": beat, "last": last_run_of(ln),
             "done": done, "quiet_problem": _t(row.get("quiet_problem")) if h.get("running") else None}
 
 
-def headless_total(lanes, cfg):
-    """One line for the whole round: what its headless runs cost and the `[budget] pause_at_usd` line; None without a run."""
+def headless_total(r, cfg):
+    """One line for the whole round: what the round cost the way `pai round budget` and the budget line count it
+    (round_collect.round_total: headless runs, rc runs and jev), what part of it the headless runs are, and the
+    `[budget] pause_at_usd` line; None without a headless run."""
+    lanes = r["lanes"]
     hs = [ln["headless"] for ln in lanes if ln.get("headless")]
     if not hs:
         return None
     line, problem = None, None
     try:
-        import round_collect
         line, problem = round_collect.pause_line(cfg or {})
     except Exception as e:  # noqa: BLE001  the page must not fail on its configuration
         problem = "budget not read: %s" % e
-    usd = round(sum(h["usd"] for h in hs), 6)
-    return {"usd": usd, "unknown_cost_runs": sum(h["unknown_cost_runs"] for h in hs), "runs": sum(h["runs"] for h in hs),
+    hl_usd = round(sum(max(h["usd"], 0) for h in hs), 6)
+    usd, unknown = hl_usd, sum(max(h["unknown_cost_runs"], 0) for h in hs)
+    try:
+        usd, unknown = round_collect.round_total(r, cfg or {})
+    except Exception as e:  # noqa: BLE001
+        problem = "; ".join(x for x in (problem, "round total not read, the headless part is shown: %s" % e) if x)
+    return {"usd": usd, "headless_usd": hl_usd, "unknown_cost_runs": unknown, "runs": sum(max(h["runs"], 0) for h in hs),
             "running": 0, "pause_at_usd": line, "pause_problem": _t(problem), "over": line is not None and usd >= line}
 
 
@@ -184,7 +192,7 @@ class Board:
             except Exception as e:  # noqa: BLE001  one lane's bad record costs that lane's headless part only
                 d["headless"] = {"error": "%s: %s" % (type(e).__name__, _t(str(e)))}
             out.append(d)
-        total = headless_total(r["lanes"], cfg)
+        total = headless_total(r, cfg)
         if total:
             total["running"] = sum(1 for d in out if (d["headless"] or {}).get("running"))
         return {"pause": pause_of(r), "lanes": out, "headless": total}

@@ -1090,7 +1090,7 @@ as before. It reads the same functions as `pai round status` and `pai round wait
 "quiet too long" from `[headless] quiet_after_s`) or not running; the number of runs; the cost so far (runs of unknown cost are counted
 apart, never in the sum); the last run (exit, why it stopped, its cost); the refused calls (guard, permission, classifier, builtin, and the first
 reasons); claude's own words when the run ended with an error (`reason`) and, when claude is not signed in, the line that says so; and whether
-the lane's `DONE` is there. One line gives the cost of the whole round and the `[budget] pause_at_usd` line (or that none is set). The page
+the lane's `DONE` is there. One line gives the cost of the whole round (as `pai round budget` counts it, with the headless part named) and the `[budget] pause_at_usd` line (or that none is set). The page
 has no button that starts, stops or sends anything. Every text from a file is shown as text (never as HTML) and cut at 1000 characters; a
 damaged or old record costs that field, not the page. `GET /api/round/status` carries the same data as `headless` per lane and for the round.
 

@@ -23,6 +23,11 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   request that nothing enforces, and it has not been tried with a real Claude. A lane that cannot take it gets nothing
   and the exit code is 1; the pause holds. `--no-stop-message` sends nothing. The prompt templates tell a worker to obey
   it. <!-- 8331d68 30d73b6 -->
+- `pai round web` shows headless runs: per lane whether one is running (since when, how long ago anything moved, and "quiet
+  too long"), the runs and cost so far (runs of unknown cost counted apart), the last run's result, the refused calls,
+  claude's own words when a run ended with an error and the sign-in hint, and whether `DONE` is there; one line gives the
+  cost of the round and the `[budget] pause_at_usd` line. It reads the same functions as `pai round status`, stays
+  read-only, and a round without headless runs looks as before.
 - `pai agents notes withdraw` appends a withdrawal mark to a review note, `pai agents notes add --replaces` writes a
   corrected note and withdraws the old one, and `pai agents notes add ROUND _round` writes a note on the round as a
   whole. Notes are still never attached to a message by themselves. <!-- 968080e -->

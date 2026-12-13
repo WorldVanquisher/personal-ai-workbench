@@ -786,7 +786,7 @@ owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|-
 
 浏览器里只读的 board；见 `docs/WORKSPACE.md`。
 
-**无头运行。** 某条 lane 有无头运行（`pai round launch --headless`）时，页面多一块“无头运行”；没有无头运行的轮次，页面和以前一样。数据和 `pai round status`、`pai round wait` 读的是同一批函数（`round_status` 的 lane 行、`beat_view`、ROUND.json 里最新的 `headless` 事件），每条 lane 显示：正在跑（从什么时候、`--timeout` 还剩多久、最后一次活动是多久前、按 `[headless] quiet_after_s` 判断的“安静太久”）或没在跑；运行次数；累计花费（花费未知的运行单独算，不进合计）；上一次运行（exit、为什么停、花费）；被拒的调用（guard、permission、classifier、builtin 和前几条原因）；运行以错误结束时 claude 的原话（`reason`），以及 claude 没登录时那句提示；还有这条 lane 的 `DONE` 在不在。另有一行给出整轮的花费和 `[budget] pause_at_usd`（没设置就说没设置）。页面上没有任何会启动、停止或发送的按钮。来自文件的文字一律当文本显示（不是 HTML），超过 1000 个字符就截断；某条记录坏了、缺了或是旧格式，只影响那一项，不会让整页报错。`GET /api/round/status` 里带同样的数据：每条 lane 一个 `headless`，整轮一个 `headless`。
+**无头运行。** 某条 lane 有无头运行（`pai round launch --headless`）时，页面多一块“无头运行”；没有无头运行的轮次，页面和以前一样。数据和 `pai round status`、`pai round wait` 读的是同一批函数（`round_status` 的 lane 行、`beat_view`、ROUND.json 里最新的 `headless` 事件），每条 lane 显示：正在跑（从什么时候、`--timeout` 还剩多久、最后一次活动是多久前、按 `[headless] quiet_after_s` 判断的“安静太久”）或没在跑；运行次数；累计花费（花费未知的运行单独算，不进合计）；上一次运行（exit、为什么停、花费）；被拒的调用（guard、permission、classifier、builtin 和前几条原因）；运行以错误结束时 claude 的原话（`reason`），以及 claude 没登录时那句提示；还有这条 lane 的 `DONE` 在不在。另有一行给出整轮的花费（按 `pai round budget` 的算法，其中无头运行的部分单列）和 `[budget] pause_at_usd`（没设置就说没设置）。页面上没有任何会启动、停止或发送的按钮。来自文件的文字一律当文本显示（不是 HTML），超过 1000 个字符就截断；某条记录坏了、缺了或是旧格式，只影响那一项，不会让整页报错。`GET /api/round/status` 里带同样的数据：每条 lane 一个 `headless`，整轮一个 `headless`。
 
 ## worktree 的规则：`pai rules show` 和 `pai worktree web --round`
 

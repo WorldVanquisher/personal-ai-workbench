@@ -34,7 +34,7 @@
     const tb = $("headless").querySelector("tbody");
     tb.textContent = "";
     if (!any) return;
-    $("headless-total").textContent = "整轮无头运行合计 " + usd(total.usd) + "，" + total.runs + " 次，" + total.running + " 条正在跑" +
+    $("headless-total").textContent = "整轮合计 " + usd(total.usd) + "（预算线按这个数算；其中无头运行 " + usd(total.headless_usd) + "），无头运行 " + total.runs + " 次，" + total.running + " 条正在跑" +
       (total.unknown_cost_runs ? "；另有 " + total.unknown_cost_runs + " 次花费未知（不在合计里）" : "") +
       (total.pause_at_usd !== null && total.pause_at_usd !== undefined ? "；[budget] pause_at_usd = " + total.pause_at_usd + (total.over ? "（已到）" : "")
         : "；[budget] pause_at_usd 未设置") + (total.pause_problem ? "；" + total.pause_problem : "");
