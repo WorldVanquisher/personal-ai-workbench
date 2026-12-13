@@ -310,6 +310,23 @@ class Files(unittest.TestCase):
         self.pause("--no-stop-message")
         self.assertEqual([(x["lane"], x["state"]) for x in self.load()["pause"]["pending"]], [("alpha", "headless run")])
 
+    def test_a_headless_lane_that_handed_in_is_accepted_not_restarted(self):
+        # alpha ran headless, ended cleanly and left DONE; beta has not started. Resuming must not tell the owner to run alpha again.
+        r = self.load()
+        alpha = rnd.lane(r, "alpha")
+        alpha["events"] = [{"kind": "headless-start"}, {"kind": "headless", "exit": 0, "cost_usd": 0.25}]
+        alpha["headless"] = {"runs": 1}
+        os.makedirs(alpha["handoff_dir"])
+        with open(os.path.join(alpha["handoff_dir"], "DONE"), "w") as f:
+            f.write("2026-12-13T06:00:00\n")
+        rnd.write_round(self.path, r)
+        said = self.pause("--no-stop-message")
+        plan = {s["lane"]: s for s in self.load()["pause"]["resume_plan"]}
+        self.assertEqual(plan["alpha"]["action"], "accept", plan["alpha"])
+        self.assertNotIn("--headless", " ".join(plan["alpha"]["commands"]))
+        self.assertEqual([x["lane"] for x in self.load()["pause"]["done"]], ["alpha"])
+        self.assertIn("finished and sealed: alpha", said)
+
     def test_now_lists_a_headless_run_as_not_stopped(self):
         self.headless_going()
         code, out, err = cli("pause", self.path, "--now", "--write", "--no-stop-message")
