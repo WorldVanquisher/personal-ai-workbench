@@ -298,7 +298,7 @@ def round_note(r, facts, hl_lines=None):
             link(r, os.path.join(pai_dir(r), "rounds", r["round"], lane_file(f["lane"])), f["lane"]),
             round_board.HL_WORDS[f["headless"]["state"]] if f.get("headless") else f["status"],
             cell(f["current_id"]), cell(f["last_cp"]), "%s / %s" % (t.get("done", "-"), t.get("todo", "-")) if t else "-",
-            "是：" + "；".join(f["needs_owner_why"]) if f["needs_owner"] else "否"))
+            cell("是：" + "；".join(f["needs_owner_why"])) if f["needs_owner"] else "否"))  # a reason may hold `|`
     body += hl_lines or []
     body += [END, ""]
     return fm, "\n".join(body)

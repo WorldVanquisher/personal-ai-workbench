@@ -255,7 +255,12 @@ One line per lane. It reads tmux, /proc and files only, and never asks a model:
 
 The round is found from, in order: the argument, `$PAI_ROUND`, or the newest open ROUND.json
 under `$VAULT/Agent Inbox` (when `$VAULT` is not set, under the `vault` of `round.toml`, which `pai init` writes). `$PAI_ROUND_TMUX_SOCKET` selects a tmux server other than the
-default one. `--board` also refreshes BOARD.md. `--json` prints `pai-round-status/1`: the round
+default one. `--board` also refreshes BOARD.md. In a round with headless lanes (`pai round launch --headless`), BOARD.md, the lane
+notes and the round's note do not show `no-window` for them (a headless lane has no window by design): they show the state `pai round
+brief` shows (running, done, ended without DONE, failed, sign-in expired, killed, not started) and the round's spend as `pai round budget`
+counts it, and the lane note's front matter gains `headless_state`, `headless_exit`, `headless_cost_usd`, `headless_runs`, `headless_usd`
+and `headless_done` (the existing fields and values are unchanged; `status` still says `no-window`). Only an expired sign-in sets
+`needs_owner`. A round with no headless lane writes the same pages as before. `--json` prints `pai-round-status/1`: the round
 header plus one object per lane with all of the columns above, plus `agent_pid`, `agent_name`,
 `name_ok` and `why`, and `l2` with `l2_problems` (`[{level, code, message}]`, from `pai round l2 LANE --check`).
 With `--write-vault` the lane note shows the L2 state, and a missing, stale or dirty L2 counts as needing the owner.

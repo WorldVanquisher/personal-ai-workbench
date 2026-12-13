@@ -211,7 +211,7 @@ pai round status [ROUND.json | STATE_DIR | --round-file ROUND.json] [--json] [--
 | checkpoint | lane 的 handoff 文件夹里最新的 `cp-*`；有 RESTART.md 时加 `+R` |
 | queue | 这条 lane 的 `queue`（ROUND.json；否则 `<work_dir>/queue`）的合计和下一项 |
 
-这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json（没设 `$VAULT` 时，用 `round.toml` 里的 `vault`，`pai init` 会写它）。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
+这一轮按下面的顺序查找：参数、`$PAI_ROUND`、`$VAULT/Agent Inbox` 下最新的 open ROUND.json（没设 `$VAULT` 时，用 `round.toml` 里的 `vault`，`pai init` 会写它）。`$PAI_ROUND_TMUX_SOCKET` 用来选默认之外的 tmux server。`--board` 同时刷新 BOARD.md。有无头 lane（`pai round launch --headless`）的轮次里，BOARD.md、lane 笔记和这一轮的笔记不再对它们写 `no-window`（无头 lane 本来就没有窗口），而是写 `pai round brief` 写的状态（正在跑、已交、跑完没有 DONE、失败、登录失效、被杀、没启动），花费和 `pai round budget` 是同一个数；lane 笔记的 front matter 新增 `headless_state`、`headless_exit`、`headless_cost_usd`、`headless_runs`、`headless_usd`、`headless_done`（已有的字段和取值不变，`status` 仍是 `no-window`）。只有登录失效会把 `needs_owner` 置为 true。没有无头 lane 的轮次写出的页面和以前一样。`--json` 打印 `pai-round-status/1`：这一轮的头部，加上每条 lane 一个对象，带有以上所有的列，另外还有 `agent_pid`、`agent_name`、
 `name_ok` 和 `why`，以及 `l2` 和 `l2_problems`（`[{level, code, message}]`，来自 `pai round l2 LANE --check`）。
 带 `--write-vault` 时，lane 笔记会显示 L2 的状态，缺失、过期或 dirty 的 L2 算作需要 owner。
 
