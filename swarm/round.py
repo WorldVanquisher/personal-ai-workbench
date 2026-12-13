@@ -26,6 +26,7 @@
     pai round collect --accept                   acceptance checks: what to send back, what to read yourself
     pai round receipt --dir CP --base SHA -- CMD run tests and record what really happened
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
+    pai round review-input LANE REVLANE [--write] the read-only input of a review lane, from LANE's patches
     pai round report [--short]                   the owner's report in at most 10 lines
     pai round web                                the read-only board in the browser (loopback only)
 
@@ -1199,6 +1200,12 @@ def parser():
                     "to the scratch copy (default none: nobody has approved them)")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
+    rv = sub.add_parser("review-input", help="the read-only input of a review lane from a finished lane's patches (changes no repository)")
+    rv.add_argument("lane", metavar="LANE", help="the lane to be reviewed (its handoff has DONE and patches/)")
+    rv.add_argument("revlane", metavar="REVLANE", help="the review lane; the input goes to its work folder, input/")
+    round_file_args(rv)
+    rv.add_argument("--spec", metavar="FILE", help="the task text for the reviewer (default: the lane's block of the round prompt note)")
+    rv.add_argument("--write", action="store_true", help="create input/ (default: check everything and preview)")
     wt = sub.add_parser("wait", help="wait for headless runs to end and print each one's summary (reads only)")
     wt.add_argument("targets", nargs="*", metavar="LANE|ROUND.json", help="lanes to wait for (default: every lane with a headless run "
                     "going); an argument ending in .json, or a round folder, is the round file")
@@ -1331,6 +1338,9 @@ def main(argv=None):
         if a.cmd == "integrate":
             import round_integrate
             return round_integrate.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "review-input":
+            import round_review
+            return round_review.main(a, _round(a, cfg=cfg), out)
         if a.cmd == "wait":
             import round_wait
             return round_wait.main(a, cfg, out)
