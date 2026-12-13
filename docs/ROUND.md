@@ -1084,6 +1084,16 @@ the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft
 
 The read-only board in the browser; see `docs/WORKSPACE.md`.
 
+**Headless runs.** When a lane has a headless run (`pai round launch --headless`), the page has a "headless runs" block; a round without one looks
+as before. It reads the same functions as `pai round status` and `pai round wait` (the lane rows of `round_status`, `beat_view`, the newest
+`headless` event of ROUND.json) and shows, per lane: running now (since when, time left of `--timeout`, how long ago anything moved, and
+"quiet too long" from `[headless] quiet_after_s`) or not running; the number of runs; the cost so far (runs of unknown cost are counted
+apart, never in the sum); the last run (exit, why it stopped, its cost); the refused calls (guard, permission, classifier, builtin, and the first
+reasons); claude's own words when the run ended with an error (`reason`) and, when claude is not signed in, the line that says so; and whether
+the lane's `DONE` is there. One line gives the cost of the whole round and the `[budget] pause_at_usd` line (or that none is set). The page
+has no button that starts, stops or sends anything. Every text from a file is shown as text (never as HTML) and cut at 1000 characters; a
+damaged or old record costs that field, not the page. `GET /api/round/status` carries the same data as `headless` per lane and for the round.
+
 ## Rules of a worktree: `pai rules show` and `pai worktree web --round`
 
 `pai rules show [--worktree PATH] [--agent claude|codex] [--round ROUND.json] [--json]` lists the instruction files the agent loads in a worktree (and
