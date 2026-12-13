@@ -42,6 +42,7 @@ import round as rnd  # noqa: E402
 
 BLOCK = 10  # items per checkpoint (lane.md)
 EXTRA_DIR = "_prompt"
+REVIEW_TEMPLATE = "review-lane.md"  # the task book of a review lane (swarm/lane_l2.py, review = true)
 # a real placeholder: not `${{ ...`, not `\{{NAME}}`
 PLACEHOLDER = re.compile(r"(?<![\\$])\{\{([A-Z][A-Z0-9_]*)\}\}")
 ESCAPED = re.compile(r"\\(\{\{[A-Za-z0-9_ ]*\}\})")
@@ -143,6 +144,12 @@ def lane_values(r, ln):
               "WORKTREE_ROOT": r["trusted_root"], "WORK": r["work_root"],
               "HANDOFF_ROOT": os.path.join(r["vault"], rnd.INBOX), "REPO_URL": repo_url, "LANE": ln["name"],
               "WORKTREE": ln["worktree"], "BRANCH": ln["branch"], "WORK_DIR": ln["work_dir"]}
+    of = (ln.get("def") or {}).get("review_of")
+    if of:  # the review template's own placeholders
+        other = next((x for x in r["lanes"] if x["name"] == of.get("lane")), None)
+        values.update(REVIEWED_LANE=of.get("lane") or "?", REVIEWED_ITEMS=of.get("items") or "?",
+                      REVIEWED_HANDOFF=(other or {}).get("handoff_dir") or os.path.join(r["state_dir"], of.get("lane") or "?"),
+                      REVIEW_INPUT=os.path.join(ln["work_dir"], "input"), HANDOFF_DIR=ln["handoff_dir"])
     values.update(r.get("set") or {})
     return values
 
@@ -158,9 +165,32 @@ def _lane_code(d):
     return (d.get("prefix") or "").rsplit("-", 1)[-1]
 
 
+def review_section(r, ln, library):
+    """The task book of a review lane (`review = true` on the lane it reviews): the lane's own `review_template`, else the
+    built-in `review-lane.md` from the library (the project's copy when it has one, else the packaged one)."""
+    promptlib, _ = _core()
+    d = ln["def"]
+    path = d.get("review_template")
+    if not path:
+        path = os.path.join(library, REVIEW_TEMPLATE)
+        if not os.path.isfile(path):
+            path = os.path.join(promptlib.PACKAGED, REVIEW_TEMPLATE)
+    try:
+        p = promptlib.read(path)
+    except promptlib.PromptError as e:
+        raise rnd.RoundError("the review template: %s" % e)
+    return p.full()
+
+
 def lane_section(r, ln, library):
     """The lane part of the worker prompt, generated from the lane's definition."""
     d = ln["def"]
+    if d.get("review_of"):
+        text = review_section(r, ln, library)
+        head = ["## 线名：%s。线缩写：%s。" % (ln["name"], _lane_code(d)), "", "### 本线目标", (d.get("goal") or "").strip(), "",
+                "### 本线的文件", "- 复核线：只写 %s 和 %s；仓库和别的线的目录只读。" % (ln["handoff_dir"], ln["work_dir"]), "",
+                "### 开工要读的文件", "- AGENTS.md（仓库根目录，有的话），以及 worktree 里本线的 L2（CLAUDE.local.md 或 AGENTS.override.md）", ""]
+        return "\n".join(head) + text.rstrip("\n") + "\n"  # the placeholders are filled with the rest of the prompt
     ids = lane_l2.item_ids(d)
     q = queue_path(ln)
     titles = item_titles(r, ln)

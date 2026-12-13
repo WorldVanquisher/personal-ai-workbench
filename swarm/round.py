@@ -912,6 +912,10 @@ def render_new(p, write):
             lines.append("       CONFLICT: %s" % x["why"])
         if ln["name"] in l2:
             lines.append("       %s" % l2[ln["name"]])
+        of = (ln.get("def") or {}).get("review_of")
+        if of:  # a review lane that LANES.toml's `review = true` adds (docs/LANES.md)
+            lines.append("       review lane of %s (%s); writes only its handoff and work folders; task book: %s" % (
+                of["lane"], of["items"], ln["def"].get("review_template") or "built-in review-lane.md"))
     note = size_note(p)
     if note:
         lines.append("  note        %s" % note)
