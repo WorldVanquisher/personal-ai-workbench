@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -382,6 +383,21 @@ class Wired(L2Fixture):
         self.assertIn("pai round launch alpha --headless --resume", out2)
         code, st, err = self.run_round("status", "--round-file", self.file)
         self.assertIn("quota used up", st)
+
+    def test_the_resume_command_can_be_pasted_when_the_round_path_has_a_space(self):
+        # the real vault folder is "Agent Inbox": a command printed with the path as it is falls apart in two words
+        link = os.path.join(self.tmp, "Agent Inbox")
+        os.symlink(os.path.dirname(self.file), link)
+        self.file = os.path.join(link, "ROUND.json")
+        reset = int(time.time()) + 7200
+        self.behave(rate_events=[event(1.0, 0.4, r5=reset, rw=reset + 86400, status="rejected")], is_error=True, exit=1,
+                    result="You've hit your limit")
+        code, out, err = self.go("--write")
+        self.assertEqual(code, 1, out + err)
+        line = re.search(r"continue with: (.*)", out).group(1)
+        self.assertEqual(shlex.split(line)[-1], self.file, line)
+        ev = [e for e in self.lane()["events"] if e["kind"] == "headless"][-1]
+        self.assertEqual(shlex.split(ev["quota_exhausted"]["resume"])[-1], self.file)
 
     def test_the_words_of_the_result_alone_are_not_taken_for_a_used_up_quota(self):
         self.behave(is_error=True, exit=1, result="usage limit reached, rate limit, quota used up")

@@ -83,6 +83,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -1264,7 +1265,7 @@ def launch(r, ln, a, cfg, log):
         used_up = round_budget.quota_exhausted_in(text_out)  # claude's own status field; never the words of the result
         if used_up:
             used_up["resume"] = "pai round launch %s --headless --resume --max-budget-usd %g --write --round-file %s" % (
-                ln["name"], budget, r.get("_path") or "ROUND.json")
+                ln["name"], budget, shlex.quote(r.get("_path") or "ROUND.json"))
             entry["quota_exhausted"] = used_up
         if why:
             entry.update(stop_signal=used, partial=partial)
@@ -1394,7 +1395,7 @@ def detach(r, ln, a, cfg, log):
             else:
                 log("  heartbeat  not written (the run goes on; its output file is in ROUND.json events)")
             log("  log      %s" % log_path)
-            log("  wait     pai round wait %s --round-file %s" % (ln["name"], r["_path"]))
+            log("  wait     pai round wait %s --round-file %s" % (ln["name"], shlex.quote(r["_path"])))
             return 0
         if code is not None:  # ended without a heartbeat: refused (or failed) before it started
             try:
@@ -1513,5 +1514,5 @@ def batch(r, names, a, cfg, log):
     if quota_skipped:
         log("  not started  %s: the quota line was reached; none of them was tried, runs already going are not touched" % ", ".join(quota_skipped))
     if started:
-        log("  wait     pai round wait %s --round-file %s" % (" ".join(started), r["_path"]))
+        log("  wait     pai round wait %s --round-file %s" % (" ".join(started), shlex.quote(r["_path"])))
     return 1 if failed or quota_skipped else 0
