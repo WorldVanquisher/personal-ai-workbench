@@ -515,6 +515,8 @@ ROUND_FIELDS = {
                             "(--strict-mcp-config is always on; unset: no MCP server loads)"),
         "disallowed_tools": Field("strs", [], False, "Claude Code deny rules added to the built-in list of every headless "
                                   "run (--disallowedTools); a built-in rule cannot be removed"),
+        "quiet_after_s": Field("float:1:10000000", None, False, "seconds without any output after which pai round status "
+                               "marks a headless run quiet too long (unset: 900)"),
     },
 }
 
