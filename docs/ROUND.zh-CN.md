@@ -735,6 +735,21 @@ pai round report [ROUND.json | --round-file ROUND.json] [--short]
 
 用 `pai round launch --headless` 跑的轮次（没有窗口、没有 checkpoint、queue 不逐条勾），逐条 lane 的那几行换成一行 `headless:`：几条做完（有 DONE）、几条结束了但没有 DONE、失败、登录失效、被杀、正在跑、没启动，没做完的列出名字；再加上这一轮的花费，算法和 `pai round budget` 一样（还有运行没结束时写 `so far`，花费未知的运行点名）。每条没做完的 lane 另有一行（退出码、原因），`you:` 写每条该怎么办（重新登录、看 `pai round wait LANE`、等、启动）。每条 lane 最近一次运行都是退出码 0 且有 DONE 时，`all lanes done (DONE there)` 代替 `all lanes sealed final`。`pai round brief` 和 `pai round close` 用的是同一个判断（`swarm/round_wait.py` 的 `hl_state`）。
 
+## pai round night
+
+```
+pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]
+```
+
+一个晚上常有十几轮，`pai round report` 一次只看一轮。`night` 把它们都读一遍，输出一份汇总；什么都不改（不写 vault、不用 tmux、不调模型）。不写 ROUND 时，取 `<vault>/Agent Inbox` 下创建日期（本机日期）不早于 `--since` 的轮次（默认昨天，即昨天和今天）。ROUND 可以是轮次名、状态目录或 ROUND.json；写了轮次名就不看 `--since`。`--vault` 指定到哪个 vault 找（默认和其他命令一样）。输出是 Markdown，在终端里和贴进 Obsidian 是同一份文字；`--json` 给同样的内容的数据形式。
+
+- **每个项目一张表**，一条线一行：轮次、线、状态、复核线和它的状态、复核结论、补丁、花费。复核线（LANES.toml 里的 `review = true`，或者叫 `<线名>rev` 的线）合并进被复核那条线的行；被复核的线不在这一轮里的复核线自己一行。补丁一格数的是这条线的 `patches/*.patch`、它的 `proposals/*.patch`，以及复核线的 `proposals/*.patch`（都没有写 `none`）。花费一格是这条线的花费，括号里是它复核线的；有花费未知的运行就写出来。
+- **复核结论**是复核线 `REVIEW.md` 里第一处说结论的行，原样引用：`结论` / Conclusion / Verdict 标题下的第一行，没有标题就取第一处含 `结论`、`verdict` 或 `conclusion` 的行（`|` 写成 `\|`，表格不会错位）。找不到写 `没找到结论行 (no conclusion line found)`；复核线已完成但没有这个文件写 `no REVIEW.md`。不从复核文字里数数或归纳。
+- **Not finished（还没完的）**：没做完的线（没有 DONE、失败、被杀、正在跑、没启动）；做完了但没有复核线的线（或复核线已完成但没有 `REVIEW.md`）；结论行里写了 blocker 或 major 且数量大于 0 的线（`blocker 0，major 1`、`1 个 major`），这种只摘复核自己的那句话，不判断修没修。
+- **Totals（合计）**：几轮、几条线、已知花费（算法和 `pai round budget` 一样，`round_collect.round_total`）、花费未知的运行次数。线的状态用 `round_wait.hl_state`，和 `pai round report` 同一个判断。
+
+ROUND.json 坏了、缺字段或读不了，或者 REVIEW.md 读不了：在 `Could not be read` 下写一行，其余照常，退出码 1。退出码 2 是用法错误（找不到 vault、`--since` 写错）。
+
 ## pai round collect
 
 ```

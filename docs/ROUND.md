@@ -1060,6 +1060,36 @@ that is not done gets a line of its own (exit code, reason), and `you:` says wha
 exited 0 and its DONE is there.
 The state of a lane is the one `pai round brief` and `pai round close` use (`swarm/round_wait.py`, `hl_state`).
 
+## pai round night
+
+```
+pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]
+```
+
+A night often holds a dozen rounds, and `pai round report` shows one. `night` reads them all and prints one summary; it
+changes nothing (no vault write, no tmux, no model). Without ROUND it takes the rounds under `<vault>/Agent Inbox` created on
+`--since` or later (local date; default yesterday, so yesterday and today). A ROUND is a round name, a state folder or a
+ROUND.json; named rounds ignore `--since`. `--vault` is the vault to look in (default: as the other commands). The output is
+Markdown, the same text on a terminal and pasted into Obsidian; `--json` gives the same facts as data.
+
+- **A table per project**, one row per lane: round, lane, state, the review lane and its state, the review's conclusion,
+  patches, cost. A review lane (`review = true` in LANES.toml, or a lane named `<lane>rev`) is folded into the row of the lane it
+  reviews; a review lane whose lane is not in the round has a row of its own. The patches cell counts `patches/*.patch` of the
+  lane, its `proposals/*.patch`, and the review lane's `proposals/*.patch` (`none` when there are no files). The cost cell is the
+  lane's cost and, in brackets, its review lane's; a lane with runs of unknown cost says so.
+- **The conclusion** is the first line of the review lane's `REVIEW.md` that states it, quoted as written: the first line under a
+  `结论` / Conclusion / Verdict heading, or else the first line with `结论`, `verdict` or `conclusion` in it (a `|` is written
+  `\|` so the table holds). When there is none the cell says `没找到结论行 (no conclusion line found)`; when the review lane is
+  done and has no file, `no REVIEW.md`. Nothing is counted or summed up from the review text.
+- **Not finished**: lanes that are not done (no DONE, failed, killed, running, not started), lanes that are done and have no review
+  lane (or a done review lane with no `REVIEW.md`), and lanes whose conclusion line names a blocker or a major with a count above 0 (`blocker 0,
+  major 1`, `1 个 major`): for these only the review's own sentence is quoted. Whether the finding was fixed is not judged.
+- **Totals**: rounds, lanes, the known cost as `pai round budget` counts it (`round_collect.round_total`) and the number of runs
+  of unknown cost. The state of a lane is `round_wait.hl_state`, the same as in `pai round report`.
+
+A round whose ROUND.json is broken, missing a field or not readable, or a REVIEW.md that cannot be read, is one line under
+`Could not be read`; the rest is shown as usual and the exit code is 1. Exit 2 is a usage error (no vault, bad `--since`).
+
 ## pai round collect
 
 ```
