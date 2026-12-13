@@ -70,6 +70,7 @@
 - pai round collect 读每个 checkpoint 的 SEAL.json（pai handoff seal 写的；老轮次是 SHA256SUMS）核对封存。collect 和 seal 发现工作目录里有没封存的 HANDOFF.md / NEXT-PR.md 草稿会报 WARNING（--strict 时拒绝）：看到就让 worker 封存，或确认它是废稿。
 - pai round integrate --plan --test 在合并副本上跑项目自己批准的测试检查（项目配置 [review.checks] 的 test：pai init 会从 Makefile、package.json 等探测并写入，改它用 pai init --update --check），不是 PAI 自己的 verify.py。它默认不打任何提议补丁；只有要预览某个提议的效果时才加 --proposals all，输出和 INTEGRATION.md 会写明打了哪些，打进副本不等于批准。
 - pai round review-input LANE REVLANE [--write] 用已完成 lane 的补丁生成复核 lane 的只读输入（tree、lane.diff、提交说明、补丁、提议、spec）：不改 Git 仓库，不放 RESULTS、DECISIONS、evidence 这类 lane 自己的说法；没有 DONE、补丁断档或打不上、结果和 worktree 不一样、input/ 已存在都会拒绝。细节见 ROUND.md。
+- pai round review LANE [REVLANE] [--write] 把「等 LANE → review-input → 无头启动复核线 → 等复核线」四步合成一条：不加 --write 只打印每步会做什么和现在到哪一步；加 --write 逐步做并以一段总结结束（两条线怎么结束、花费、REVIEW.md 在哪、有没有补丁）；线没有 DONE、补丁打不上、轮次已暂停、没登录、没预算、预算到线都会停下并说明怎么接着做；同一条命令可以重跑（已做完的步骤跳过，不会开第二个复核）。退出码 0 复核已交（不加 --write 时：现在没有什么会让它停下），1 停在某一步，2 用法错误。不自动合并。细节见 ROUND.md。
 
 ## 4. 决策单
 
