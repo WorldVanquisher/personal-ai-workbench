@@ -248,27 +248,41 @@ APPLY_READS = ("--check", "--stat", "--numstat", "--summary")
 APPLY_WRITES = ("--apply", "--index", "--cached", "--reject", "--3way", "--intent-to-add", "--build-fake-ancestor")
 
 
+def _built_by_the_shell(word):
+    """True for a word whose option part the shell makes up (`$x`, `${x}`, `$(...)`, a backtick, `$@`): it can turn into
+    `--apply` after the guard has looked at it. `$NAME/path` (a file under a variable) and `--option=$x` are values, not options."""
+    head = word.lstrip("\"'").split("=", 1)[0]  # the lexer may leave the quote on
+    if "$" not in head and "`" not in head:
+        return False
+    return head.startswith("-") or not re.fullmatch(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?[\"']?/[^$`]*", head)
+
+
 def _check_apply(rest):
     """`git apply` only reads when it is asked to check or to describe the patch and nothing else: one of
-    --check/--stat/--numstat/--summary, and none of --apply, --index, --cached, --reject, -3/--3way (abbreviations too)."""
+    --check/--stat/--numstat/--summary, and none of --apply, --index, --cached, --reject, -3/--3way (abbreviations too),
+    and no option word that the shell builds (`git apply --check $x`, with x=--apply, writes). After `--` come file names."""
     reads = False
     for a in rest:
         if a == "--":
+            break
+        if _built_by_the_shell(a):
+            reads = False
             break
         if a.startswith("--"):
             if a in APPLY_READS:
                 reads = True
             elif _long_prefix(a, APPLY_WRITES):
+                reads = False
                 break
         elif a.startswith("-") and a != "-" and not a.startswith(("-p", "-C")):
             if "3" in a[1:]:
+                reads = False
                 break
-    else:
-        if reads:
-            return None
+    if reads:
+        return None
     return ("`git apply` changes the working tree or the index unless it only checks (--check, --stat, --numstat or --summary, "
-            "without --apply, --index, --cached, --reject or -3). Workers must not run git write commands; the human reviews "
-            "and commits.")
+            "without --apply, --index, --cached, --reject or -3, and with no option made up by the shell such as `$x`). "
+            "Workers must not run git write commands; the human reviews and commits.")
 
 
 # `git apply` (without --check) writes the files of the patch under the current folder. In a git repository that changes the

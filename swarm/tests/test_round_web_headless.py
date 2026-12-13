@@ -246,6 +246,19 @@ class Web(Fixture):
         self.assertIn("minmax(0, 1fr)", css)
         self.assertIn(b'name="viewport"', page)
 
+    def test_the_headless_state_classes_have_a_neutral_style(self):
+        """The page puts shown_class on the state cell: `headless-running` / `headless-ended` must be styled, and not in the
+        colours of a fault (--del red, --signal yellow) that the `no-window` rule uses."""
+        self.serve()
+        cookie = self.get("/open?t=tok-" + "x" * 20)[1]["Set-Cookie"].split(";")[0]
+        css = self.get("/static/round.css", cookie)[2].decode()
+        for cls in ("headless-running", "headless-ended"):
+            rules = [line for line in css.splitlines() if "td." + cls + " " in line]
+            self.assertEqual(len(rules), 1, cls)
+            self.assertNotIn("--del", rules[0])
+            self.assertNotIn("--signal", rules[0])
+        self.assertIn("td.state-no-window", css)
+
 
 if __name__ == "__main__":
     unittest.main()
