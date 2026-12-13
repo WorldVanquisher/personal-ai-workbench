@@ -64,6 +64,18 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   cost of the round and the `[budget] pause_at_usd` line. It reads the same functions as `pai round status`, stays
   read-only, and a round without headless runs looks as before. A headless lane without a tmux window is no longer shown
   as a red `no-window`, and the page can be used on a phone-width screen.
+- `pai round web` is readable on a phone: at 640 px wide or less, each row of the lane, headless-run and check tables
+  becomes a card, with the lane name and state on top and every other value labeled by its column name. On a headless
+  lane's card the state word comes first, then whether `DONE` is there, the last run and the cost; long text (refused
+  calls, claude's words, tmux window, worktree, branch, session name, notes) is folded under a summary that opens with
+  a tap, or with Tab and Enter or Space. The cards are drawn again on every refresh, so a text you opened folds again.
+  A headless lane's state is now said in words, taken from the same `hl_state` judgment as `pai round wait`: "已交" when
+  the lane's last run ended cleanly and `DONE` is there, and a highlighted "⚠ 跑完了，但没有 DONE" (with a red card edge on a
+  phone) when it ended without `DONE`; the other states are "⚠ 失败", "⚠ 登录失效", "⚠ 中途被杀", "在跑" and "没开始". `GET
+  /api/round/status` carries it as `headless.hl`. Wider than 640 px the tables stay tables (up to 760 px they still
+  scroll inside their own box), with one added state column in the headless-run table and the state word appended to a
+  headless lane's state in the lane table; the page follows the system's light or dark setting, stays read-only, loads
+  nothing from outside and keeps its Content-Security-Policy.
 - `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
   whether `DONE` is there, instead of asking for windows and checkpoints they never had. BOARD.md and the notes of
   `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
