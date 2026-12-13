@@ -65,6 +65,8 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   when one would be refused. `pai round wait [LANE ...]` waits for the runs without writing anything, prints how each
   ended, its cost and whether the handoff has its `DONE` file, and exits 1 for a failed run and 2 at `--timeout`.
   <!-- a84c2c5 4c9b8a2 f95401c b6e77a9 -->
+- When claude ends a headless run with an error, the report quotes what it said (masked, one line), and an expired or
+  missing sign-in is named as such, with the command that fixes it. Before, such a run read `exit 1, success`.
 - A headless run counts the tool calls claude was refused, by who refused them (the guard, claude's permission layer, its
   classifier, its built-in safety check). `pai round wait --refusals` lists them and `--full` shows whole commands;
   credentials are masked by pattern, so read the list before you share it. <!-- 6f075f3 88e277b 0bd677c -->

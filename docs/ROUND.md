@@ -558,7 +558,7 @@ pai round wait [LANE ...] [--timeout SECONDS]
   released at once; the file is never created). It waits until every listed lane's run has ended (no lane name: every lane
   whose run is going now; none going: it says so and exits 0; a named lane with no run going is reported at once from its last
   recorded run), polling every half second. For each lane it prints the lines a foreground launch ends with (`ended`, `cost`,
-  `reaped`, `partial`) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
+  `reaped`, `partial`, and after an error `reason` with what claude said and `login` when it is not signed in) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
 - Exit codes of `wait`: **0** every run ended well; **1** a run failed (stopped, non-zero exit, no result, `is_error`), has no
   record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
   named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.

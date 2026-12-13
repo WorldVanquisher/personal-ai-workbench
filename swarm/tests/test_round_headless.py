@@ -72,6 +72,8 @@ for text in b.get("refusals", []):  # tool calls that were refused: a tool_use a
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": text}]}})
 if b.get("not_refused"):  # a successful result that merely holds the words (a file that was read)
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "text", "text": b["not_refused"]}]}]}})
+if b.get("auth_failed"):  # as Claude Code 2.1.332 writes it when the login has expired (12-13)
+    emit(dict(assistant({"type": "text", "text": b["result"]}), error="authentication_failed"))
 if b.get("tick"):  # an event every `tick` seconds for `ticks` times: a run that is working
     for i in range(b.get("ticks", 1)):
         time.sleep(b["tick"])
@@ -81,7 +83,7 @@ if b.get("cut"):  # a line cut off in the middle, as a kill may leave it
 time.sleep(b.get("sleep", 0))
 if not b.get("silent"):
     print(json.dumps({"type": "result", "subtype": b.get("subtype", "success"), "is_error": b.get("is_error", False),
-                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": "done"}), flush=True)
+                      "session_id": "s-1", "num_turns": 3, "total_cost_usd": b.get("cost", 0.25), "result": b.get("result", "done")}), flush=True)
 sys.exit(b.get("exit", 0))
 '''
 
@@ -269,6 +271,37 @@ class Headless(L2Fixture):
         for cmd in ("git apply --check fix.patch", "git apply --check -p1 a/b-3.patch", "git apply --stat --check apply-index.patch"):
             self.assertFalse(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
             self.assertIsNone(guard.check_command(cmd), cmd)
+
+    def test_an_expired_login_is_named_at_the_end_of_the_run_and_by_wait(self):
+        said = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again"
+        self.behave(auth_failed=True, is_error=True, exit=1, cost=0, result=said + "\nTOKEN=abcdefghijklmnopqrstuvwxyz0123456789")
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 1, out + err)
+        lines = out.splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("  ended    exit 1"))
+        self.assertTrue(lines[i + 1].startswith("  reason   claude said: " + said), lines[i + 1])
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", out)
+        self.assertIn("`claude auth login`", lines[i + 2])
+        self.assertTrue(lines[i + 2].startswith("  login    claude is not signed in on this machine"), lines[i + 2])
+        code, waited, err = self.run_round("wait", "alpha", "--round-file", self.file)
+        self.assertEqual(code, 1, waited + err)
+        self.assertIn(lines[i + 1], waited.splitlines())
+        self.assertIn(lines[i + 2], waited.splitlines())
+
+    def test_another_error_is_quoted_without_the_login_line_and_a_good_run_has_neither(self):
+        self.behave(is_error=True, exit=1, result="usage limit reached \x1b[31m " + "x" * 400)
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 1, out + err)
+        (line,) = [x for x in out.splitlines() if x.startswith("  reason ")]
+        self.assertIn("claude said: usage limit reached", line)
+        self.assertNotIn("\x1b", line)
+        self.assertLess(len(line), 300)
+        self.assertNotIn("  login  ", out)
+        self.behave(result="Failed to authenticate: only words in a good answer")
+        code, out, err = self.go("--max-budget-usd", "2", "--write")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("  reason ", out)
+        self.assertNotIn("  login  ", out)
 
     def test_the_variadic_flags_are_each_followed_by_a_flag_also_on_resume(self):
         mcp = os.path.join(self.tmp, "mcp.json")

@@ -885,6 +885,32 @@ def result_in(text):
     return None
 
 
+REASON_MAX = 240  # characters of claude's error text in ROUND.json and in the `reason` line
+
+
+def error_reason(text, res):
+    """{"text": ..., "login": bool} of a run whose result says is_error, or None: claude's own error text on one line,
+    masked and cut. The result of such a run reads `subtype: success`, so without it `ended    exit 1, success` is all
+    a reader sees. `login` is claude's `authentication_failed` mark on an assistant event, not a guess from the words."""
+    if not res.get("is_error"):
+        return None
+    login = False
+    for line in text.splitlines():
+        if '"authentication_failed"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        login = login or (isinstance(ev, dict) and ev.get("type") == "assistant" and ev.get("error") == "authentication_failed")
+    said = res.get("result")
+    said = " ".join(mask_secrets(said).split()) if isinstance(said, str) else ""
+    said = "".join(c if c.isprintable() else " " for c in said)
+    if not said and not login:
+        return None
+    return {"text": said if len(said) <= REASON_MAX else said[:REASON_MAX] + "…", "login": login}
+
+
 def reported_cost(res):
     """The total USD claude reported in a result, or None (a number only: an int such as 0 counts, a bool does not)."""
     v = res.get("total_cost_usd", res.get("cost_usd"))
@@ -952,6 +978,12 @@ def end_lines(entry, cost, h):
              "  reaped   %d process(es), %d tmux server(s); private TMPDIR %s" % (
                  reaped.get("processes", 0), reaped.get("tmux_servers", 0),
                  "removed" if reaped.get("tmpdir_removed") else "NOT removed: " + str(reaped.get("tmpdir")))]
+    reason = entry.get("reason") or {}
+    if reason.get("text"):
+        lines.insert(1, "  reason   claude said: %s" % reason["text"])
+    if reason.get("login"):
+        lines.insert(2 if reason.get("text") else 1, "  login    claude is not signed in on this machine, so no lane can run: sign in "
+                     "with `claude auth login`, then launch again")
     lines += refused_lines(entry.get("refused"))
     if entry.get("partial"):
         lines.append("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
@@ -1108,6 +1140,9 @@ def launch(r, ln, a, cfg, log):
                  "reaped_ended": reaped["ended"][:MAX_LISTED]}
         if len(reaped["ended"]) > MAX_LISTED:
             entry["reaped_ended_more"] = len(reaped["ended"]) - MAX_LISTED  # "…and N more": counted in reaped.processes
+        reason = error_reason(text_out, res)
+        if reason:
+            entry["reason"] = reason
         if why:
             entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
