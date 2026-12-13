@@ -301,7 +301,7 @@ class GitReadOnly(Lane):
                     "git apply --summary p.patch", "git apply --check --stat --summary p.patch", "git -C @WT@ apply --check -p1 p.patch",
                     "git apply -R --check p.patch", "git apply --check --directory=docs p.patch", "git apply --check - < p.patch",
                     "git apply --check -p3 p.patch", "git apply --check --whitespace=nowarn p.patch", "git apply --check -v p.patch",
-                    "git apply --check -- p.patch", "git apply --check $HANDOFF/p.patch", 'git apply --check "${HANDOFF}/p.patch"',
+                    "git apply --check -- p.patch", 'P=/x/a.patch; git apply --check -- "$P"', "git apply --check $HANDOFF/p.patch", 'git apply --check "${HANDOFF}/p.patch"',
                     "git apply --check --directory=$D/docs p.patch"):
             with self.subTest(cmd):
                 self.allowed(cmd)

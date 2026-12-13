@@ -286,7 +286,8 @@ def _check_apply(rest):
     if reads:
         return None
     return ("`git apply` changes the working tree or the index unless it only checks (--check, --stat, --numstat or --summary, "
-            "without --apply, --index, --cached, --reject or -3, and with no option made up by the shell such as `$x`). "
+            "without --apply, --index, --cached, --reject or -3, and with no option made up by the shell such as `$x`; "
+            "for a patch file kept in a variable write `git apply --check -- \"$P\"`). "
             "Workers must not run git write commands; the human reviews and commits.")
 
 

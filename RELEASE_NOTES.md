@@ -39,7 +39,13 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
   reads as before.
 - The worker guard refuses `git apply --check` with an option built by the shell (`$X`, `$(...)`, backquotes), which could
-  have turned into `--apply`; a file name in a variable followed by a path still works.
+  have turned into `--apply`; a patch file kept in a variable needs `--` before it
+  (`git apply --check -- "$P"`), as the refusal says; `$DIR/x.patch` works as before.
+- The worker guard reads a shell script in two cases: when one command writes it with a here-document and then runs it,
+  and when a shell runs a file that exists, is at most 16 KiB and under 300 lines, lies in the worktree or the lane's own
+  folders and is not tracked by git. The refusal names the script and the line. It does not read scripts run by
+  `python3`, `node` or `make`, or a script reached in another way (a variable, `cd` first, `if`, `timeout`, `xargs`,
+  a copy under another name): it guards against slips and is not a sandbox.
 - `pai agents notes withdraw` appends a withdrawal mark to a review note, `pai agents notes add --replaces` writes a
   corrected note and withdraws the old one, and `pai agents notes add ROUND _round` writes a note on the round as a
   whole. Notes are still never attached to a message by themselves. <!-- 968080e -->
