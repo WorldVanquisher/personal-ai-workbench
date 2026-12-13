@@ -744,8 +744,8 @@ pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]
 一个晚上常有十几轮，`pai round report` 一次只看一轮。`night` 把它们都读一遍，输出一份汇总；什么都不改（不写 vault、不用 tmux、不调模型）。不写 ROUND 时，取 `<vault>/Agent Inbox` 下创建日期（本机日期）不早于 `--since` 的轮次（默认昨天，即昨天和今天）。ROUND 可以是轮次名、状态目录或 ROUND.json；写了轮次名就不看 `--since`。`--vault` 指定到哪个 vault 找（默认和其他命令一样）。输出是 Markdown，在终端里和贴进 Obsidian 是同一份文字；`--json` 给同样的内容的数据形式。
 
 - **每个项目一张表**，一条线一行：轮次、线、状态、复核线和它的状态、复核结论、补丁、花费。复核线（LANES.toml 里的 `review = true`，或者叫 `<线名>rev` 的线）合并进被复核那条线的行；被复核的线不在这一轮里的复核线自己一行。补丁一格数的是这条线的 `patches/*.patch`、它的 `proposals/*.patch`，以及复核线的 `proposals/*.patch`（都没有写 `none`）。花费一格是这条线的花费，括号里是它复核线的；有花费未知的运行就写出来。
-- **复核结论**是复核线 `REVIEW.md` 里第一处说结论的行，原样引用：`结论` / Conclusion / Verdict 标题下的第一行，没有标题就取第一处含 `结论`、`verdict` 或 `conclusion` 的行（`|` 写成 `\|`，表格不会错位）。找不到写 `没找到结论行 (no conclusion line found)`；复核线已完成但没有这个文件写 `no REVIEW.md`。不从复核文字里数数或归纳。
-- **Not finished（还没完的）**：没做完的线（没有 DONE、失败、被杀、正在跑、没启动）；做完了但没有复核线的线（或复核线已完成但没有 `REVIEW.md`）；结论行里写了 blocker 或 major 且数量大于 0 的线（`blocker 0，major 1`、`1 个 major`），这种只摘复核自己的那句话，不判断修没修。
+- **复核结论**是复核线 `REVIEW.md` 里第一处说结论的行，原样引用：`结论` / Conclusion / Verdict 标题下的第一行，（单独一行只写这个词的，比如粗体的 `**结论**`，也算标题；自己带了结论的标题就是那一行），没有就取第一处含 `结论`、`verdict` 或 `conclusion` 的行（`|` 写成 `\|`，表格不会错位）。找不到写 `没找到结论行 (no conclusion line found)`；复核线还没有 `REVIEW.md` 写 `no REVIEW.md`。不从复核文字里数数或归纳。
+- **Not finished（还没完的）**：没做完的线（没有 DONE、失败、被杀、正在跑、没启动）；做完了但没有复核线的线（或复核线已完成但没有 `REVIEW.md`）；结论行里写了 blocker 或 major 且数量大于 0 的线（`blocker 0，major 1`、`1 个 major`），这种只摘复核自己的那句话，不判断修没修。数量指词旁边的数字（`2 major`、`major: 2`、`blocker / major / minor: 0 / 1 / 3`）；只写 blocker 或 major 却没有数字、或数字在后面几行的，不标。
 - **Totals（合计）**：几轮、几条线、已知花费（算法和 `pai round budget` 一样，`round_collect.round_total`）、花费未知的运行次数。线的状态用 `round_wait.hl_state`，和 `pai round report` 同一个判断。
 
 ROUND.json 坏了、缺字段或读不了，或者 REVIEW.md 读不了：在 `Could not be read` 下写一行，其余照常，退出码 1。退出码 2 是用法错误（找不到 vault、`--since` 写错）。

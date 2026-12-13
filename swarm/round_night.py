@@ -25,26 +25,52 @@ import round_wait as hs
 NO_VERDICT = "没找到结论行 (no conclusion line found)"
 NO_REVIEW = "no REVIEW.md"
 MAX_REVIEW = 200000  # bytes read of a REVIEW.md: the verdict is in its first lines
-_HEADING = re.compile(r"^\s{0,3}#{1,6}\s*(?:结论|conclusion|verdict)\b\s*[:：]?\s*$", re.I)
 _ANY_HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
+_WORD = r"(?:结论|conclusion|verdict)"
+_HEAD_WORD = re.compile(r"^\s{0,3}#{1,6}\s*[*_`]*" + _WORD + r"(?!\w)", re.I)
 _SAYS = re.compile(r"结论|\bverdict\b|\bconclusion\b", re.I)
 _COUNT_BEFORE = re.compile(r"(\d+)\s*(?:个|条)?\s*(blocker|major)", re.I)
-_COUNT_AFTER = re.compile(r"(blocker|major)\s*[:：]?\s*(\d+)", re.I)
+_COUNT_AFTER = re.compile(r"(blocker|major)s?\s*[:：=]?\s*(\d+)", re.I)
+# "blocker / major / minor: 0 / 1 / 3" (a list of names, then a list of counts in the same order)
+_COUNT_LIST = re.compile(r"((?:blocker|major|minor|nit)s?(?:\s*[/／·、,，]\s*(?:blocker|major|minor|nit)s?)+)\s*(?:各|共)?\s*[:：=]?\s*"
+                         r"(\d+(?:\s*[/／·、]\s*\d+)+)", re.I)
+
+
+def _alone(line):
+    """True when the line is only the word (a heading or a bold label): `## 结论`, `**结论**`, `结论：`."""
+    return re.sub(r"[#*_`:：>\s-]", "", line).lower() in ("结论", "conclusion", "verdict")
+
+
+def _first_under(lines, i):
+    """The first non-blank line after lines[i], before the next heading (None when there is none)."""
+    for nxt in lines[i + 1:]:
+        if _ANY_HEADING.match(nxt):
+            return None
+        if nxt.strip():
+            return nxt.rstrip()
+    return None
 
 
 def conclusion_line(text):
     """The first line of a REVIEW.md that states the verdict, as written (trailing space cut), or None.
-    That is the first line under a `结论` / Conclusion / Verdict heading, or else the first line that has the word."""
+    A `结论` / Conclusion / Verdict heading (or a line that is only that word, as a bold label) points at the first line
+    under it; a heading that carries the verdict itself (`## 结论（可以合）`) is the line; with no such heading, the first
+    line that has the word. A label that stands alone is never the answer."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        if _HEADING.match(line):
-            for nxt in lines[i + 1:]:
-                if _ANY_HEADING.match(nxt):
-                    break
-                if nxt.strip():
-                    return nxt.rstrip()
-            continue
-        if not _ANY_HEADING.match(line) and _SAYS.search(line):
+        if _ANY_HEADING.match(line):
+            if _HEAD_WORD.match(line):
+                if not _alone(line):
+                    return line.rstrip()
+                got = _first_under(lines, i)
+                if got is not None:
+                    return got
+        elif _alone(line):
+            got = _first_under(lines, i)
+            if got is not None:
+                return got
+    for line in lines:
+        if not _ANY_HEADING.match(line) and _SAYS.search(line) and not _alone(line):
             return line.rstrip()
     return None
 
@@ -54,6 +80,11 @@ def has_blocker_or_major(line):
     A line without such a count is not flagged: nothing is guessed from the words."""
     if not line:
         return False
+    for m in _COUNT_LIST.finditer(line):
+        names = re.findall(r"blocker|major|minor|nit", m.group(1), re.I)
+        nums = re.findall(r"\d+", m.group(2))
+        if any(n.lower() in ("blocker", "major") and int(c) > 0 for n, c in zip(names, nums)):
+            return True
     return any(int(m.group(1)) > 0 for m in _COUNT_BEFORE.finditer(line)) or \
         any(int(m.group(2)) > 0 for m in _COUNT_AFTER.finditer(line))
 
@@ -208,14 +239,29 @@ def _load_quiet(path):
         return None, str(e)
 
 
+def named_path(t, vault):
+    """The ROUND.json of a named round: a ROUND.json path, a state folder, or a round name under <vault>/Agent Inbox
+    (a bare name is looked for in the vault first)."""
+    if t.endswith(".json"):
+        return rnd.expand(t)
+    if vault and os.sep not in t and os.path.isdir(os.path.join(vault, rnd.INBOX, t)):
+        return os.path.join(vault, rnd.INBOX, t, "ROUND.json")
+    if os.path.isdir(rnd.expand(t)) or not vault or os.sep in t:
+        return os.path.join(rnd.expand(t), "ROUND.json")
+    return os.path.join(vault, rnd.INBOX, t, "ROUND.json")  # not there: the error names this path
+
+
 def find_rounds(a, vault, today):
     """[(name, path, round or None, problem or None)] in the order of the night (oldest first); a problem is a round
     that could not be read."""
     out = []
     if a.rounds:
+        seen = set()
         for t in a.rounds:
-            t = rnd.expand(t)
-            p = t if t.endswith(".json") else os.path.join(t if os.path.isdir(t) else os.path.join(vault, rnd.INBOX, t), "ROUND.json")
+            p = named_path(t, vault)
+            if p in seen:  # the same round named twice is one round
+                continue
+            seen.add(p)
             name = os.path.basename(os.path.dirname(p)) or p
             r, prob = _load_quiet(p)
             out.append((name, p, r, prob))
@@ -320,9 +366,13 @@ def render(res, since_text):
 
 def main(a, cfg, out, today=None):
     today = today or datetime.date.today()
-    vault = None
-    if not a.rounds or any(not (t.endswith(".json") or os.path.isdir(rnd.expand(t))) for t in a.rounds):
+    try:
         vault, _ = rnd.resolve_vault(getattr(a, "vault", None), cfg)
+    except rnd.RoundError:
+        # only rounds named by path need no vault
+        if not a.rounds or any(not (t.endswith(".json") or os.path.isdir(rnd.expand(t))) for t in a.rounds):
+            raise
+        vault = None
     rounds = find_rounds(a, vault, today)
     res = summarize(rounds, cfg)
     since = a.since or (today - datetime.timedelta(days=1)).isoformat()

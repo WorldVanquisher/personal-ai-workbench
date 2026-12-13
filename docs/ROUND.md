@@ -1078,12 +1078,15 @@ Markdown, the same text on a terminal and pasted into Obsidian; `--json` gives t
   lane, its `proposals/*.patch`, and the review lane's `proposals/*.patch` (`none` when there are no files). The cost cell is the
   lane's cost and, in brackets, its review lane's; a lane with runs of unknown cost says so.
 - **The conclusion** is the first line of the review lane's `REVIEW.md` that states it, quoted as written: the first line under a
-  `结论` / Conclusion / Verdict heading, or else the first line with `结论`, `verdict` or `conclusion` in it (a `|` is written
-  `\|` so the table holds). When there is none the cell says `没找到结论行 (no conclusion line found)`; when the review lane is
-  done and has no file, `no REVIEW.md`. Nothing is counted or summed up from the review text.
+  `结论` / Conclusion / Verdict heading (a line that is only that word, such as a bold `**结论**`, counts as one; a heading that
+  carries the verdict itself is the line), or else the first line with `结论`, `verdict` or `conclusion` in it (a `|` is written
+  `\|` so the table holds). When there is none the cell says `没找到结论行 (no conclusion line found)`; when the review lane has no
+  `REVIEW.md` (yet), `no REVIEW.md`. Nothing is counted or summed up from the review text.
 - **Not finished**: lanes that are not done (no DONE, failed, killed, running, not started), lanes that are done and have no review
   lane (or a done review lane with no `REVIEW.md`), and lanes whose conclusion line names a blocker or a major with a count above 0 (`blocker 0,
-  major 1`, `1 个 major`): for these only the review's own sentence is quoted. Whether the finding was fixed is not judged.
+  major 1`, `1 个 major`): for these only the review's own sentence is quoted. Whether the finding was fixed is not judged. A count is a number
+  next to the word (`2 major`, `major: 2`, `blocker / major / minor: 0 / 1 / 3`); a line that says blocker or major with no number, or
+  whose numbers are on a later line, is not flagged.
 - **Totals**: rounds, lanes, the known cost as `pai round budget` counts it (`round_collect.round_total`) and the number of runs
   of unknown cost. The state of a lane is `round_wait.hl_state`, the same as in `pai round report`.
 

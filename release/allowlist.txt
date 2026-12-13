@@ -173,6 +173,7 @@ swarm/round_headless.py
 swarm/round_wait.py
 swarm/round_prompt.py
 swarm/round_report.py
+swarm/round_night.py
 docs/ROUND.zh-CN.md
 docs/LANES.zh-CN.md
 swarm/rules_vault.py

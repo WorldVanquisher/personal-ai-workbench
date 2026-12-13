@@ -172,6 +172,7 @@ class Night(unittest.TestCase):
         self.round("PAIR1-20261213", [self.lane("PAIR1-20261213", "alpha", cost=1.0, unknown=2)])
         _, out, _ = self.run_night()
         self.assertIn("runs of unknown cost: 2", out)
+        self.assertIn("2 run(s) of unknown cost", [x for x in out.splitlines() if x.startswith("| PAIR1-20261213 | alpha |")][0])
         self.assertIn("known cost: 1.0000 USD", out)
 
     def test_same_numbers_as_the_report_functions(self):
@@ -202,11 +203,51 @@ class Night(unittest.TestCase):
     def test_named_rounds_ignore_since(self):
         self.round("OLD-20261201", [self.lane("OLD-20261201", "a")], created="2026-12-01T10:00:00Z")
         self.round("TODAY-20261213", [self.lane("TODAY-20261213", "c")])
-        _, out, _ = self.run_night("OLD-20261201")
-        self.assertIn("OLD-20261201", out)
+        code, out, _ = self.run_night("OLD-20261201")  # a bare round name is looked for under <vault>/Agent Inbox
+        self.assertEqual(code, 0, out)  # a name that was not found would be a "Could not be read" line and exit 1
+        self.assertIn("| OLD-20261201 | a |", out)
         self.assertNotIn("TODAY-20261213", out)
-        _, out2, _ = self.run_night(os.path.join(self.inbox, "TODAY-20261213", "ROUND.json"))
-        self.assertIn("TODAY-20261213", out2)
+        code, out2, _ = self.run_night(os.path.join(self.inbox, "TODAY-20261213", "ROUND.json"))
+        self.assertEqual(code, 0, out2)
+        self.assertIn("| TODAY-20261213 | c |", out2)
+        code, out3, _ = self.run_night(os.path.join(self.inbox, "TODAY-20261213"))  # a state folder
+        self.assertEqual(code, 0, out3)
+        self.assertIn("| TODAY-20261213 | c |", out3)
+
+    def test_unknown_round_name_is_one_line_and_exit_1(self):
+        self.round("TODAY-20261213", [self.lane("TODAY-20261213", "c")])
+        code, out, _ = self.run_night("NO-SUCH-20261213")
+        self.assertEqual(code, 1)
+        self.assertIn("NO-SUCH-20261213", out.split("## Could not be read")[1])
+
+    def test_the_same_round_named_twice_is_counted_once(self):
+        self.round("TODAY-20261213", [self.lane("TODAY-20261213", "c", cost=1.0)])
+        _, out, _ = self.run_night("TODAY-20261213", os.path.join(self.inbox, "TODAY-20261213", "ROUND.json"))
+        self.assertIn("rounds: 1", out)
+        self.assertIn("known cost: 1.0000 USD", out)
+
+    def test_a_label_alone_is_not_the_conclusion(self):
+        self.assertEqual(rn.conclusion_line("# r\n\n**结论**\n\n可以合。blocker 0，major 2\n"), "可以合。blocker 0，major 2")
+        self.assertEqual(rn.conclusion_line("# r\n\n结论：\n- 能合\n"), "- 能合")
+        self.assertIsNone(rn.conclusion_line("# r\n\n**结论**\n"))
+
+    def test_a_heading_that_carries_the_verdict_is_the_line(self):
+        self.assertEqual(rn.conclusion_line("# r\n## 结论（可以合）\nblocker 0\n"), "## 结论（可以合）")
+        self.assertEqual(rn.conclusion_line("# r\n### Verdict: ship\nx\n"), "### Verdict: ship")
+        self.assertEqual(rn.conclusion_line("# r\n## 结论 ##\n- ok\n"), "- ok")
+
+    def test_a_conclusion_heading_wins_over_an_earlier_mention(self):
+        self.assertEqual(rn.conclusion_line("# r\n范围见文末结论。\n\n## 结论\n- blocker 0, major 3\n"), "- blocker 0, major 3")
+
+    def test_counts_written_as_lists_or_plurals_are_flagged(self):
+        for line in ("**结论**：blocker / major / minor：0 / 1 / 3。", "Verdict: blocker/major/minor = 0/2/1",
+                     "Verdict: 2 blockers, 0 majors", "Verdict: blockers 2", "verdict: blocker=1 major=0"):
+            with self.subTest(line):
+                self.assertTrue(rn.has_blocker_or_major(line))
+        for line in ("**结论**：blocker / major / minor：0 / 0 / 3。", "Verdict: 0 blockers, 0 majors, 3 minors",
+                     "结论：没有 blocker，没有 major", "结论：minor 2 / major 0"):
+            with self.subTest(line):
+                self.assertFalse(rn.has_blocker_or_major(line))
 
     def test_no_review_text_found(self):
         self.round("PAIR1-20261213", [self.lane("PAIR1-20261213", "alpha"),
