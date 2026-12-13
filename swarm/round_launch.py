@@ -431,6 +431,10 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
             break
         time.sleep(READY_POLL)
     log("  state    %s (%s)" % (row["state"], row["why"]))
+    if row["state"] in ("exited", "no-window") and START_SEEN > 0:  # it had START_SEEN seconds to show: not a success
+        log("  NOT RUNNING: claude is not running in %s (not signed in, or the command failed?). Attach with "
+            "`tmux attach -t %s` to read why, then run this command again" % (row["window"] or ln["tmux_target"], sess))
+        return 1
     if row["state"] == "blocked-on-dialog":
         log("  TRUST: answer the folder-trust dialog yourself in %s (tmux attach -t %s); pai never answers it. "
             "Then run pai round launch %s --paste-prompt --write if you want the prompt pasted."
