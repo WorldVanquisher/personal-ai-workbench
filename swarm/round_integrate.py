@@ -737,14 +737,22 @@ def proposal_patches(r, order):
 
 REVIEW_SUFFIX = "rev"  # the reviewer of lane X is the lane named exactly X + "rev", in the same round
 BLOCKER_RE = re.compile(r"blocker|阻塞", re.I)
-# "0 blockers", "no blocker", "blocker: 0", "没有 blocker": the word is there but the review says there are none
-BLOCKER_NONE_RE = re.compile(r"(?:\b0|零|没有|无|\bno|\bnone)\s*(?:条|个|处)?\s*\W{0,2}\s*(?:blockers?|阻塞)|"
-                             r"(?:blockers?|阻塞)\W{0,8}(?:\b0\b|零|无|none\b)", re.I)
+# "0 blockers", "no blocker", "没有 blocker": the word is there but the review says there are none
+BLOCKER_NONE_RE = re.compile(r"(?:\b0|零|没有|无|\bno|\bnone)\s*(?:条|个|处)?\s*\W{0,2}\s*(?:blockers?|阻塞)", re.I)
+# "blocker: 0", "阻塞 无": the count after the word; not when a count stands before it ("1 blocker, 0 major": the 0 is major's)
+BLOCKER_NONE_AFTER_RE = re.compile(r"(?:blockers?|阻塞)\W{0,8}(?:\b0\b|零|无|none\b)", re.I)
+COUNT_BEFORE_RE = re.compile(r"\d\s*(?:条|个|处)?\s*$")
+
+
+def _says_none(line):
+    if BLOCKER_NONE_RE.search(line):
+        return True
+    return any(not COUNT_BEFORE_RE.search(line[:m.start()]) for m in BLOCKER_NONE_AFTER_RE.finditer(line))
 
 
 def mentions_blocker(text):
     """A line of the review that names a blocker and does not say there are none. When in doubt: yes (it is only a reminder)."""
-    return any(BLOCKER_RE.search(l) and not BLOCKER_NONE_RE.search(l) for l in text.splitlines())
+    return any(BLOCKER_RE.search(l) and not _says_none(l) for l in text.splitlines())
 
 
 def natural_key(path):

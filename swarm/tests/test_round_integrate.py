@@ -758,6 +758,14 @@ class IntegrateWithReviews(RoundFixture):
         for text in ("结论：blocker 1 条", "## Blockers\n- B1: x", "10 blockers", "blocker：2", "有阻塞"):
             self.assertTrue(ri.mentions_blocker(text), text)
 
+    def test_a_count_before_the_word_is_the_blockers_count_not_the_next_words(self):
+        # the "0" after "1 blocker、" is the major count; these are the forms `pai round night` already reads as a blocker
+        for text in ("**结论：1 blocker、0 major、2 minor。**", "1 blocker, 0 major, 2 minor", "Verdict: 1 blocker / 0 major",
+                     "1 个 blocker，0 个 major", "2 个阻塞，0 个 major"):
+            self.assertTrue(ri.mentions_blocker(text), text)
+        for text in ("**结论：0 blocker、1 major。**", "0 个 blocker，1 个 major", "0 blockers, 0 major"):
+            self.assertFalse(ri.mentions_blocker(text), text)
+
     def test_cli_flag_and_the_note(self):
         code, out, err = self.run_round("integrate", self.path, "--plan", "--order", ",".join(self.LANES), "--with-reviews", "--write")
         self.assertEqual(code, 1, out + err)  # refused and conflicting review patches count
