@@ -1412,3 +1412,52 @@ down once, and integrate applies it instead of reporting the same conflict again
   result with `--test`, or use `file` with the resolved content.
 
 Exit code: 3 when the run is STALE; otherwise 1 when any conflict remains or the tests fail.
+
+## pai round review-input
+
+```
+pai round review-input LANE REVLANE [--round-file ROUND.json] [--spec FILE] [--write]
+```
+
+Builds the read-only input of a review lane from a finished lane's patches, so the review is not assembled by hand. The
+lane leaves `patches/1.patch`, `2.patch`, ... and `commit-messages/1.txt`, ... in its handoff folder (it does not commit)
+and a `DONE` file. The command writes `<work folder of REVLANE>/input/`:
+
+| In the folder | What it is |
+|---|---|
+| `tree/` | the code after the patches: `git archive BASE` with the patches applied in order |
+| `lane.diff` | one diff from BASE to `tree/` |
+| `lane-commits.txt` | the commit messages, one block per patch, in order (no hashes: nothing was committed) |
+| `patches/` | the numbered patches |
+| `proposals/` | the lane's `proposals/`, only when it has some |
+| `spec.md` | the lane's task: its block of the round prompt note (the `# ...` heading that names the lane first, up to the next `# ` heading, placeholders filled), or `--spec FILE` |
+| `INPUT.md` | what is in the folder and what was left out |
+
+Without `--write` the command runs every check on a scratch copy and prints what it would write; nothing is kept.
+
+**Nothing in the Git repository changes**: no branch, no commit, no edit in a worktree. The patches are applied with
+`git apply` on an exported copy of the base, and the diff comes from a throw-away index.
+
+**Left out on purpose.** A review should judge the result and the task, not the lane's account of them. So the folder
+has none of: `RESULTS.md`, `DECISIONS.md`, `HANDOFF.md` and the `cp-*` folders, `NEXT-PR.md`, `evidence/`,
+`NOTES-FOR-*.md`, `STATUS.md` / `RESTART.md` and the queue in the lane's work folder, and the lane's own `input/`
+folder. The command prints this list, and the files of that kind that exist for the lane. If a review needs one of them
+(a source review in the lane's `input/`, say), copy it in by hand before the review starts.
+
+**Refused, with the reason, and nothing written:**
+
+- the lane has no `DONE`;
+- `patches/` is missing or empty, the numbers have a gap or a repeat, a name has no number in front, or a patch has no
+  `commit-messages/N.txt`;
+- a patch does not apply to the base (after the patches before it);
+- a patch names a path that is absolute or has a `..` or empty component, or creates a symlink (mode 120000), or the
+  applied copy has a symlink that leads out of it;
+- the patched copy is not the lane's worktree: every file that differs is listed (a change the patches miss, a file the
+  worktree lacks, a different content or mode); files git ignores in the worktree are not compared;
+- `<REVLANE work folder>/input` exists already (it is never replaced);
+- REVLANE or LANE is not in the round, or REVLANE is LANE;
+- no spec: the round has no prompt note, or no heading in it names the lane (give `--spec FILE`).
+
+**Permissions and failure.** The result is built under a temporary name beside the target, made read-only (files 0444,
+or 0555 when executable; folders 0555) and then renamed to `input`; a failure removes the temporary folder, so there is
+no half folder. Exit 1 for a refusal. Standard library only; no network.

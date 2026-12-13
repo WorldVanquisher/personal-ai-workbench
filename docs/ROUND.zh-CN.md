@@ -1080,3 +1080,46 @@ R6 暴露了这个问题（review 发现 F6）。round lane 在 20:25Z 运行了
   结果，或者用带有已解决内容的 `file`。
 
 退出码：运行为 STALE 时是 3；否则当仍有冲突或测试失败时是 1。
+
+## pai round review-input
+
+```
+pai round review-input LANE REVLANE [--round-file ROUND.json] [--spec FILE] [--write]
+```
+
+用一条已完成 lane 的补丁，生成复核 lane 的只读输入，不再手工拼。lane 在交接目录里留下 `patches/1.patch`、`2.patch`……
+和 `commit-messages/1.txt`……（它不 commit），以及 `DONE`。命令写出 `<REVLANE 的工作目录>/input/`：
+
+| 内容 | 说明 |
+|---|---|
+| `tree/` | 打完补丁后的代码：`git archive BASE`，按序打上补丁 |
+| `lane.diff` | 从 BASE 到 `tree/` 的一个 diff |
+| `lane-commits.txt` | 提交说明，每个补丁一块，按序（没有哈希：没有提交过） |
+| `patches/` | 编号的补丁 |
+| `proposals/` | lane 的 `proposals/`，有才放 |
+| `spec.md` | 这条线的任务：轮次提示文件里这条线的那一块（第一个点名这条线的 `# ` 标题，到下一个 `# ` 标题，占位符已填），或 `--spec FILE` |
+| `INPUT.md` | 文件夹里有什么、故意没放什么 |
+
+不带 `--write` 时，所有检查都在临时副本上跑，并打印会写什么；什么都不留。
+
+**Git 仓库不变**：不建分支、不提交、不改任何 worktree。补丁用 `git apply` 打在导出的 base 副本上，diff 来自一个用完即丢的索引。
+
+**故意不放的东西。** 复核应该根据结果和任务来判断，而不是根据 lane 自己的说法。所以里面没有：`RESULTS.md`、`DECISIONS.md`、
+`HANDOFF.md` 和 `cp-*` 目录、`NEXT-PR.md`、`evidence/`、`NOTES-FOR-*.md`、lane 工作目录里的 `STATUS.md` / `RESTART.md` 和
+queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条线实际存在的这类文件。复核确实需要其中某个（比如 lane 的
+`input/` 里的源码复核），在复核开始前手工拷进去。
+
+**拒绝（写明原因，什么都不写）：**
+
+- lane 没有 `DONE`；
+- `patches/` 不存在或为空、编号断档或重复、文件名前面没有编号、某个补丁没有 `commit-messages/N.txt`；
+- 某个补丁在 base（加上前面的补丁）上打不上；
+- 补丁里的路径是绝对路径、含 `..` 或空的路径段，或者创建符号链接（模式 120000），或者打完的副本里有指到副本之外的符号链接；
+- 打完的副本和 lane 的 worktree 不一样：每个不同的文件都列出来（补丁漏掉的改动、worktree 没有的文件、内容或模式不同）；
+  worktree 里 git 忽略的文件不比较；
+- `<REVLANE 工作目录>/input` 已存在（从不替换）；
+- REVLANE 或 LANE 不在这一轮里，或者 REVLANE 就是 LANE；
+- 没有 spec：轮次没有提示文件，或者里面没有标题点名这条线（用 `--spec FILE`）。
+
+**权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
+拒绝时退出码 1。只用标准库，不联网。
