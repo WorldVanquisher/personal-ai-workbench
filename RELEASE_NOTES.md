@@ -56,6 +56,24 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   takes lane states from `round_wait.hl_state` and costs from `round_collect.lane_usage` and
   `round_collect.round_total`, as `pai round report` does; a round it cannot read is one line in the output and the
   exit code is 1, while the other rounds are shown as usual.
+- `pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-budget-usd N] [--timeout SECONDS]
+  [--resume] [--write]` runs the four manual steps of a review in one command: `pai round wait LANE`, `pai round
+  review-input LANE REVLANE --write`, `pai round launch REVLANE --headless --detach --write` and `pai round wait
+  REVLANE`. Each step calls the function of that command. `REVLANE` defaults to the lane that `review = true` created
+  for `LANE`; without one, the command says so and exits 2. Without `--write` it prints one line per step, what the
+  step would do and where things stand, and writes and starts nothing. With `--write` it prints one line per step and
+  ends with a summary: how the two lanes ended, what their headless runs cost, where `REVIEW.md` is, and whether the
+  review left patches. It stops and says which step, why and how to go on when the lane has no `DONE`, a patch does
+  not apply, the round is paused, claude is not signed in, there is no budget, or the review ended without `DONE`
+  (including when it reached its budget). The same command can be run again: a lane that has `DONE` is not waited for,
+  an `input/` that matches the lane's current patches is kept, an `input/` that differs stops the command and is never
+  replaced, a review that is running is waited for and not started twice, and a review that has `DONE` only prints the
+  summary. `--max-budget-usd`, `--timeout` and `--resume` go to `launch --headless` unchanged. Exit code 0 means the
+  review is handed in (it has `DONE` and `REVIEW.md`), 1 means the command stopped at a step, 2 means wrong use.
+  Without `--write`, 0 only means that nothing would stop the steps now (no review exists yet) and 1 means a step
+  would stop. When a step stops, the command prints the command to run again, quoted for the shell and with `--spec`,
+  `--max-budget-usd`, `--timeout` and `--resume` as you gave them. It merges nothing and changes no Git repository,
+  branch or worktree. See docs/ROUND.md.
 - `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
   review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
   folders, and under one placeholder folder in its worktree that names nothing in the repository. pai does not start the
