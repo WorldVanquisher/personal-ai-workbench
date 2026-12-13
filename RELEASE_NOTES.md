@@ -206,7 +206,11 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
 
 ### Upgrading from 1.0.0
 
-Configuration files, notes, run state and rounds stay as they are. What is different in use:
+Install the new archive the way docs/REFRESH.md describes (verify it, extract it, run its `bin/pai install`); 1.0.0 stays
+in `versions/` for a rollback. Configuration files, notes, run state and rounds are not touched by the install and need
+no migration, and the read-only `pai round` commands change none of them. A command that writes does write them: for
+example `pai round pause --write` rewrites `ROUND.json` (it adds a `pause` key and writes the keys sorted). What is
+different in use:
 
 - **Headless runs load no MCP server** unless `[headless] mcp_config` names a file, whatever your own Claude settings list.
   <!-- c3664da -->
@@ -229,7 +233,15 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
   lane's folders. It also stopped refusing several kinds of read-only work. It remains a filter for the usual ways of
   writing a command, not a sandbox. <!-- 8a6c96a 6ef0b6b a1255f0 18ec37b 41d73cb caa7443 dbf4b33 -->
 - **`round.toml` is looked for under `$XDG_CONFIG_HOME/pai/`** when that variable is set; it was always `~/.config/pai/`.
-  Move the file if you have the variable set to another folder. <!-- 2e0e631 -->
+  Move the file if you have the variable set to another folder. Until you do, `pai doctor` only prints an `info` line
+  (`no round configuration at …`) and the round runs on the built-in default: your `[headless] allowed_tools` and
+  `disallowed_tools`, `[budget]` and the other settings are not applied. <!-- 2e0e631 -->
+
+Going back to 1.0.0 after you used the new version: run `bin/pai install` from the 1.0.0 folder. Rounds, handoffs and
+notes still read. 1.0.0 does not know the new `round.toml` keys (`[run]` and `add_round_docs`, `[budget] pause_at_usd`,
+`[headless] quiet_after_s` and `disallowed_tools`): its `pai doctor` reports each as a PROBLEM and exits 1, so delete
+those lines first. It also does not know the `pause` key of `ROUND.json`: a round that is paused is not paused for
+1.0.0, and its `launch` does not refuse it. Run `pai round resume --write` before you go back.
 
 ### Changed
 
