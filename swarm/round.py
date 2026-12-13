@@ -1081,6 +1081,7 @@ def parser():
                     "SIGKILL of the run (default 30)")
     la.add_argument("--detach", action="store_true", help="with --headless --write: run it in a session of its own and return once it "
                     "has started (pai round wait LANE waits for it)")
+    la.add_argument("--signin-checked", action="store_true", help=argparse.SUPPRESS)  # set by a batch for its background runs
     nx = sub.add_parser("next", help="a short resume message from the lane's latest RESTART.md")
     nx.add_argument("lane")
     round_file_args(nx)

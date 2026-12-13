@@ -20,6 +20,15 @@ import round_headless  # noqa: E402
 FAKE = '''#!%s
 import json, os, signal, subprocess, sys, time
 d = os.environ["FAKE_HEADLESS"]
+if sys.argv[1:3] == ["auth", "status"]:  # the sign-in check before a launch: answered from behavior.json "auth", logged apart
+    ab = json.load(open(os.path.join(d, "behavior.json"))).get("auth", {}) if os.path.exists(os.path.join(d, "behavior.json")) else {}
+    with open(os.path.join(d, "auth.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin_tty": sys.stdin.isatty()}) + "\\n")
+    time.sleep(ab.get("sleep", 0))
+    print(ab.get("out", json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.invalid"})), flush=True)
+    if ab.get("err"):
+        print(ab["err"], file=sys.stderr, flush=True)
+    sys.exit(ab.get("exit", 0))
 text = sys.stdin.read()
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": text,

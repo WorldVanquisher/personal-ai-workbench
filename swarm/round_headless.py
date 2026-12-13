@@ -993,6 +993,86 @@ def end_lines(entry, cost, h):
     return lines
 
 
+# PAIR19 preflight: is claude signed in? Asked before anything starts (a preview as well), once for a batch.
+SIGNIN_TIMEOUT = 5.0  # seconds `claude auth status` may take; a slower answer is "could not be checked", never a refusal
+# Variables that give claude its credentials (or its provider) without `claude auth login`: only whether one is set is looked at,
+# never its value, and `claude auth status` is not asked then (it says nothing about them, so it could refuse a run that works).
+CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                   "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+SIGNIN_LOGIN = "sign in with `claude auth login`, then launch again"
+
+
+def signin_state(environ):
+    """(state, text) for the sign-in of the claude that a headless run would start: state "no" only when `claude auth status`
+    says so in so many words ({"loggedIn": false}); "env" when a credential variable is set (named, not read); "ok" when it
+    says {"loggedIn": true}; "unknown" for anything else (no such subcommand, a timeout, an output nobody knows, claude not
+    found). `text` never holds claude's own answer (it may name the account). An expired login that `auth status` still
+    reports as signed in is not caught here: that is only seen when a run ends (`reason.login`)."""
+    named = [v for v in CREDENTIAL_VARS if (environ.get(v) or "").strip()]
+    if named:
+        return "env", "not asked: %s is set, claude uses it (only that it is set was looked at; whether it works is not)" % named[0]
+    try:
+        p = subprocess.Popen([rl.claude_program(), "auth", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=worker_env(environ), start_new_session=True)
+    except OSError:
+        return "unknown", "claude could not be started"
+    try:
+        out, _ = p.communicate(timeout=SIGNIN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid)
+        p.communicate()
+        return "unknown", "`claude auth status` timed out after %g s" % SIGNIN_TIMEOUT
+    try:
+        auth = json.loads(out.decode("utf-8", errors="replace")) if out.strip() else None
+    except ValueError:
+        auth = None
+    if isinstance(auth, dict) and auth.get("loggedIn") is False:
+        return "no", "claude is not signed in on this machine"
+    if isinstance(auth, dict) and auth.get("loggedIn") is True and p.returncode == 0:
+        return "ok", "claude is signed in (`claude auth status`; an expired login that it still reports as signed in is not caught)"
+    return "unknown", "`claude auth status` gave no answer this check knows (exit %s)" % p.returncode
+
+
+def prior_login_failure(r):
+    """The name of the lane whose latest run ended on a sign-in (`reason.login`) when no run of the round has succeeded since,
+    else None. Read from the lanes' headless events in ROUND.json; a run is a success when it exited 0 and is not `failed`."""
+    bad, good = None, ""
+    for ln in r.get("lanes") or []:
+        for ev in ln.get("events") or []:
+            if not isinstance(ev, dict) or ev.get("kind") != "headless":
+                continue
+            at = str(ev.get("at") or "")
+            if isinstance((ev.get("reason") or {}).get("login"), bool) and ev["reason"]["login"]:
+                if bad is None or at >= bad[0]:
+                    bad = (at, ln.get("name"))
+            elif ev.get("exit") == 0 and not ev.get("failed"):
+                good = max(good, at)
+    return bad[1] if bad and bad[0] > good else None  # a tie (times are whole seconds): the success wins, the note is only a note
+
+
+def signin_gate(r, a, log):
+    """True when the launch may go on. Prints the `sign-in` line(s). `a.signin` holds an answer already asked for (a batch asks
+    once); a.signin_checked (the background run of a batch) skips the question and says nothing."""
+    if getattr(a, "signin_checked", False):
+        return True
+    state = getattr(a, "signin", None)
+    if state is None:
+        state = a.signin = signin_state(os.environ)
+    if state[0] == "no":
+        log("  REFUSED: %s: %s; nothing was started" % (state[1], SIGNIN_LOGIN))
+        return False
+    if state[0] == "unknown":
+        log("  sign-in  could not be checked (%s); starting anyway: if claude is not signed in the run ends at once, "
+            "and `claude auth login` fixes that" % state[1])
+    else:
+        log("  sign-in  %s" % state[1])
+    who = prior_login_failure(r)
+    if who:
+        log("  sign-in  note: the last run (lane %s) ended because claude was not signed in, and no run has succeeded since; "
+            "if that is still so, run `claude auth login` first" % who)
+    return True
+
+
 def check_timing(a):
     """--timeout above 0 and --grace 0 or more, both finite numbers (None: the default): a RoundError, before anything is
     started, for a value that would end the run at once or never (--timeout -1, --timeout 0, --grace -5, nan, inf)."""
@@ -1050,6 +1130,8 @@ def launch(r, ln, a, cfg, log):
         if w and row.get("agent_pid"):
             log("  REFUSED: Claude already runs for this lane in %s (pid %s)" % (ln["tmux_target"], row["agent_pid"]))
             return 1
+    if not signin_gate(r, a, log):
+        return 1
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
         return 1
@@ -1181,7 +1263,7 @@ def detach_argv(r, a):
         if val is not None:
             argv += [flag, repr(val)]
     for flag, on in (("--resume", a.resume), ("--allow-stale-l2", a.allow_stale_l2), ("--no-guard", a.no_guard),
-                     ("--paste-prompt", a.paste_prompt)):
+                     ("--paste-prompt", a.paste_prompt), ("--signin-checked", getattr(a, "signin_checked", False))):
         if on:
             argv.append(flag)
     return argv
@@ -1346,6 +1428,12 @@ def batch(r, names, a, cfg, log):
         a.grace = DEFAULT_GRACE
     lanes = [rnd.lane(r, n) for n in names]  # an unknown name: a RoundError that lists the lanes, nothing started
     log("pai round launch %s --headless --detach  (%d lanes, all or none)" % (" ".join(names), len(names)))
+    a = copy.copy(a)
+    a.signin = signin_state(os.environ)  # one question for all lanes; each lane's own check below reuses the answer
+    if a.signin[0] == "no":
+        signin_gate(r, a, log)
+        log("  nothing was started: %d lane(s) not launched" % len(names))
+        return 1
     bad = {}
     for ln in lanes:
         why = precheck(r, ln, a, cfg)
@@ -1360,6 +1448,8 @@ def batch(r, names, a, cfg, log):
         log("  nothing was started: %d of %d lane(s) would be refused" % (len(bad), len(names)))
         return 1
     started, failed = [], []
+    signin_gate(r, a, log)  # prints the line(s) once for the batch; the background runs are told not to ask again
+    a.signin_checked = True
     for ln in lanes:
         a2 = copy.copy(a)
         a2.lane = ln["name"]

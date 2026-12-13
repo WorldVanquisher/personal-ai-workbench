@@ -140,7 +140,7 @@ class Files(unittest.TestCase):
         real = subprocess.Popen
 
         def popen(argv, *x, **k):
-            if argv[:1] == [stand_in]:
+            if argv[:1] == [stand_in] and argv[1:3] != ["auth", "status"]:  # not the sign-in check before the launch
                 if self.at_popen:
                     self.at_popen()
                 self.started.append(paused_on_disk(self.path))
