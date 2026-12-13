@@ -41,6 +41,21 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   words of the result text are not used for this. The real logs this was checked against (451 `allowed` and 4
   `allowed_warning` events) contain no used-up event, so that case is covered only by events made up from the meaning
   of the fields.
+- `pai round night [ROUND ...] [--since YYYY-MM-DD] [--vault DIR] [--json]` sums up a night in one read-only command:
+  it reads every round under the vault's `Agent Inbox` created on `--since` or later (default: yesterday and today),
+  or the rounds you name (a round name, a state folder or a ROUND.json), and writes nothing. The `pai round night`
+  output is Markdown that can be pasted into Obsidian as it is: one table per project with a row per lane (state, the
+  review lane's state, the review's conclusion line, patches, cost), then "Not finished", then totals (rounds, lanes,
+  known cost, runs of unknown cost). `pai round night` quotes the conclusion of a review as the first line of the
+  review lane's `REVIEW.md` that states it, as written (a `|` is escaped so the table holds), or says `没找到结论行 (no
+  conclusion line found)`; it does not summarise the review text. `pai round night` lists under "Not finished" the
+  lanes that are not done (ended without DONE, failed, sign-in expired, killed, running or not started), lanes that
+  are done and have no review, and lanes whose conclusion line names a blocker or a major with a number above 0
+  (`blocker 0, major 1`, `1 个 major`); only the review's own sentence is quoted, and it does not judge whether the
+  finding was fixed. A conclusion line that says blocker or major with no number is not flagged. `pai round night`
+  takes lane states from `round_wait.hl_state` and costs from `round_collect.lane_usage` and
+  `round_collect.round_total`, as `pai round report` does; a round it cannot read is one line in the output and the
+  exit code is 1, while the other rounds are shown as usual.
 - `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
   review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
   folders, and under one placeholder folder in its worktree that names nothing in the repository. pai does not start the
