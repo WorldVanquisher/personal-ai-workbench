@@ -252,8 +252,8 @@ def main(argv=None):
             if a.preview:
                 print("PREVIEW (nothing written; %s)" % ("privacy filter off: --keep-private" if a.keep_private else
                                                         "the privacy filter's removals are listed above"))
-                print(handoff.render(project, a.task_id, "(set when written)",
-                                     {k: v for k, v in states.items() if v}, summary, *lists), end="")
+                print(handoff.create(project, a.task_id, states, summary, *lists[:4], decisions=lists[4],
+                                     needs_owner=lists[5], preview=True, **handoff.v2_args(a)), end="")
                 return 0
             path = handoff.create(project, a.task_id, states, summary, *lists[:4], decisions=lists[4],
                                   needs_owner=lists[5], **handoff.v2_args(a))
