@@ -261,6 +261,15 @@ those lines first. It also does not know the `pause` key of `ROUND.json`: a roun
 - The `USED UP ... continue with:` command and the `wait` lines that `pai round launch --headless` prints quote the
   round path (the real vault folder is `Agent Inbox`, with a space).
 - `pai round brief` and `report` no longer say a headless lane has no `DONE` when it has and only a later run failed.
+- `pai init` and `pai doctor` quote paths with spaces in the commands they print (`rm -rf`, `nano`); a control
+  character in a path is refused with a message instead of a traceback.
+- `pai handoff new --preview` now shows the same draft the write makes (round, lane, checkpoint, SHAs, queue items,
+  sources) and refuses what the write refuses.
+- `pai round close --write` on an already closed round writes nothing.
+- `pai round launch --write` exits 1 with NOT RUNNING when claude is not running after the start.
+- `pai init` with a home folder whose path has a space makes its local origin as a `file://` URL; before, every run
+  ended with a PROBLEM.
+- `pai doctor` no longer reports `[headless] quiet_after_s` as an unknown field.
 - A remote URL's user name, password or token is removed also when it contains characters such as `@`. <!-- e20f268 -->
 - `pai round pause --now` no longer ends an idle session whose lane has an item in progress in its queue; a lane that was
   sent a message after its newest checkpoint was sealed is sent the stop request too; of two overlapping
