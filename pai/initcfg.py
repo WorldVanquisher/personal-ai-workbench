@@ -65,7 +65,11 @@ def prepare(key, a):
     if not a.get("memory") or not a.get("inbox"):
         raise config.ConfigError("--memory and --inbox are required (paths relative to the vault)")
     text = render(key, a)
-    data = tomllib.loads(text)  # the file we would write must parse
+    try:
+        data = tomllib.loads(text)  # the file we would write must parse
+    except tomllib.TOMLDecodeError as e:
+        raise config.ConfigError("a path or name contains a control character that a configuration file cannot hold "
+                                 "(%s); nothing was written" % e)
     project = config.from_dict(key, data["projects"][key])
     return text, project
 
@@ -1058,11 +1062,11 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     problems = []
     if new_repo:
         create_repo(repo, base)
-        out("created     Git repository %s   (undo: rm -rf %s)" % (repo, os.path.join(repo, ".git")))
+        out("created     Git repository %s   (undo: rm -rf %s)" % (repo, _shq(os.path.join(repo, ".git"))))
         log.append((repo, "repository"))
     if remote_action == "local":
         created_remote = make_local_remote(repo, url, base)
-        out("created     local remote %s as origin   (undo: git remote remove origin; rm -rf %s)" % (url, url))
+        out("created     local remote %s as origin   (undo: git remote remove origin; rm -rf %s)" % (url, _shq(url)))
         log.append((url, "remote"))
     elif remote_action == "url":
         add_remote(repo, url)

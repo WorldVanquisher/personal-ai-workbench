@@ -217,6 +217,16 @@ def one(problems):
     return errors[0].line, errors[0].field, errors[0].message
 
 
+class PrepareRefusal(unittest.TestCase):
+    def test_a_control_character_in_a_path_is_refused_not_a_traceback(self):
+        """P29B-005: TOML cannot hold a raw DEL (U+007F); `pai init KEY --repo ...` used to end in a TOMLDecodeError traceback."""
+        a = dict(name="", repo=ABS + "/r", instructions=[], repo_docs=[], instruction_always=[], vault=ABS + "/v\x7fx",
+                 memory="m", inbox="i", markdown_roots=[], project_notes=[], proposal_files=[], budget=24000)
+        with self.assertRaises(config.ConfigError) as cm:
+            initcfg.prepare("t", a)
+        self.assertIn("control character", str(cm.exception))
+
+
 class StrictConfig(unittest.TestCase):
     """R7-INIT-003 (A3): every kind of mistake is named with its line, field and a fix."""
 
@@ -590,6 +600,21 @@ class RepoStep(Sandbox):
 
 class Flow(Sandbox):
     """R7-INIT-007, 009, 010: one run writes the repository files, the three configurations and the vault."""
+
+    @needs_git
+    def test_undo_commands_quote_paths_with_spaces(self):
+        """P29B-001: the `undo: rm -rf ...` lines are meant to be copied into a shell, so a folder with a space in its
+        name must come out as one word (unquoted, `rm -rf /a/My Folder/.git` removes /a/My and ./Folder/.git)."""
+        import shlex
+        d = self.folder("my practice")
+        code, out = self.init(d)
+        self.assertEqual(code, 0, out)
+        undo = [l.split("undo: ", 1)[1].rstrip(")") for l in out.splitlines() if l.startswith("created ") and "(undo: " in l and "rm -rf" in l]
+        self.assertEqual(len(undo), 2, out)
+        self.assertEqual(shlex.split(undo[0]), ["rm", "-rf", os.path.join(d, ".git")])
+        remote = os.path.join(self.pai_home, "remotes", "my-practice.git")
+        self.assertEqual([shlex.split(c) for c in undo[1].split("; ")],
+                         [["git", "remote", "remove", "origin"], ["rm", "-rf", remote]])
 
     @needs_git
     def test_empty_folder_yes(self):
