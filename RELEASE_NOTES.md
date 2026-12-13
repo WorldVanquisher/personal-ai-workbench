@@ -35,7 +35,8 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   read-only, and a round without headless runs looks as before. A headless lane without a tmux window is no longer shown
   as a red `no-window`, and the page can be used on a phone-width screen.
 - `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
-  whether `DONE` is there, instead of asking for windows and checkpoints they never had. A round without headless lanes
+  whether `DONE` is there, instead of asking for windows and checkpoints they never had. BOARD.md and the notes of
+  `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
   reads as before.
 - The worker guard refuses `git apply --check` with an option built by the shell (`$X`, `$(...)`, backquotes), which could
   have turned into `--apply`; a file name in a variable followed by a path still works.
