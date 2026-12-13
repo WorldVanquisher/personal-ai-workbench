@@ -530,5 +530,197 @@ class IntegrateDeps(RoundFixture):
         self.assertTrue(wbconfig.validate({"review": {"integrate_copy_dirs": "node_modules"}}))
 
 
+def modify(path, old, new):
+    return "diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-{1}\n+{2}\n".format(path, old, new)
+
+
+def tree_digest(*roots):
+    """sha256 of every file under the roots (the .git folders are compared through git, not read byte by byte)."""
+    import hashlib
+    h = {}
+    for root in roots:
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x != ".git")
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                if os.path.islink(p):
+                    h[p] = "link:" + os.readlink(p)
+                    continue
+                with open(p, "rb") as fh:
+                    h[p] = hashlib.sha256(fh.read()).hexdigest()
+    return h
+
+
+@needs_git
+class IntegrateWithReviews(RoundFixture):
+    """--with-reviews: the review lane's proposals/*.patch go in right after the lane's own patch."""
+
+    LANES = ["alpha", "alpharev", "beta", "gamma", "gammarev", "delta", "deltarev", "eps", "epsrev"]
+
+    def setUp(self):
+        super().setUp()
+        args = []
+        for n in self.LANES:
+            args += ["--lane", n]
+        self.assertEqual(self.new(*args)[0], 0)
+        self.path = os.path.join(self.vault, "Agent Inbox", "R9-TEST", "ROUND.json")
+        self.r = rnd.load_round(self.path)
+        self.ln = {l["name"]: l for l in self.r["lanes"]}
+        for n in ("alpha", "gamma", "delta", "eps"):
+            self.cp(n, diff_new("%s.txt" % n, n + "-text"))
+        os.makedirs(os.path.join(self.ln["beta"]["handoff_dir"], "cp-A"))  # beta: a worktree change, no reviewer
+        with open(os.path.join(self.ln["beta"]["worktree"], "b.txt"), "w") as f:
+            f.write("b\n")
+        # alpha: one good review patch, and four bad ones (each must be refused, none may stop the run)
+        self.prop("alpharev", "1-fix.patch", modify("alpha.txt", "alpha-text", "alpha-fixed"))
+        self.prop("alpharev", "2-empty.patch", "")
+        self.prop("alpharev", "3-binary.patch", "diff --git a/img.png b/img.png\nnew file mode 100644\nindex 0000000..e69de29\n"
+                  "GIT binary patch\nliteral 0\nHcmV?d00001\n\n")
+        self.prop("alpharev", "4-rename.patch", "diff --git a/alpha.txt b/other.txt\nsimilarity index 100%\n"
+                  "rename from alpha.txt\nrename to other.txt\n")
+        self.prop("alpharev", "5-outside.patch", diff_new("../escape.txt", "x"))
+        self.done("alpharev")
+        # gamma: a review patch written against other text: conflicts with gamma's own patch
+        self.prop("gammarev", "1-wrong.patch", modify("gamma.txt", "not-what-gamma-wrote", "x"))
+        self.done("gammarev")
+        # delta: a review lane that is DONE, has no patch, and a REVIEW.md that mentions a blocker
+        self.done("deltarev")
+        with open(os.path.join(self.ln["deltarev"]["handoff_dir"], "REVIEW.md"), "w") as f:
+            f.write("# review of delta\n\n## Blockers\n- B1: the thing\n")
+        # eps: a review lane with a patch but no DONE
+        self.prop("epsrev", "1-fix.patch", modify("eps.txt", "eps-text", "eps-fixed"))
+        self.lines = []
+
+    def cp(self, lane, patch):
+        d = os.path.join(self.ln[lane]["handoff_dir"], "cp-A")
+        os.makedirs(d)
+        with open(os.path.join(d, "cumulative.patch"), "w") as f:
+            f.write(patch)
+
+    def prop(self, lane, name, text):
+        d = os.path.join(self.ln[lane]["handoff_dir"], "proposals")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
+
+    def done(self, lane):
+        with open(os.path.join(self.ln[lane]["handoff_dir"], "DONE"), "w") as f:
+            f.write("2026-12-13T02:00:00\n")
+
+    def run_it(self, **kw):
+        return ri.integrate(self.r, order=self.LANES, log=self.lines.append, **kw)
+
+    def by(self, rep):
+        return {p["name"]: p for p in rep["patches"]}
+
+    def test_default_is_off_and_says_nothing_about_reviews(self):
+        rep = self.run_it()
+        self.assertNotIn("with_reviews", rep)
+        self.assertEqual([p["name"] for p in rep["patches"]], ["alpha-lane", "beta-lane", "gamma-lane", "delta-lane", "eps-lane"])
+        self.assertNotIn("  review    ", "\n".join(self.lines))
+        self.assertNotIn("复核线", ri.render(self.r, rep))
+        self.assertEqual(len(rep["proposals_not_applied"]), 7)  # every review patch is only a proposal then
+
+    def test_order_the_review_comes_right_after_its_lane(self):
+        rep = self.run_it(with_reviews=True)
+        names = [p["name"] for p in rep["patches"]]
+        self.assertEqual(names[:2], ["alpha-lane", "alpha-review-1-fix"])
+        self.assertLess(names.index("alpha-review-5-outside"), names.index("beta-lane"))
+        self.assertLess(names.index("gamma-lane"), names.index("gamma-review-1-wrong"))
+        self.assertLess(names.index("gamma-review-1-wrong"), names.index("delta-lane"))
+        self.assertEqual(self.by(rep)["alpha-review-1-fix"]["result"], "ok")
+        with open(os.path.join(rep["tree"], "alpha.txt")) as f:
+            self.assertEqual(f.read(), "alpha-fixed\n")
+
+    def test_reviewer_rule_is_the_exact_name_and_each_case_is_a_line_not_an_error(self):
+        rep = self.run_it(with_reviews=True)
+        st = {e["lane"]: e for e in rep["with_reviews"]}
+        self.assertEqual(st["beta"]["reviewer"], None)
+        self.assertIn("no review lane (betarev is not in this round)", st["beta"]["state"])
+        self.assertIn("is DONE and has no proposals", st["delta"]["state"])
+        self.assertIn("epsrev has no DONE", st["eps"]["state"])
+        self.assertEqual(st["eps"]["patches"], [])
+        self.assertNotIn("eps-review-1-fix", self.by(rep))  # not DONE: not applied
+        with open(os.path.join(rep["tree"], "eps.txt")) as f:
+            self.assertEqual(f.read(), "eps-text\n")
+        self.assertEqual([e["lane"] for e in rep["with_reviews"]], self.LANES)  # one entry per lane in order, reviewers too
+        text = "\n".join(self.lines)
+        self.assertIn("review    beta", text)
+        # a lane whose name only looks like a reviewer is not one
+        self.assertIsNone(ri.reviewer_of(self.r, "alph"))
+        self.assertIsNone(ri.reviewer_of(self.r, "alpharev2"))
+        self.assertEqual(ri.reviewer_of(self.r, "alpha")["name"], "alpharev")
+
+    def test_bad_patches_are_refused_with_a_reason_and_the_run_goes_on(self):
+        rep = self.run_it(with_reviews=True)
+        by = self.by(rep)
+        for n, why in (("2-empty", "empty"), ("3-binary", "binary"), ("4-rename", "rename or copy"), ("5-outside", "outside the repository")):
+            p = by["alpha-review-" + n]
+            self.assertEqual(p["result"], "REFUSED", p)
+            self.assertIn(why, p["detail"])
+            self.assertEqual(p["paths"], [])
+        self.assertFalse(os.path.exists(os.path.join(rep["tree"], "img.png")))
+        self.assertFalse(os.path.exists(os.path.join(rep["tree"], "other.txt")))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(rep["tree"]), "escape.txt")))
+        self.assertIn("alpha-review-2-empty", [c["patch"] for c in rep["conflicts"]])  # shown as a problem: exit 1
+        self.assertEqual(by["delta-lane"]["result"], "ok")  # the lanes after it still went in
+
+    def test_review_patch_lines_say_what_it_touches_and_who_it_conflicts_with(self):
+        rep = self.run_it(with_reviews=True)
+        p = self.by(rep)["gamma-review-1-wrong"]
+        self.assertEqual(p["result"], "CONFLICT")
+        self.assertEqual(p["files"], ["gamma.txt"])
+        self.assertEqual(p["conflicts_with"], ["gamma-lane"])
+        self.assertEqual(p["paths"], ["gamma.txt"])
+        good = self.by(rep)["alpha-review-1-fix"]
+        self.assertEqual(good["overlaps"], ["alpha-lane"])
+        self.assertEqual(good["conflicts_with"], [])
+        text = "\n".join(self.lines)
+        self.assertIn("review patch touches gamma.txt; also touched by gamma-lane; CONFLICTS with gamma-lane", text)
+
+    def test_a_review_md_with_a_blocker_gets_a_read_it_first_line_and_no_verdict(self):
+        rep = self.run_it(with_reviews=True)
+        st = {e["lane"]: e for e in rep["with_reviews"]}
+        self.assertTrue(st["delta"]["review_md"]["mentions_blocker"])
+        self.assertIsNone(st["alpha"]["review_md"])
+        text = "\n".join(self.lines)
+        self.assertIn("REVIEW.md mentions a blocker: read it first", text)
+        self.assertEqual(text.count("read it first"), 1)
+        self.assertIn("先读 REVIEW.md", ri.render(self.r, rep))
+        self.assertEqual(self.by(rep)["delta-lane"]["result"], "ok")  # the blocker does not block anything here
+
+    def test_proposals_all_does_not_apply_a_done_reviewers_patches_twice(self):
+        rep = self.run_it(with_reviews=True, proposals="all")
+        names = [p["name"] for p in rep["patches"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse([n for n in names if n.startswith(("alpharev-", "gammarev-"))])
+        self.assertIn("epsrev-1-fix", names)  # not DONE: still just a proposal, applied only because "all" was asked
+        self.assertIn("alpha-review-1-fix", names)
+
+    def test_nothing_is_written_outside_the_scratch_copy(self):
+        roots = [os.path.join(self.tmp, "workers"), os.path.join(self.vault, "Agent Inbox"), self.repo]
+        before = tree_digest(*roots)
+        heads = {n: git(l["worktree"], "rev-parse", "HEAD") + git(l["worktree"], "status", "--porcelain") for n, l in self.ln.items()}
+        repo_state = (git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"), git(self.repo, "branch", "-a"))
+        self.run_it(with_reviews=True, proposals="all")
+        self.assertEqual(tree_digest(*roots), before)
+        self.assertEqual({n: git(l["worktree"], "rev-parse", "HEAD") + git(l["worktree"], "status", "--porcelain")
+                          for n, l in self.ln.items()}, heads)
+        self.assertEqual((git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"), git(self.repo, "branch", "-a")),
+                         repo_state)
+
+    def test_cli_flag_and_the_note(self):
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", ",".join(self.LANES), "--with-reviews", "--write")
+        self.assertEqual(code, 1, out + err)  # refused and conflicting review patches count
+        self.assertIn("review    alpha", out)
+        note = os.path.join(self.r["state_dir"], "INTEGRATION.md")
+        with open(note, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("复核线的补丁", text)
+        self.assertIn("REFUSED", text)
+        code, out, err = self.run_round("integrate", self.path, "--plan", "--order", ",".join(self.LANES))
+        self.assertNotIn("review    ", out)
+
+
 if __name__ == "__main__":
     unittest.main()
