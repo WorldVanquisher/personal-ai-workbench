@@ -101,7 +101,8 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   becomes a card, with the lane name and state on top and every other value labeled by its column name. On a headless
   lane's card the state word comes first, then whether `DONE` is there, the last run and the cost; long text (refused
   calls, claude's words, tmux window, worktree, branch, session name, notes) is folded under a summary that opens with
-  a tap, or with Tab and Enter or Space. The cards are drawn again on every refresh, so a text you opened folds again.
+  a tap, or with Tab and Enter or Space. The cards are drawn again on every refresh; what you opened
+  stays open.
   A headless lane's state is now said in words, taken from the same `hl_state` judgment as `pai round wait`: "已交" when
   the lane's last run ended cleanly and `DONE` is there, and a highlighted "⚠ 跑完了，但没有 DONE" (with a red card edge on a
   phone) when it ended without `DONE`; the other states are "⚠ 失败", "⚠ 登录失效", "⚠ 中途被杀", "在跑" and "没开始". `GET
@@ -117,10 +118,7 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   by the same function. The figure comes from logs already on disk, so it can be hours old (the line says when it was
   read); nothing asks claude for a new one. The line is not shown when there is no reading. `GET /api/round/status`
   has a new key `quota_text` (the same line as a string, or `null` without a reading); the existing keys are
-  unchanged. ## Sentence to replace in the RELEASE_NOTES.md draft The draft (the "round page on a phone" entry, one
-  line) ends its card sentence with: > The cards are drawn again on every refresh, so a text you opened folds again.
-  Replace it with: > The cards are drawn again on every refresh, and a text you opened stays open, a text you closed
-  stays closed.
+  unchanged.
 - `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
   whether `DONE` is there, instead of asking for windows and checkpoints they never had. BOARD.md and the notes of
   `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
