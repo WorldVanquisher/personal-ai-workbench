@@ -14,7 +14,23 @@
   const narrow = window.matchMedia("(max-width: 640px)");
   function setFolds() { document.querySelectorAll("details.fold").forEach((d) => { d.open = !narrow.matches; }); }
   if (narrow.addEventListener) narrow.addEventListener("change", setFolds);
-  function row() { const tr = document.createElement("tr"); tr.setAttribute("role", "row"); return tr; }
+  // What you opened or closed survives a refresh (PAIR28): a fold is known by table + lane + column. Just before the rows are
+  // drawn again the page reads which folds are open (`saved`), the new folds start from that; a lane that is gone is simply not
+  // read again. Only in this page's memory: nothing goes to any browser storage. Crossing the breakpoint (setFolds) sets every fold to the default, as before.
+  const rowKey = new WeakMap(), foldKey = new WeakMap();
+  let saved = new Map();
+  function snapshot() {
+    const was = document.activeElement, wasFold = was && was.parentNode && foldKey.has(was.parentNode) ? foldKey.get(was.parentNode) : null;
+    saved = new Map();
+    document.querySelectorAll("details.fold").forEach((d) => { if (foldKey.has(d)) saved.set(foldKey.get(d), d.open); });
+    return wasFold;
+  }
+  function refocus(key) {
+    if (key === null) return;
+    const d = Array.from(document.querySelectorAll("details.fold")).find((x) => foldKey.get(x) === key);
+    if (d && d.firstChild && d.firstChild.focus) d.firstChild.focus();
+  }
+  function row(table, lane) { const tr = document.createElement("tr"); tr.setAttribute("role", "row"); rowKey.set(tr, [table, lane]); return tr; }
   function cell(tr, text, cls, label, fold) {
     const td = document.createElement("td");
     td.setAttribute("role", "cell");
@@ -23,7 +39,9 @@
     if (fold && t !== "-") {
       const d = document.createElement("details");
       d.className = "fold";
-      d.open = !narrow.matches;
+      const key = JSON.stringify((rowKey.get(tr) || []).concat([label]));
+      foldKey.set(d, key);
+      d.open = saved.has(key) ? saved.get(key) : !narrow.matches;
       const sm = document.createElement("summary");
       sm.textContent = label + (fold === true ? "" : "：" + fold);
       const body = document.createElement("div");
@@ -53,6 +71,13 @@
     e.textContent = p ? "已暂停（" + p.paused_at + (p.mode === "now" ? "，--now" : "") + "，pai round pause）。恢复顺序（暂停时记下）：" +
       (p.resume_order.map((s, i) => (i + 1) + ". " + s).join("；") || "（没有 lane）") + "。继续在终端里：pai round resume --write" : "";
   }
+  // The usage limits, in the words `pai round status` prints (the server builds the text with the same function): shown above the
+  // headless runs; no reading, no line.
+  function renderQuota(text) {
+    const e = $("quota"), t = typeof text === "string" ? text.trim() : "";
+    e.hidden = !t;
+    e.textContent = t;
+  }
   function usd(x) { return (typeof x === "number" ? x.toFixed(4) : "?") + " USD"; }
   function renderHeadless(rows, total) {
     const any = !!total;
@@ -67,7 +92,7 @@
     (rows || []).forEach((x) => {
       const h = x.headless;
       if (!h) return;
-      const tr = row();
+      const tr = row("headless", x.lane);
       cell(tr, x.lane, "mono", "lane");
       if (h.error) { cell(tr, "读不了这条线的记录：" + h.error, "", "记录"); tb.appendChild(tr); return; }
       const w = hlWord(h);
@@ -97,7 +122,7 @@
     tb.textContent = "";
     lanes.forEach((ln) => {
       const x = by[ln.name] || {};
-      const tr = row();
+      const tr = row("lanes", ln.name);
       cell(tr, ln.name, "mono", "lane");
       const w = hlWord(x.headless);
       const st = cell(tr, (x.shown_state || x.state || "未查") + (w ? " · " + w[0] : ""),
@@ -139,7 +164,7 @@
       const ct = $("collect").querySelector("tbody");
       ct.textContent = "";
       ((b.collect && b.collect.lanes) || []).forEach((x) => {
-        const tr = row();
+        const tr = row("collect", x.lane);
         cell(tr, x.lane, "mono", "lane"); cell(tr, x.checkpoint, "", "checkpoint"); cell(tr, x.sums, x.sums === "MISMATCH" ? "disagrees" : "", "SHA256SUMS");
         cell(tr, x.items, "", "Items"); cell(tr, x.jev_verdict, String(x.jev_verdict).startsWith("DISAGREES") ? "disagrees" : "", "JEV");
         cell(tr, x.note, "", "说明", true);
@@ -155,8 +180,11 @@
       $("state").textContent = "reading tmux…";
       const s = await get("/api/round/status");
       renderPause(s.pause);
+      const focused = snapshot();
+      renderQuota(s.quota_text);
       renderLanes(s.lanes);
       renderHeadless(s.lanes, s.headless);
+      refocus(focused);
       $("state").textContent = "updated " + new Date().toLocaleTimeString();
     } catch (e) { show(String(e.message || e)); $("state").textContent = ""; }
   }

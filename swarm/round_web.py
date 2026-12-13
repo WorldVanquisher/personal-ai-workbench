@@ -28,6 +28,7 @@ for d in (HERE, MD_DIR):
         sys.path.insert(0, d)
 import round as rnd  # noqa: E402
 import round_board  # noqa: E402
+import round_budget  # noqa: E402
 import round_pause  # noqa: E402
 import round_collect  # noqa: E402
 import round_status  # noqa: E402
@@ -149,6 +150,16 @@ def headless_total(r, cfg):
             "running": 0, "pause_at_usd": line, "pause_problem": _t(problem), "over": line is not None and usd >= line}
 
 
+def quota_text_of(r):
+    """The usage-limit line `pai round status` prints (round_budget.quota_line, the one function), or None without a reading;
+    a reading that cannot be read costs this line, not the page."""
+    try:
+        q = round_budget.quota_latest(r)
+        return round_budget.quota_line(q) if q else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class Board:
     def __init__(self, round_file, tmux=None, cfg=None):
         self.round_file = round_file
@@ -208,7 +219,7 @@ class Board:
         total = headless_total(r, cfg)
         if total:
             total["running"] = sum(1 for d in out if (d["headless"] or {}).get("running"))
-        return {"pause": pause_of(r), "lanes": out, "headless": total}
+        return {"pause": pause_of(r), "lanes": out, "headless": total, "quota_text": quota_text_of(r)}
 
 
 def make_handler(app, board):
