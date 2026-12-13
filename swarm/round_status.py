@@ -584,6 +584,14 @@ def as_json(r, rows):
                 **round_pause.status_fields(r, rows))
 
 
+def headless_flag(h):
+    """The `headless: ...` words of a lane in status (also what `pai round web` shows): h is a lane row's `headless`."""
+    return "headless: %s%d run(s), %.4f USD%s, last exit %s" % (
+        "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
+        " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
+        h["last_exit"] if h["last_exit"] is not None else "-")
+
+
 def render(r, rows):
     out = ["round %s (%s)  base %s  %d lane(s)" % (r["round"], r["project"], r["base_sha"][:12], len(rows))]
     import round_pause
@@ -609,10 +617,7 @@ def render(r, rows):
             flags.append("%d open review note(s): %s" % (x["notes_open"], notes_command(r, x["lane"])))
         h = x.get("headless")
         if h:
-            flags.append("headless: %s%d run(s), %.4f USD%s, last exit %s" % (
-                "running now (guard on); " if h["running"] else "", h["runs"], h["usd"],
-                " + %d of unknown cost" % h["unknown_cost_runs"] if h["unknown_cost_runs"] else "",
-                h["last_exit"] if h["last_exit"] is not None else "-"))
+            flags.append(headless_flag(h))
         q = x.get("queue") or {}
         if q.get("since_checkpoint", 0) >= CHECKPOINT_EVERY:
             flags.append("checkpoint overdue: %d item(s) finished since the %s" % (

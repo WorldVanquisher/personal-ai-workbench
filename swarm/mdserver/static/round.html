@@ -30,6 +30,15 @@
       </table></div>
       <p class="hint">状态来自 tmux、/proc 和文件，不问模型。信任提示只由你回答。</p>
     </section>
+    <section id="headless-section" aria-labelledby="h-hl" hidden>
+      <h2 id="h-hl">无头运行（pai round launch --headless）</h2>
+      <p id="headless-total" class="hint"></p>
+      <div class="table-wrap"><table id="headless">
+        <thead><tr><th>lane</th><th>现在</th><th>运行次数</th><th>累计花费</th><th>上一次</th><th>被拒的调用</th><th>claude 的原话</th><th>DONE</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="hint">和 <code>pai round status</code>、<code>pai round wait</code> 读同一份记录（ROUND.json、心跳文件）。这一页只看：启动、停止、续跑都在终端里。</p>
+    </section>
     <section aria-labelledby="h-dec">
       <h2 id="h-dec">待回答的决策</h2>
       <ul id="decisions"></ul>
