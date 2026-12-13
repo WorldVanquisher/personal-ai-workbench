@@ -213,11 +213,50 @@ def integration_summary(r):
     return out
 
 
-def next_steps(rows, dec):
+HL_WORDS = {"done": "无头：已交（有 DONE）", "no-done": "无头：跑完，没有 DONE", "failed": "无头：失败", "login": "无头：登录失效",
+            "killed": "无头：被杀（无结束记录）", "running": "无头：正在跑", "never": "无头：没启动"}
+
+
+def hl_states(r, rows):
+    """{lane: round_wait.hl_state} of the rows that are headless lanes (the row has `headless`, as `pai round status` sets it)."""
+    import round_wait as hs
+    by = {ln["name"]: ln for ln in r.get("lanes", [])}
+    out = {x["lane"]: hs.hl_state(by[x["lane"]]) for x in rows if x.get("headless") and x["lane"] in by}
+    if out:  # in a headless round a lane with no window, no checkpoint and no run is "not started"
+        for x in rows:
+            if x["lane"] not in out and x["lane"] in by and hs.hl_bare(by[x["lane"]]) and not x.get("checkpoint") and x["state"] == "no-window":
+                out[x["lane"]] = hs.hl_state(by[x["lane"]])
+    return out
+
+
+def hl_steps(name, st):
+    if st["state"] == "running":
+        return "%s：无头运行正在跑，`pai round wait %s` 等它结束；不要重启" % (name, name)
+    if st["state"] == "done":
+        return None
+    if st["state"] == "login":
+        return "%s：claude 登录失效（退出码 %s%s）：由 owner 重新登录，再 `pai round launch %s --headless` 预览重跑" % (
+            name, st["exit"], "，" + st["reason"] if st["reason"] else "", name)
+    if st["state"] == "failed":
+        return "%s：无头运行退出码 %s，没有 DONE：`pai round wait %s` 看原因" % (name, st["exit"], name)
+    if st["state"] == "no-done":
+        return "%s：无头运行退出码 0 但没有 DONE：`pai round wait %s` 看交接缺什么" % (name, name)
+    if st["state"] == "killed":
+        return "%s：无头运行启动过但没有结束记录（被杀）：`pai round wait %s` 看，再 `pai round launch %s --headless` 预览重跑" % (name, name, name)
+    return "%s：还没启动：`pai round launch %s --headless` 预览" % (name, name)
+
+
+def next_steps(rows, dec, hl=None):
     steps = []
+    hl = hl or {}
+    done = [n for n, st in hl.items() if st["state"] == "done"]
     for x in rows:
         cp = x.get("checkpoint") or {}
-        if x["state"] == "blocked-on-dialog":
+        if x["lane"] in hl:
+            s = hl_steps(x["lane"], hl[x["lane"]])
+            if s:
+                steps.append(s)
+        elif x["state"] == "blocked-on-dialog":
             steps.append("%s：%s在屏幕上，由 owner 回答（%s）" % (
                 x["lane"], "信任提示" if x.get("dialog") == "trust" else "Claude Code 弹窗（%s）" % x.get("dialog"),
                 x.get("window") or x.get("target")))
@@ -232,6 +271,8 @@ def next_steps(rows, dec):
             steps.append("%s：空闲且 %s 有 RESTART.md：`pai round next %s` 续跑" % (x["lane"], cp["name"], x["lane"]))
         elif x["state"] == "idle":
             steps.append("%s：空闲，看一眼它的最后输出或交接" % x["lane"])
+    if done:
+        steps.append("已交 DONE：%s（`pai round wait LANE` 看交接摘要）" % "、".join(done))
     if dec:
         steps.append("有 %d 个决策没回答：先请 owner 回答 %s" % (len(dec), ", ".join(d["id"] for d in dec[:6])))
     steps.append("`pai round collect` 核对交接；之后 `pai round brief` 刷新这份接手包")
@@ -247,10 +288,36 @@ def paused_lines(r):
     return ["", "**PAUSED since %s**（`pai round pause`）：owner 说继续之前不开任何新 job；继续用 `pai round resume --write`。" % rec.get("paused_at")]
 
 
-def brief(r, max_tokens=2000, rows=None):
+def hl_lines(r, hl, cfg=None):
+    """The section of the headless lanes: exit, cost, DONE, and the round's spend as `pai round budget` counts it."""
+    if not hl:
+        return []
+    import round_collect
+    if cfg is None:
+        try:
+            cfg = rnd.load_config(None)[0]
+        except Exception:  # noqa: BLE001  only the JEV price comes from it
+            cfg = {}
+    total, unknown = round_collect.round_total(r, cfg)
+    out = ["", "## 无头 lane（%d）" % len(hl), "",
+           "累计花费 %.4f USD%s（`pai round budget` 同一个数）%s。" % (
+               total, "，另有 %d 次运行花费未知，不在内" % unknown if unknown else "",
+               "；正在跑的那次还没算进去" if any(s["state"] == "running" for s in hl.values()) else "")]
+    for name, st in hl.items():
+        last = st["last"] or {}
+        prev = "；上一次运行：" if st["state"] == "running" and last else "，"
+        out.append("- %s：%s%s%s%s" % (name, HL_WORDS[st["state"]], prev if last else "",
+                                      "退出码 %s" % st["exit"] if st["exit"] is not None else "",
+                                      "，花费 %.4f USD" % st["cost_usd"] if st["cost_usd"] is not None else
+                                      ("，花费未知" if last else "")))
+    return out
+
+
+def brief(r, max_tokens=2000, rows=None, cfg=None):
     """(text, estimated tokens). Shrinks (fewer log lines, shorter decisions) to fit max_tokens."""
     rows = round_status.status(r) if rows is None else rows
     dec = open_decisions(r)
+    hl = hl_states(r, rows)
     for n_log, long_dec in ((10, True), (10, False), (5, False), (3, False), (0, False)):
         out = ["# 接手包：%s %s" % (r["project"].upper(), r["round"]), "",
                "base `%s`，vault `%s`，ROUND.json `%s`，生成于 %s。" % (
@@ -262,8 +329,9 @@ def brief(r, max_tokens=2000, rows=None):
             cp = x.get("checkpoint")
             q = x.get("queue") or {}
             out.append("| %s | %s | %s | %s | %s |" % (
-                x["lane"], x["state"], x["worktree"], (cp["name"] + ("+R" if cp.get("restart") else "")) if cp else "-",
+                x["lane"], HL_WORDS[hl[x["lane"]]["state"]] if x["lane"] in hl else x["state"], x["worktree"], (cp["name"] + ("+R" if cp.get("restart") else "")) if cp else "-",
                 "%s；%s" % (q.get("next") or "-", round_status.totals_text(q)) if q else "-"))
+        out += hl_lines(r, hl, cfg)
         out += ["", "## 待回答的决策（%d）" % len(dec), ""]
         for d in dec:
             out.append("- %s %s（sha %s）%s" % (d["id"], d["title"], d["sha"][:12],
@@ -276,7 +344,7 @@ def brief(r, max_tokens=2000, rows=None):
             out += ["", "## 集成预演（INTEGRATION.md）", ""] + integ
         logs = recent_log(r, 2, n_log) if n_log else []
         out += ["", "## 最近两天的日志（PAI/log，最后 %d 条）" % len(logs), ""] + (logs or ["（没有）"])
-        steps = next_steps(rows, dec)
+        steps = next_steps(rows, dec, hl)
         if paused_lines(r):  # no launch or next suggestions while paused
             steps = ["暂停中：等 owner 说继续，再跑 `pai round resume`（预览）和 `--write`，它按记录的顺序列出命令",
                      "已经在跑的 lane 照常收尾：`pai round status`、`pai round collect` 核对交接"]

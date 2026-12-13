@@ -25,6 +25,7 @@ import re
 
 import gitprep
 import round as rnd
+import round_wait as hs
 import round_status as rs
 
 
@@ -50,9 +51,34 @@ def other_open_rounds(r):
     return out
 
 
+def headless_items(ln, x):
+    """The checklist of a lane that ran headless: no window, no checkpoint, no queue to tick; it hands in RESULTS.md,
+    patches/ and DONE (the same judgment as `pai round wait` and `pai round report`)."""
+    import round_wait
+    st = hs.hl_state(ln)
+    folder = ln.get("handoff_dir") or ""
+    gaps = round_wait.handoff_gaps(folder) if st["done"] else []
+    last = st["last"] or {}
+    why = {"login": "claude sign-in expired", "never": "nothing started", "killed": "no end record"}.get(st["state"], "")
+    return [("无头运行已经结束（锁没被占）", st["state"] != "running", hs.HL_WORDS[st["state"]]),
+            ("最近一次运行退出码 0", bool(last) and st["exit"] in (0, None) and not last.get("failed"),
+             ("exit %s" % st["exit"] if st["exit"] is not None else "没有运行记录") + ("; " + why if why else "")),
+            ("最近一次运行的花费已知", bool(last) and st["cost_usd"] is not None, "" if st["cost_usd"] is None else "%.4f USD" % st["cost_usd"]),
+            ("worktree 干净", x["worktree"] == "clean", x["worktree"]),
+            ("有 RESULTS.md", os.path.isfile(os.path.join(folder, "RESULTS.md")), ""),
+            ("有 DONE", st["done"], ""),
+            ("交接没有缺项（commit-messages、patches 成对，文中点名的文件都在）", st["done"] and not gaps,
+             "; ".join(gaps[:2]) + (" …" if len(gaps) > 2 else "") if gaps else ("" if st["done"] else "没有 DONE，没查"))]
+
+
 def checklist(r, rows):
     out = []
+    hl_round = hs.hl_any(r)
     for ln, x in zip(r["lanes"], rows):
+        # a lane with no run at all, in a round that ran headless, is "not started": it has no checkpoint to ask for either
+        if hs.hl_is(ln) or (hl_round and hs.hl_bare(ln) and not x.get("checkpoint")):
+            out.append((ln["name"], headless_items(ln, x)))
+            continue
         cp = x.get("checkpoint") or {}
         q = x.get("queue") or {}
         ahead = gitprep.ahead(r["repo"], r["base_sha"], "refs/heads/" + ln["branch"]) if gitprep.branch_sha(r["repo"], ln["branch"]) else None
@@ -86,7 +112,10 @@ def plan(r, only_re=None, all_worktrees=False):
             continue
         if not all_worktrees and path not in mine:
             continue
-        if rx and not rx.search(path):
+        if (mine.get(path) or {}).get("name") and hs.hl_is(mine[path]) and hs.hl_state(mine[path])["state"] == "running" \
+                and not (rx and not rx.search(path)) and path not in protected:
+            res.append(dict(item, action="keep", why="a headless run of the lane is going (its lock is held)"))
+        elif rx and not rx.search(path):
             res.append(dict(item, action="keep", why="not matched by --only-re"))
         elif path in protected:
             res.append(dict(item, action="keep", why="protected: a worktree of open round %s" % protected[path]))
