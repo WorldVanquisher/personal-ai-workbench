@@ -5,6 +5,7 @@
  - `git apply` in a scratch copy is allowed in a script as it is when typed (G1 and G2);
  - the real refusals stay."""
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -12,6 +13,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import guard  # noqa: E402
+
+
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # without git the guard cannot tell a tracked script, so it reads none
 
 
 class Comments(unittest.TestCase):
@@ -24,6 +28,7 @@ class Comments(unittest.TestCase):
         self.assertIsNotNone(r)
         self.assertIn("git add -N a.ts", r)
 
+    @needs_git
     def test_existing_script_with_a_comment(self):
         with tempfile.TemporaryDirectory() as d:
             d = os.path.realpath(d)
@@ -65,6 +70,7 @@ class Loops(unittest.TestCase):
             self.assertIsNone(guard.check_existing_scripts("bash a.sh && bash fan.sh", d, [d]))
             self.assertLess(time.time() - t, 5)
 
+    @needs_git
     def test_the_refusal_inside_a_script_that_runs_itself_is_found(self):
         with tempfile.TemporaryDirectory() as d:
             d = os.path.realpath(d)
@@ -76,6 +82,7 @@ class Loops(unittest.TestCase):
 class Size(unittest.TestCase):
     """check_command takes time quadratic in the lines of a text: a long script is not read (and the hook does not stall)."""
 
+    @needs_git
     def test_a_long_script_is_skipped_and_a_short_one_is_read(self):
         with tempfile.TemporaryDirectory() as d:
             d = os.path.realpath(d)
@@ -119,6 +126,7 @@ class ScratchApply(unittest.TestCase):
         cmd = "cat > x.sh <<'E'\n%s\nE\nbash x.sh" % body
         self.assertIsNotNone(guard.check_command(cmd, apply_ok=self.hook(cmd), scratch=self.hook))
 
+    @needs_git
     def test_existing_script_with_apply_in_a_scratch_copy(self):
         with open(os.path.join(self.scratch, "v.sh"), "w") as f:
             f.write("cd %s && git apply /opt/p.patch\n" % self.scratch)

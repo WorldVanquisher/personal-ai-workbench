@@ -6,6 +6,7 @@ G2  `bash F` where F already exists: looked at only when F is a small regular fi
     writes in (worktree, handoff, work folder). A tracked file, a file elsewhere, a big file, an unreadable one: as before.
 G4  `python3 x.py`, `node x.js`, make: never read (they are the documented blind spot)."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import guard  # noqa: E402
+
+
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")  # without git the guard cannot tell a tracked script, so it reads none
 
 
 def heredoc(path, body, runner, tool="cat > %s"):
@@ -74,6 +78,7 @@ def _git(*a, cwd):
                    env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
 
 
+@needs_git
 class G2ExistingScript(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
