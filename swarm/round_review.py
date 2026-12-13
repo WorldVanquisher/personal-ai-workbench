@@ -1,4 +1,5 @@
 """pai round review-input: the read-only input of a review lane, built from a finished lane's patches.
+(`pai round review LANE` below the review-input text runs the four manual steps in one command: see `review_main`.)
 
     pai round review-input LANE REVLANE [--round-file ROUND.json] [--spec FILE] [--write]
 
@@ -27,6 +28,8 @@ a file they add that the worktree lacks); the target input/ exists; REVLANE is n
 The result is built under a temporary name beside the target, made read-only, then renamed: a failure leaves no
 half folder. Standard library only; no network.
 """
+import copy
+import io
 import os
 import re
 import shutil
@@ -34,10 +37,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 
 import gitprep
 import round as rnd
+import round_headless
+import round_pause
 import round_prompt
+import round_wait
 
 LEFT_OUT = [
     ("RESULTS.md", "the lane's own summary of what it achieved: a claim, not evidence"),
@@ -352,6 +359,11 @@ def remove(path):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def commits_text(patches, msgs):
+    """The text of lane-commits.txt (one block per patch)."""
+    return "\n".join("commit %d (patches/%s)\n\n%s\n" % (n, os.path.basename(dict(patches)[n]), m) for n, m in msgs)
+
+
 def review_input(r, lane_name, rev_name, write=False, spec_file=None, log=print):
     """Build (or, without write, only check) the review input. Returns a report dict; raises RoundError(REFUSED...)."""
     if lane_name == rev_name:
@@ -408,7 +420,7 @@ def review_input(r, lane_name, rev_name, write=False, spec_file=None, log=print)
         nbytes = make_diff(base_dir, tree, os.path.join(final, "lane.diff"), os.path.join(stage, "diff-git"))
         left = present_left_out(handoff, ln["work_dir"])
         with open(os.path.join(final, "lane-commits.txt"), "w", encoding="utf-8") as f:
-            f.write("\n".join("commit %d (patches/%s)\n\n%s\n" % (n, os.path.basename(dict(patches)[n]), m) for n, m in msgs))
+            f.write(commits_text(patches, msgs))
         os.makedirs(os.path.join(final, "patches"))
         for n, p in patches:
             shutil.copyfile(p, os.path.join(final, "patches", os.path.basename(p)))
@@ -454,3 +466,262 @@ def main(a, r, out):
     log("  the Git repository was not changed (no branch, commit or worktree edit)")
     log("  written, read-only" if rep["written"] else "  add --write to create it (read-only)")
     return 0
+
+
+# -- pai round review LANE [REVLANE] [--write]: the four manual steps in one command ---------------------------------------
+# 1 pai round wait LANE   2 pai round review-input LANE REVLANE --write   3 pai round launch REVLANE --headless --detach --write
+# 4 pai round wait REVLANE. Each step calls the function of that command (round_wait.main, review_input,
+# round_headless.precheck / detach); nothing of them is copied here. A step that is already done is skipped, so the same
+# command run again goes on from where it stopped. Nothing is merged and no Git repository, branch or worktree is changed.
+STEPS = ("wait lane", "input", "launch", "wait review")
+SUBTYPE_BUDGET = "error_max_budget_usd"
+
+
+def review_lane_of(r, lane_name, rev_name=None):
+    """The name of the review lane: REVLANE when given (another lane of the round), else the lane `review = true` added
+    (its def has review_of.lane == LANE). RoundError (a usage error, exit 2) when there is none."""
+    names = [l["name"] for l in r["lanes"]]
+    rnd.lane(r, lane_name)  # unknown lane: a RoundError that lists the lanes
+    if rev_name:
+        rnd.lane(r, rev_name)
+        if rev_name == lane_name:
+            raise rnd.RoundError("REVLANE is LANE (%s): a lane does not review itself" % lane_name)
+        return rev_name
+    found = [l["name"] for l in r["lanes"] if ((l.get("def") or {}).get("review_of") or {}).get("lane") == lane_name]
+    if not found:
+        raise rnd.RoundError("lane %s has no review lane in round %s (lanes: %s): add `review = true` to its block in LANES.toml, "
+                             "or name the review lane: pai round review %s REVLANE" % (lane_name, r["round"], ", ".join(names), lane_name))
+    return found[0]
+
+
+def input_differences(target, patches, msgs):
+    """[what differs] between an existing review input and what the lane's patches and commit messages give now; [] when the
+    input is the one these patches would make (the patch files byte for byte, lane-commits.txt, and the parts that must be there)."""
+    diffs = []
+    for part in ("tree", "lane.diff", "spec.md", "INPUT.md"):
+        if not os.path.lexists(os.path.join(target, part)):
+            diffs.append("%s is missing" % part)
+    have = os.path.join(target, "patches")
+    names = sorted(os.listdir(have)) if os.path.isdir(have) else []
+    want = {os.path.basename(p): p for _, p in patches}
+    for name in sorted(set(names) | set(want)):
+        if name not in want:
+            diffs.append("patches/%s is not among the lane's patches now" % name)
+        elif name not in names:
+            diffs.append("patches/%s is missing" % name)
+        else:
+            with open(os.path.join(have, name), "rb") as f, open(want[name], "rb") as g:
+                if f.read() != g.read():
+                    diffs.append("patches/%s differs from the lane's patch" % name)
+    try:
+        with open(os.path.join(target, "lane-commits.txt"), encoding="utf-8") as f:
+            if f.read() != commits_text(patches, msgs):
+                diffs.append("lane-commits.txt differs from the lane's commit messages")
+    except OSError:
+        diffs.append("lane-commits.txt is missing")
+    return diffs
+
+
+def _lane_patches(ln):
+    patches = numbered_patches(ln["handoff_dir"])
+    return patches, [(n, commit_message(ln["handoff_dir"], n)) for n, _ in patches]
+
+
+def _done(ln):
+    return os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
+
+
+def _count_patches(handoff):
+    found = []
+    for sub in ("patches", "proposals"):
+        d = os.path.join(handoff, sub)
+        try:
+            found += ["%s/%s" % (sub, x) for x in sorted(os.listdir(d)) if x.endswith(".patch")]
+        except OSError:
+            pass
+    return found
+
+
+def _usd(ln):
+    h = ln.get("headless") or {}
+    if not h.get("runs"):
+        return "no headless run recorded"
+    return "%.4f USD over %d run(s)%s" % (h.get("usd") or 0, h["runs"], " + %d run(s) of unknown cost" % h["unknown_cost_runs"]
+                                           if h.get("unknown_cost_runs") else "")
+
+
+def summary_lines(r, lane_name, rev_name):
+    """The closing summary, read from ROUND.json and the handoff folders: how each lane ended, what it cost, where REVIEW.md
+    is, whether the review proposes patches."""
+    ln, rv = rnd.lane(r, lane_name), rnd.lane(r, rev_name)
+    out = ["  summary"]
+    for x in (ln, rv):
+        out.append("    ended   " + round_wait.hl_text(x["name"], round_wait.hl_state(x)))
+    out.append("    cost    %s: %s; %s: %s" % (lane_name, _usd(ln), rev_name, _usd(rv)))
+    review = os.path.join(rv["handoff_dir"], "REVIEW.md")
+    out.append("    REVIEW  %s%s" % (review, "" if os.path.isfile(review) else "  (NOT there)"))
+    found = _count_patches(rv["handoff_dir"])
+    out.append("    patches %d in the review's handoff%s" % (len(found), ": " + ", ".join(found) if found
+                                                            else " (the review left no patch)"))
+    out.append("    not merged: this command changes no Git repository and no lane's files; read REVIEW.md, then decide")
+    return out
+
+
+def why_not_done(rv):
+    """(why, how to go on) for a review lane that ended and has no DONE."""
+    st = round_wait.hl_state(rv)
+    ev = st["last"] or {}
+    text = round_wait.hl_text(rv["name"], st)
+    if st["state"] == "login":
+        return text, "sign in with `claude auth login`, then run the same command again"
+    if ev.get("subtype") == SUBTYPE_BUDGET or "budget" in (st.get("reason") or "").lower():
+        return "the review reached its budget (%s)" % text, ("run the same command again with a higher --max-budget-usd "
+                                                           "and --resume (the input is kept)")
+    if st["state"] == "running":
+        return text, "wait for it: the same command, run again, waits"
+    return text, "read %s, then run the same command again (--resume continues its session)" % (ev.get("output") or "its output")
+
+
+def review_main(a, cfg, out):
+    """pai round review LANE [REVLANE] [--write]. Exit 0: the review is handed in (DONE and REVIEW.md); 1: stopped at a step
+    (said which, why and how to go on); 2: wrong use (an unknown lane, no review lane, a bad option)."""
+    log = lambda s: print(s, file=out, flush=True)  # noqa: E731
+    path = rnd.find_round(a.round_file, cfg=cfg)
+    r = rnd.load_round(path)
+    lane_name, rev_name = a.lane, review_lane_of(r, a.lane, getattr(a, "revlane", None))
+    write = bool(a.write)
+    la = copy.copy(a)  # the launch options, as `pai round launch --headless` reads them
+    la.__dict__.update(lane=rev_name, write=True, headless=True, detach=True, no_guard=False, paste_prompt=False, allow_stale_l2=False,
+                       signin_checked=False, allow_unbracketed=False, more_lanes=[], grace=round_headless.DEFAULT_GRACE)
+    if getattr(a, "timeout", None) is None:
+        la.timeout = round_headless.DEFAULT_TIMEOUT
+    round_headless.check_timing(la)  # a bad --timeout is a usage error, before anything is looked at
+    if a.max_budget_usd is not None:
+        round_headless.budget_of(la, cfg)
+    again = "pai round review %s %s --round-file %s --write" % (lane_name, rev_name, path)
+    spec = rnd.expand(a.spec) if getattr(a, "spec", None) else None
+    log("pai round review %s -> %s%s" % (lane_name, rev_name, "" if write else "  (preview: nothing is written, nothing is started)"))
+    state = {"step": 0}
+
+    def step(n, text):
+        state["step"] = n
+        log("  %d/4 %-11s %s" % (n, STEPS[n - 1], text))
+
+    def stop(n, why, how):
+        log("  %d/4 %-11s STOPPED: %s" % (n, STEPS[n - 1], why))
+        log("       to go on: %s" % how)
+        log("  stopped at step %d of 4 (%s). Nothing was replaced; this command, run again, goes on from here: %s" % (n, STEPS[n - 1], again))
+        return 1
+
+    try:
+        ln, rv = rnd.lane(r, lane_name), rnd.lane(r, rev_name)
+        if _done(rv):
+            log("  review lane %s has DONE already: nothing is run again" % rev_name)
+            lines = summary_lines(r, lane_name, rev_name)
+            for x in lines:
+                log(x)
+            return 0 if "(NOT there)" not in "\n".join(lines) else 1
+        # 1: the lane
+        if round_wait.going(ln):
+            if not write:
+                step(1, "a run of %s is going; --write waits for it" % lane_name)
+                return 0
+            step(1, "waiting for the run of %s to end" % lane_name)
+            sink = io.StringIO()
+            round_wait.main(_wait_args(path, lane_name), cfg, sink)
+            r = rnd.load_round(path)
+            ln, rv = rnd.lane(r, lane_name), rnd.lane(r, rev_name)
+        if not _done(ln):
+            if not write:
+                step(1, "lane %s has no DONE and no run going: --write stops here until it is finished" % lane_name)
+                return 0
+            return stop(1, "lane %s has no DONE in %s (%s)" % (lane_name, ln["handoff_dir"], round_wait.hl_text(
+                lane_name, round_wait.hl_state(ln))), "finish or relaunch lane %s (pai round launch %s --headless --write)" % (
+                    lane_name, lane_name))
+        step(1, "lane %s has DONE" % lane_name)
+        running = round_wait.going(rv)
+        if not running:  # the launch is checked first, so a launch that would be refused leaves no input behind
+            why = round_headless.precheck(r, rv, la, cfg)
+            if why:
+                return stop(3, "; ".join(why), _how_launch(why))
+        # 2: the input
+        state["step"] = 2
+        target = os.path.join(rv["work_dir"], "input")
+        if running:
+            step(2, "skipped: the review is already running")
+        else:
+            try:
+                patches, msgs = _lane_patches(ln)
+                if os.path.lexists(target):
+                    diffs = input_differences(target, patches, msgs)
+                    if diffs:
+                        return stop(2, "%s exists and differs from the lane's patches now (not replaced):\n         %s" % (
+                            target, "\n         ".join(diffs[:10])), "move %s away if the patches are the new truth, then run again" % target)
+                    step(2, "input exists and matches the %d patch(es): %s" % (len(patches), target))
+                else:
+                    rep = review_input(r, lane_name, rev_name, write=write, spec_file=spec)
+                    step(2, ("written, read-only: %s" % rep["target"]) if write else "would write %s (%d patch(es)); the checks passed" % (
+                        rep["target"], rep["patches"]))
+            except rnd.RoundError as e:
+                return stop(2, str(e).replace("REFUSED: ", "", 1), "fix that, then run again")
+        # 3: the launch
+        state["step"] = 3
+        if running:
+            step(3, "review lane %s is already running: not started again" % rev_name)
+        else:
+            if not write:
+                step(3, "would start %s detached (--headless --write, budget %s USD)" % (
+                    rev_name, "%g" % a.max_budget_usd if a.max_budget_usd is not None else "from round.toml"))
+                step(4, "would wait for %s, then print the summary" % rev_name)
+                log("  add --write to do it; nothing was written")
+                return 0
+            st = round_wait.hl_state(rv)
+            if st["state"] not in ("never", "done"):
+                log("       note: the last run of %s ended: %s; a new run is started%s" % (
+                    rev_name, round_wait.hl_text(rev_name, st), "" if a.resume else " (--resume would continue its session)"))
+            lines = []
+            code = round_headless.detach(r, rv, la, cfg, lines.append)
+            if code and round_wait.going(rnd.lane(rnd.load_round(path), rev_name)):
+                step(3, "review lane %s was started by another process meanwhile: not started again" % rev_name)
+            elif code:
+                return stop(3, "the launch was refused: %s" % " | ".join(x.strip() for x in lines if x.strip()) [:600],
+                            "fix that, then run again")
+            else:
+                pid = next((x.strip() for x in lines if "detached pid" in x), "started")
+                step(3, "started %s: %s" % (rev_name, pid))
+        if not write:
+            step(4, "would wait for %s, then print the summary" % rev_name)
+            return 0
+        # 4: wait for the review
+        state["step"] = 4
+        step(4, "waiting for %s to end" % rev_name)
+        round_wait.main(_wait_args(path, rev_name), cfg, io.StringIO())
+        r = rnd.load_round(path)
+        rv = rnd.lane(r, rev_name)
+        if not _done(rv):
+            why, how = why_not_done(rv)
+            return stop(4, why, how)
+        lines = summary_lines(r, lane_name, rev_name)
+        for x in lines:
+            log(x)
+        return 0 if "(NOT there)" not in "\n".join(lines) else 1
+    except KeyboardInterrupt:
+        log("  INTERRUPTED at step %d of 4. The review input appears only whole (built beside and renamed), so nothing half-written is "
+            "left; a review that was already started runs on in its own session and is never started twice. Rerun: %s" % (
+                state["step"] or 1, again))
+        return 1
+
+
+def _wait_args(path, name):
+    return types.SimpleNamespace(targets=[name], round_file=path, timeout=None, refusals=False, full=False, strict_handoff=False)
+
+
+def _how_launch(why):
+    text = " ".join(why)
+    if "budget" in text:
+        return "give the review's budget: --max-budget-usd N (or max_budget_usd under [headless] in round.toml), then run again"
+    if "paus" in text:
+        return "pai round resume --write, then run again"
+    if "auth login" in text or "signed in" in text:
+        return "sign in with `claude auth login`, then run again"
+    return "fix that (pai round launch REVLANE --headless shows the same check), then run again"

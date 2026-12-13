@@ -27,6 +27,7 @@
     pai round receipt --dir CP --base SHA -- CMD run tests and record what really happened
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
     pai round review-input LANE REVLANE [--write] the read-only input of a review lane, from LANE's patches
+    pai round review LANE [REVLANE] [--write]    wait for LANE, build the review input, start the review lane, wait for it
     pai round report [--short]                   the owner's report in at most 10 lines
     pai round night [ROUND ...] [--since DATE]   every round of a night: lanes, reviews, what is open, cost (reads only)
     pai round web                                the read-only board in the browser (loopback only)
@@ -1234,6 +1235,16 @@ def parser():
                     help="with the refusals, show each refused command whole (default: a here-document's body is left out)")
     wt.add_argument("--strict-handoff", action="store_true",
                     help="exit 1 when a lane's handoff folder is incomplete (default: only a line is printed)")
+    rr = sub.add_parser("review", help="the whole review of a finished lane in one command: wait, review-input, launch, wait "
+                        "(preview unless --write; run again to go on after a stop)")
+    rr.add_argument("lane", metavar="LANE", help="the lane to be reviewed")
+    rr.add_argument("revlane", metavar="REVLANE", nargs="?", help="the review lane (default: the one `review = true` made for LANE)")
+    round_file_args(rr)
+    rr.add_argument("--spec", metavar="FILE", help="as for review-input: the task text for the reviewer")
+    rr.add_argument("--write", action="store_true", help="do the steps (default: print what each would do and where it stands)")
+    rr.add_argument("--max-budget-usd", type=float, help="the review run's cap in US dollars, as for launch --headless")
+    rr.add_argument("--timeout", type=float, help="kill the review run after SECONDS, as for launch --headless (default 7200)")
+    rr.add_argument("--resume", action="store_true", help="continue the review lane's last headless session")
     w = sub.add_parser("web", help="the read-only round board in the browser (127.0.0.1 only)")
     round_file_args(w)
     w.add_argument("--port", type=int, default=0)
@@ -1361,6 +1372,9 @@ def main(argv=None):
         if a.cmd == "review-input":
             import round_review
             return round_review.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "review":
+            import round_review
+            return round_review.review_main(a, cfg, out)
         if a.cmd == "wait":
             import round_wait
             return round_wait.main(a, cfg, out)
