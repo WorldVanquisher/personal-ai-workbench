@@ -429,7 +429,7 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | MCP | 总是 `--strict-mcp-config`，**没有关掉它的开关**：不加载任何 MCP 服务器，不管用户自己的 Claude 设置里配了什么。round.toml 的 `[headless] mcp_config = "/绝对/路径.json"`（owner 写的、只列允许的服务器的文件）会加 `--mcp-config` 指向这一个文件；文件不存在、不是 JSON、不是对象，就在启动任何东西之前拒绝 |
 | allow 规则 | PAIR12 起（O14）每次无头运行默认放行四条只读规则，即 `swarm/round_headless.py` 里 `DENY` 旁边的 `DEFAULT_ALLOW`：`Bash(git apply --check:*)`、`Bash(git status:*)`、`Bash(git log:*)`、`Bash(git show:*)`（不含 `git diff`：给它仓库外的路径就能打印用户能读的任何文件，而守卫只判写不判读；没有写、提交、推送或联网的命令；守卫 hook 照样判每一次调用）。round.toml `[headless] allowed_tools` 里 owner 的规则在前，后面接 owner 没写的默认规则（一起以 `--allowedTools` 传；预览一行是 `allow    N built-in read-only rule(s) and M from round.toml [headless] allowed_tools: …`，被 deny 覆盖的默认规则标 `(default; also denied: no effect)` 或 `(default; covered by deny RULE: no effect)`；要停掉某条默认规则，就把它加进 `disallowed_tools`）。除了默认规则，owner 不写就没有别的放行；round.toml 一条放行规则都没写时预览会警告（`no allow rule in round.toml (only the read-only defaults)`） |
 | deny 规则 | 总是 `--disallowedTools`，带内置清单：`git apply --check` 会写文件的几种写法（`--apply`、`--index`、`--cached`、`--3way`、`-3`、`--reject`、`--intent-to-add`、`--build-fake-ancestor` 和它们的缩写；守卫也会拒这些，`-3` 和别的短选项连写时只有守卫拒），加上和 NAS runner 一样的 20 条：`WebFetch`、`WebSearch`、`Bash(git push:*)`、`Bash(git remote:*)`、curl、wget、ssh、scp、rsync、sudo、su、`rm -rf /`、`rm -rf ~`、crontab、systemctl、docker、`pip install`、`npm install`、printenv、env（守卫 hook 不管联网；这份列表只挡这些工具和命令前缀，**不是沙箱**：放行了的 `Bash(python3:*)`、`node` 等解释器、`git fetch`/`git clone`、`gh` 的读操作等仍能联网，所以除非你接受这一点，别把这类规则写进 `allowed_tools`）。round.toml 的 `[headless] disallowed_tools` 只能**追加**，不能通过配置去掉内置的（要去掉就改 `swarm/round_headless.py` 的 `DENY`：有意如此）。变长参数 `--allowedTools`、`--disallowedTools`、`--mcp-config` 后面各跟一个开关，`--resume` 时也一样。预览多印 `MCP` 和 `deny` 两行，ROUND.json 的 `headless-start` 事件记 `mcp_config`、`deny_builtin`、`deny_extra`。`allowed_tools` 里和 deny 重合、或比 deny 的 `Tool(prefix:*)` 更窄的规则（`Bash(curl https://x:*)` 对 `Bash(curl:*)`）不起作用（deny 优先），预览会标 `(also denied: no effect)` 或 `(covered by deny RULE: no effect)`；比 deny 更宽的规则不标。**只管无头**：有窗口的 launch（owner 看着的）不变 |
-| 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane |
+| 拒绝启动 | 这条 lane 在 tmux 里已有 Claude、已有一个无头运行、L2 过期、codex lane、claude 明确说自己没登录（见下面“登录检查”） |
 | 记录 | `<work_dir>/headless/<时间>.json` 和 `.err`；费用追加到 `<work_dir>/usage.jsonl`（`pai round budget` 会算）和 ROUND.json 的 `headless`；没有结果时费用记 `UNKNOWN` |
 | `--resume` | 用 `claude --resume <上次 session>`，发最新 RESTART.md 的续跑消息；只计比上次多出来的费用 |
 | `--timeout` | 默认 7200 秒；必须是大于 0 且不超过 2000000（约 23 天；更大的值在 claude 起来之后才报错）的数（`-1`、`0`、`nan`、`inf` 在开跑前就被拒，退出码 2；一次多条时一条都不开）；超时先对整个进程组发 SIGTERM，`--grace` 秒后再 SIGKILL；Ctrl-C、SIGTERM、SIGHUP 也一样（pai 被 SIGKILL 时拦不住，claude 会继续跑） |
@@ -438,6 +438,18 @@ tmux 运行一次，再通过一个包装器运行一次（`LaunchTmux36`、`Inj
 | worker 环境 | claude 不带调用者的配置：除 launch 自己设的 `PAI_RUN_ID` 和调用者设了的 `PAI_BUILD` 外，没有任何 `PAI_*` 变量，也没有 `VAULT`，所以 worker 里跑的测试或脚本顺着 `PAI_ROUND_HOME`、`PAI_ROUND_CONFIG`、`PAI_CONFIG` 找不到协调者的真实配置和 vault。守卫钩子不需要它们（命令行和 settings 文件里都有），`--detach` 的后台 launcher 仍保留这些变量，只清它起的 claude。PAIR12 起 claude 还会拿到私有的 `PAI_SWARM_HOME=<本次运行的 TMPDIR>/pai-swarm`（worker 里的 pai 绝不用真实的 `~/.cache/pai-swarm`：JEV 用量账本和 worktree 锁）和空的 `XDG_CONFIG_HOME=<本次运行的 TMPDIR>/xdg`（0700），所以它跑的 pai 读不到 `~/.config/pai/round.toml` 和 `config.toml`；两者在运行结束时随 TMPDIR 一起删掉。`HOME` 不变（其他跟随 `XDG_CONFIG_HOME` 的工具，例如 git 的 `~/.config/git/config` 和 gh，也看到空目录）。`PAI_NO_GIT_POINTERS` 是 worker 所在仓库的 Git 目录：它跑的 pai 不跟随这个仓库的 `pai.*` 键（`pai.config`、`pai.roundconfig`、`pai.workbenchhome`，指向 owner 的文件），`pai init` 也拒绝改它们；别的仓库的键照常生效，同一项目的另一个 clone 也算别的仓库。它防误用，不是屏障：worker 可以把它去掉 |
 
 `pai round status` 在 lane 下面显示 `headless: N run(s)、费用、最后退出码`。**只用假 claude 测过**：真的 Claude Code 是否遵守 hook 和上限、续跑时费用怎么报、这个权限模式下能跑哪些命令，要 owner 试。
+
+### 登录检查：启动前先问 `claude auth status`
+
+2026-12-13 有一台机器上 claude 的登录过期了，`pai round launch --headless --detach` 照样启动，几秒后零花费退出。PAIR19 起，启动前先问一次，预览和带 `--write` 都问（输出里的 `sign-in` 行）：
+
+- **`claude auth status` 明确说没登录**（`{"loggedIn": false}`）：拒绝启动，什么都不起，退出码 1，提示 `claude auth login`。多条线（`L1 L2 ... --detach`）**只问一次**，后台各运行不再问；被拒时一条都不起。单条 `--detach` 由它要起的那个运行自己拒绝，文字和退出码相同。
+- **查不出来**（旧版 claude 没有 `auth status`、超时、输出不认识、找不到 claude）：打印 `sign-in  could not be checked (...); starting anyway`，照样启动。问话在 `swarm/round_headless.py` 的 `SIGNIN_TIMEOUT`（5 秒）后放弃。
+- **设了凭据变量**（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_FOUNDRY`；空值不算）：claude 不用 `claude auth login` 也能跑，而 `auth status` 对这些变量什么也不说，所以**不问**，也不会因登录而拒绝。只看变量在不在：值不读、不打印、不记录（输出里只写变量名）。变量有没有效不检查。
+- **这一轮里某条线上一次运行因登录而结束**（`headless` 事件里的 `reason.login`，即 claude 的 `authentication_failed` 标记），而且之后整个轮次没有成功的运行（退出码 0 且不是 failed）：预览多一行 `sign-in  note:`，点出那条线。只是提醒，不拒绝（登录可能已经修好了）；下一次成功运行后就不再出现。
+- claude 自己的回答从不打印、不保存：里面可能有账号信息。
+
+**这不保证什么。** 只挡“claude 明确说没登录”这一种。登录**已过期且不能续**时 `claude auth status` 怎么回答，没有对真的 claude 验证过；它可能在真正发请求之前仍报 `loggedIn: true`。那样的启动照常开始，运行立刻结束，和以前一样；结束报告会写明原因（`login    claude's sign-in on this machine is not valid ...`），下一次预览会带上面的提醒。不要把这个检查理解成“挡住所有过期”。测试只用假 claude，没有跑真的 `claude auth status`。
 
 ### 无头放后台：`--detach` 和 `pai round wait`
 
