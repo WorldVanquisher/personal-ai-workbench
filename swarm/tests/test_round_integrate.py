@@ -709,6 +709,49 @@ class IntegrateWithReviews(RoundFixture):
         self.assertEqual((git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"), git(self.repo, "branch", "-a")),
                          repo_state)
 
+    def test_a_patch_that_cannot_be_read_is_refused_not_a_crash(self):
+        pd = os.path.join(self.ln["alpharev"]["handoff_dir"], "proposals")
+        os.makedirs(os.path.join(pd, "6-folder.patch"))
+        os.symlink("/nonexistent/none.patch", os.path.join(pd, "7-dangling.patch"))
+        self.prop("alpharev", "8-noread.patch", modify("alpha.txt", "alpha-text", "zz"))
+        os.chmod(os.path.join(pd, "8-noread.patch"), 0)
+        try:
+            rep = self.run_it(with_reviews=True)
+        finally:
+            os.chmod(os.path.join(pd, "8-noread.patch"), 0o644)
+        by = self.by(rep)
+        for n in ("6-folder", "7-dangling"):
+            self.assertEqual(by["alpha-review-" + n]["result"], "REFUSED", n)
+        if os.geteuid() != 0:
+            self.assertEqual(by["alpha-review-8-noread"]["result"], "REFUSED")
+        self.assertEqual(by["alpha-review-1-fix"]["result"], "ok")
+        self.assertEqual(by["delta-lane"]["result"], "ok")
+        text = ri.render(self.r, rep)
+        self.assertIn("REFUSED，没有打；拒绝原因：", text)
+        self.assertNotIn("2-empty`：REFUSED，没有打；拒绝原因：empty；碰到", text)
+
+    def test_a_removed_line_that_looks_like_a_header_is_content_not_a_path(self):
+        d = os.path.join(self.tmp, "x.patch")
+        body = "diff --git a/alpha.txt b/alpha.txt\n--- a/alpha.txt\n+++ b/alpha.txt\n@@ -1,2 +1,2 @@\n--- ../x\n+new\n keep\n"
+        with open(d, "w") as f:
+            f.write(body)
+        self.assertIsNone(ri.review_patch_problem(d))
+        with open(d, "w") as f:  # a real second file header after that hunk still counts
+            f.write(body + "diff --git a/../y b/../y\n--- a/../y\n+++ b/../y\n@@ -1 +1 @@\n-a\n+b\n")
+        self.assertIn("outside the repository", ri.review_patch_problem(d))
+
+    def test_review_patches_go_in_in_number_order(self):
+        for n in ("10-b", "2-a"):
+            self.prop("deltarev", n + ".patch", modify("delta.txt", "delta-text", n))
+        names = [p["name"] for p in self.run_it(with_reviews=True)["patches"] if p["name"].startswith("delta-review")]
+        self.assertEqual(names, ["delta-review-2-a", "delta-review-10-b"])
+
+    def test_a_review_that_says_there_is_no_blocker_gets_no_reminder(self):
+        for text in ("结论：blocker 0 条，major 1 条", "Blockers: none", "no blockers found", "0 blockers, 2 major", "没有 blocker"):
+            self.assertFalse(ri.mentions_blocker(text), text)
+        for text in ("结论：blocker 1 条", "## Blockers\n- B1: x", "10 blockers", "blocker：2", "有阻塞"):
+            self.assertTrue(ri.mentions_blocker(text), text)
+
     def test_cli_flag_and_the_note(self):
         code, out, err = self.run_round("integrate", self.path, "--plan", "--order", ",".join(self.LANES), "--with-reviews", "--write")
         self.assertEqual(code, 1, out + err)  # refused and conflicting review patches count

@@ -979,7 +979,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--with-reviews] [--resolutions FILE] [--test] [--write]
 ```
 
 这是对 merge 的一次演练，在一份临时副本上进行，绝不在分支上。它只从
@@ -992,6 +992,12 @@ pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2
    - 对于 seal 时没有它的 lane，用它 worktree 的 `git diff BASE` 加上未跟踪的文件。
      这是只读的，报告会把它标为 `worktree (… has no cumulative.patch)`；
 2. 提议默认**不打**：它们没有被批准。加 `--proposals all` 才按 lane 打所有 `proposals/*.patch`。两种情况输出和 INTEGRATION.md 都逐个写明打了或没打（INTEGRATION.json 里是 `proposals_not_applied`）。
+3. `--with-reviews`（默认关，关着时输出不变）：在每条线自己的补丁之后、下一条线之前，打上它的**复核线**的 `proposals/*.patch`。
+   线 `X` 的复核线就是同一轮里名字正好是 `Xrev` 的线，不猜别的名字。没有 `Xrev` 线、`Xrev` 没有 `DONE`、`Xrev` 没有补丁，各写一行，不算错。
+   每个复核补丁单独一行：能不能打上、碰到哪些文件、之前哪些补丁碰过同样的文件、和谁冲突。空的、二进制的、重命名或复制的、
+   符号链接的、路径跑到仓库外的补丁标 `REFUSED` 并写原因（和冲突一起算，退出码 1），其余照常继续。复核线的 `REVIEW.md`
+   里提到 blocker 时，计划里写一行"先读 REVIEW.md"，命令本身不下结论。复核线已 `DONE` 时，`--proposals all` 不会把它的补丁再打一遍。
+   INTEGRATION.json 里是 `with_reviews`，INTEGRATION.md 里有一节。
 
 **怎么应用**：
 - `git archive BASE` 进入 `<work_root>/integrate/<time>-<random>/tree`，旁边还有一份原样的

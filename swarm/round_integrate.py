@@ -144,7 +144,11 @@ def lane_patch(r, ln, scratch):
 def touched(patch_path):
     """Paths a patch touches (git or plain unified diff headers)."""
     out = set()
-    with open(patch_path, encoding="utf-8", errors="replace") as f:
+    try:
+        f = open(patch_path, encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with f:
         for line in f:
             m = re.match(r"^diff --git a/(\S+) b/(\S+)", line)
             if m:
@@ -722,13 +726,30 @@ def proposal_patches(r, order):
     for n in order:
         pdir = os.path.join(rnd.lane(r, n).get("handoff_dir") or "", "proposals")
         for p in sorted(glob.glob(os.path.join(glob.escape(pdir), "*.patch"))):
+            try:
+                digest = rnd.sha256_file(p)
+            except OSError:  # a folder, a dangling link, a file nobody can read: listed, not a crash
+                digest = "-" * 64
             out.append({"lane": n, "kind": "proposal", "name": "%s-%s" % (n, os.path.basename(p)[:-6]),
-                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": rnd.sha256_file(p)})
+                        "source": "proposals/" + os.path.basename(p), "path": p, "sha256": digest})
     return out
 
 
 REVIEW_SUFFIX = "rev"  # the reviewer of lane X is the lane named exactly X + "rev", in the same round
 BLOCKER_RE = re.compile(r"blocker|阻塞", re.I)
+# "0 blockers", "no blocker", "blocker: 0", "没有 blocker": the word is there but the review says there are none
+BLOCKER_NONE_RE = re.compile(r"(?:\b0|零|没有|无|\bno|\bnone)\s*(?:条|个|处)?\s*\W{0,2}\s*(?:blockers?|阻塞)|"
+                             r"(?:blockers?|阻塞)\W{0,8}(?:\b0\b|零|无|none\b)", re.I)
+
+
+def mentions_blocker(text):
+    """A line of the review that names a blocker and does not say there are none. When in doubt: yes (it is only a reminder)."""
+    return any(BLOCKER_RE.search(l) and not BLOCKER_NONE_RE.search(l) for l in text.splitlines())
+
+
+def natural_key(path):
+    """1.patch, 2.patch, 10.patch in that order (a plain sort puts 10 before 2)."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", os.path.basename(path))]
 
 
 def reviewer_of(r, name):
@@ -742,6 +763,8 @@ def reviewer_of(r, name):
 
 def review_patch_problem(path):
     """Why a review patch is refused (a sentence), or None. Looks only at the text: nothing is applied here."""
+    if not os.path.isfile(path):
+        return "not a readable file (a folder, or a link to nothing)"
     try:
         size = os.path.getsize(path)
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -759,7 +782,25 @@ def review_patch_problem(path):
         return "rename or copy (%s): not applied, a rename cannot be told from a delete plus an add here" % m.group(1)
     if re.search(r"^(new|old) file mode 120000", text, re.M) or re.search(r"^index \S+ 120000", text, re.M):
         return "symbolic link in the patch"
+    old = new = 0  # lines still to come in the current hunk: a removed "-- ../x" line is content, not a file header
     for line in text.splitlines():
+        if line.startswith("diff --git "):
+            old = new = 0
+        elif old > 0 or new > 0:
+            c = line[:1]
+            if c == "+":
+                new -= 1
+            elif c == "-":
+                old -= 1
+            elif c != "\\":
+                old -= 1
+                new -= 1
+            continue
+        h = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+        if h:
+            old = 1 if h.group(1) is None else int(h.group(1))
+            new = 1 if h.group(2) is None else int(h.group(2))
+            continue
         m = re.match(r"^(?:diff --git (\S+) (\S+)|--- (\S+)|\+\+\+ (\S+))", line)
         if not m:
             continue
@@ -785,12 +826,16 @@ def review_items(r, name, log):
         return [], entry
     hd = rv.get("handoff_dir") or ""
     entry["reviewer"] = rv["name"]
+    if not hd:  # never look in the current folder instead
+        entry["state"] = "%s has no handoff folder in ROUND.json, nothing applied" % rv["name"]
+        log("  review    %-10s %s" % (name, entry["state"]))
+        return [], entry
     for cand in [hd] + checkpoints(hd)[:1]:
         md = os.path.join(cand, "REVIEW.md")
         if os.path.isfile(md):
             try:
                 with open(md, encoding="utf-8", errors="replace") as f:
-                    has = bool(BLOCKER_RE.search(f.read()))
+                    has = mentions_blocker(f.read())
             except OSError:
                 has = False
             entry["review_md"] = {"path": md, "mentions_blocker": has}
@@ -799,7 +844,7 @@ def review_items(r, name, log):
         entry["state"] = "%s has no DONE: its review is not final, nothing applied" % rv["name"]
         log("  review    %-10s %s" % (name, entry["state"]))
         return [], entry
-    found = sorted(glob.glob(os.path.join(glob.escape(hd), "proposals", "*.patch")))
+    found = sorted(glob.glob(os.path.join(glob.escape(hd), "proposals", "*.patch")), key=natural_key)
     if not found:
         entry["state"] = "%s is DONE and has no proposals/*.patch" % rv["name"]
     else:
@@ -808,8 +853,13 @@ def review_items(r, name, log):
     items = []
     for p in found:
         it = {"lane": rv["name"], "reviews": name, "kind": "review", "name": "%s-review-%s" % (name, os.path.basename(p)[:-6]),
-              "source": "%s/proposals/%s" % (rv["name"], os.path.basename(p)), "path": p, "sha256": rnd.sha256_file(p)}
+              "source": "%s/proposals/%s" % (rv["name"], os.path.basename(p)), "path": p, "sha256": "-" * 64}
         why = review_patch_problem(p)
+        if why is None:
+            try:
+                it["sha256"] = rnd.sha256_file(p)
+            except OSError as e:  # unreadable after all: refused, never a crash
+                why = "cannot be read (%s)" % e.strerror
         if why:
             it["refused"] = why
         items.append(it)
@@ -951,13 +1001,13 @@ def render(r, rep):
             if md and md.get("mentions_blocker"):
                 L.append("  - 先读 REVIEW.md（里面提到了 blocker；这条命令不替人判断能不能合）：`%s`" % c(md["path"]))
             for p in rep["patches"]:
-                if p.get("kind") == "review" and p.get("reviews") == e["lane"]:
+                if p.get("kind") == "review" and p.get("reviews") == e["lane"] and p["result"] == "REFUSED":
+                    L.append("  - `%s`：REFUSED，没有打；拒绝原因：%s" % (c(p["name"]), c(p.get("detail") or "")))
+                elif p.get("kind") == "review" and p.get("reviews") == e["lane"]:
                     L.append("  - `%s`：%s；碰到：%s；%s" % (c(p["name"]), c(p["result"]), c("、".join(p.get("paths") or []) or "（无）"),
                              "和 %s 冲突" % c("、".join(p["conflicts_with"]) or "合并副本现有内容") if p.get("conflicts_with") is not None
                              and not p["result"].startswith("ok") else "同一文件也被 %s 改过" % c("、".join(p["overlaps"]))
                              if p.get("overlaps") else "没有别的补丁碰这些文件"))
-                    if p["result"] == "REFUSED":
-                        L.append("    - 拒绝原因：%s" % c(p.get("detail") or ""))
     L += ["", "## 冲突（%d）" % len(rep["conflicts"]), ""]
     L += ["- **%s**：%s%s" % (x["patch"], "、".join(x["files"]) or "（整份没打上）", "；" + c(x["detail"]) if x.get("detail") else "")
           for x in rep["conflicts"]] or ["（没有）"]

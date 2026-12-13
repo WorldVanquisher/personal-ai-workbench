@@ -1324,7 +1324,7 @@ views:
 ## pai round integrate
 
 ```
-pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--resolutions FILE] [--test] [--write]
+pai round integrate [ROUND.json | --round-file ROUND.json] --plan [--order L1,L2,...] [--proposals none|all] [--with-reviews] [--resolutions FILE] [--test] [--write]
 ```
 
 This is a rehearsal of the merge, on a scratch copy and never on a branch. It reads only from the
@@ -1339,6 +1339,16 @@ rule PRM-D12 = A gives `core,docs,round,prompts`):
 2. proposals are **not** applied by default: nobody has approved them. `--proposals all` then applies every lane's
    `proposals/*.patch`, lane by lane. Either way the output and INTEGRATION.md name each one, applied or not
    (`proposals_not_applied` in INTEGRATION.json).
+3. `--with-reviews` (off by default; without it the output is unchanged): right after each lane's own patch, and
+   before the next lane, the `proposals/*.patch` of that lane's **review lane** go in. The review lane of `X` is the
+   lane named exactly `Xrev` in the same round; nothing else is guessed. Each case is one plan line, not an error:
+   no `Xrev` lane, `Xrev` has no `DONE`, or `Xrev` has no patch. Every review patch has its own line: whether it
+   applies, the files it touches, the earlier patches that touch the same files, and who it conflicts with. A patch
+   that is empty, binary, a rename or copy, a symbolic link, or has a path outside the repository is `REFUSED`
+   with the reason (counted with the conflicts, exit 1) and the rest goes on. If the review lane's `REVIEW.md`
+   mentions a blocker, the plan says "read it first"; the command draws no conclusion from it. A DONE review
+   lane's patches are not applied a second time by `--proposals all`. The report has `with_reviews` in
+   INTEGRATION.json and a section in INTEGRATION.md.
 
 **How it is applied**:
 - `git archive BASE` goes into `<work_root>/integrate/<time>-<random>/tree`, plus a pristine
