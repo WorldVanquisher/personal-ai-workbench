@@ -103,9 +103,33 @@ def commit_message(handoff, n):
         return f.read().strip("\n")
 
 
+_ESC = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def git_unquote(body):
+    """The text inside a C-quoted name git prints for a path with unusual bytes (octal escapes for non-ASCII)."""
+    out, i = bytearray(), 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            if re.match(r"[0-3][0-7]{2}", body[i + 1:i + 4]):
+                out.append(int(body[i + 1:i + 4], 8))
+                i += 4
+                continue
+            if body[i + 1] in _ESC:
+                out.append(_ESC[body[i + 1]])
+                i += 2
+                continue
+        out += c.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
+
+
 def unsafe_name(name):
     """Why a path in a patch header must not be applied, or None."""
-    name = name.strip().split("\t")[0].strip('"')
+    name = name.strip().split("\t")[0]
+    name = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda m: git_unquote(m.group(1)), name)  # "a/\303\251.md" is a/\u00e9.md
     if name in ("/dev/null", ""):
         return None
     if name.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", name) or "\\" in name:
@@ -116,10 +140,26 @@ def unsafe_name(name):
 
 
 def check_patch_paths(n, path):
-    """Refuse a patch that could write outside the copy (absolute path, `..`) or create a symlink."""
+    """Refuse a patch that could write outside the copy (absolute path, `..`) or create a symlink. Only header lines
+    are read: the lines of a hunk are skipped by their counts (a removed line `-- see ../x` is not a file name)."""
+    old = new = 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.rstrip("\n")
+            if old > 0 or new > 0:
+                c = line[:1]
+                if c in (" ", ""):
+                    old, new = old - 1, new - 1
+                    continue
+                if c in ("-", "+", "\\"):
+                    old, new = old - (c == "-"), new - (c == "+")
+                    continue
+                old = new = 0  # not a hunk line: the counts were wrong, read it as a header
+            h = HUNK.match(line)
+            if h:
+                old = int(h.group(1)) if h.group(1) is not None else 1
+                new = int(h.group(2)) if h.group(2) is not None else 1
+                continue
             if BAD_MODE.match(line):
                 raise refuse("patch %d creates or changes a symlink (mode 120000): a symlink in the input could lead outside it" % n)
             m = NAME_LINE.match(line)
@@ -229,22 +269,32 @@ def spec_block(r, ln):
         return None
     with open(note, encoding="utf-8") as f:
         lines = f.read().split("\n")
-    pat = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(ln["name"]))
-    heads, fenced, fence = [], {}, False  # a note written by `pai round new --prompt` keeps each block in a ```text fence
+    heads, outer, mode, first = [], {}, None, False  # outer[i]: heading i is the first line of a ```text block
     for i, line in enumerate(lines):
-        if line.startswith("```"):
-            fence = not fence
-        elif line.startswith("# "):
+        if re.match(r"^```text\s*$", line) and mode is None:
+            mode, first = "text", True  # a block written by `pai round new --prompt`: only its first line is a heading
+        elif line.startswith("```"):
+            mode = None if mode else "code"  # a code block inside a lane's text: its `# comment` lines are not headings
+            first = False
+        elif line.startswith("# ") and (mode is None or (mode == "text" and first)):
             heads.append(i)
-            fenced[i] = fence
-    cands = [(m.start(), i) for i in heads for m in [pat.search(lines[i])] if m]  # the lane's own heading names it first
+            outer[i] = mode == "text"
+        if line.strip() and not re.match(r"^```text\s*$", line):
+            first = False
+    others = [re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(l["name"])) for l in r["lanes"] if l["name"] != ln["name"]]
+    pat = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(ln["name"]))
+    # the lane's own heading: names it, and (before one that names it among others, like a review lane's) names no other lane
+    cands = [(any(o.search(lines[i]) for o in others), m.start(), i) for i in heads for m in [pat.search(lines[i])] if m]
     if not cands:
         return None
-    start = min(cands)[1]
+    start = min(cands)[2]
     end = len(lines)
     for j in range(start + 1, len(lines)):
-        if lines[j].startswith("# ") or (fenced[start] and lines[j].startswith("```")):
+        if outer[start] and lines[j].startswith("```"):
             end = j
+            break
+        if not outer[start] and j in outer:
+            end = j - 1 if outer[j] and lines[j - 1].startswith("```text") else j
             break
     text = "\n".join(lines[start:end]).rstrip("\n") + "\n"
     return round_prompt.fill(text, round_prompt.lane_values(r, ln), set())

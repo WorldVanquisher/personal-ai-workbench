@@ -263,6 +263,42 @@ class ReviewInput(RoundFixture):
             os.remove(os.path.join(self.h, "patches", "3.patch"))
             self.n = 2
 
+    def test_a_non_ascii_file_name_and_a_hunk_line_like_a_header_are_not_refused(self):
+        self.patch({"docs/caf\u00e9.md": "x\n", "docs/q.sql": "-- see ../x\nselect 1;\n"})
+        self.patch({"docs/q.sql": "select 1;\n"})  # the removed line reads `--- see ../x` in the patch
+        self.finish()
+        with open(os.path.join(self.h, "patches", "3.patch"), encoding="utf-8") as f:
+            self.assertIn('"b/docs/caf\\303\\251.md"', f.read())  # git quotes the name: the check must read it
+        with open(os.path.join(self.h, "patches", "4.patch"), encoding="utf-8") as f:
+            self.assertIn("--- see ../x", f.read())
+        self.go()
+        os.chmod(self.target, 0o755)
+        for d, dirs, files in os.walk(self.target):
+            for x in dirs:
+                os.chmod(os.path.join(d, x), 0o755)
+
+    def test_a_header_after_a_hunk_is_still_checked(self):
+        self.paths("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+bye\n"
+                   "diff --git a/../x b/../x\nnew file mode 100644\n--- /dev/null\n+++ b/../x\n@@ -0,0 +1 @@\n+x\n")
+        self.refused("patch 3", "..")
+
+    def spec_of(self, text, lane="alpha"):
+        note = os.path.join(self.tmp, "n.md")
+        with open(note, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.r["prompt"] = {"file": note}
+        return rv.spec_block(self.r, rnd.lane(self.r, lane))
+
+    def test_a_comment_line_in_a_code_block_does_not_end_the_spec(self):
+        plain = "# PAI 线 alpha（x）\n\nrun:\n```bash\n# a comment\nls\n```\nafter the code\n\n# 复核 betarev（review alpha）\nrev\n"
+        self.assertEqual(self.spec_of(plain), plain.split("\n\n# 复核")[0] + "\n")
+        fenced = "```text\n# PAI 线 alpha（x）\nnext:\n# not a heading either\n```\n```text\n# 复核 betarev（review alpha）\nrev\n```\n"
+        self.assertEqual(self.spec_of(fenced), "# PAI 线 alpha（x）\nnext:\n# not a heading either\n")
+
+    def test_the_lane_own_heading_wins_over_a_review_heading_that_names_it_earlier(self):
+        text = "# 复核 betarev（review alpha）\nrev body\n\n# PAI 线 the lane called alpha, written later in the line\nalpha body\n"
+        self.assertEqual(self.spec_of(text), "# PAI 线 the lane called alpha, written later in the line\nalpha body\n")
+
     def test_target_exists(self):
         os.makedirs(self.target)
         with self.assertRaises(rnd.RoundError) as c:

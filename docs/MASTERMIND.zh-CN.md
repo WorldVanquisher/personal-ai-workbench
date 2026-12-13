@@ -195,6 +195,7 @@ Claude Code 在 `~/.claude/projects/<把 / 换成 - 的目录>/memory/` 里为�
 - 汇报"可以验收"之前跑 pai round collect --accept：AUTO-REJECT 的退回给 worker；OWNER 条目要由 owner 看，量可能不小，汇报里按类给数量和验收页路径，仍不超过 10 行。
 - pai round collect 读每个 checkpoint 的 SEAL.json（pai handoff seal 写的；老轮次是 SHA256SUMS）核对封存。collect 和 seal 发现工作目录里有没封存的 HANDOFF.md / NEXT-PR.md 草稿会报 WARNING（--strict 时拒绝）：看到就让 worker 封存，或确认它是废稿。
 - pai round integrate --plan --test 在合并副本上跑项目自己批准的测试检查（项目配置 [review.checks] 的 test：pai init 会从 Makefile、package.json 等探测并写入，改它用 pai init --update --check），不是 PAI 自己的 verify.py。它默认不打任何提议补丁；只有要预览某个提议的效果时才加 --proposals all，输出和 INTEGRATION.md 会写明打了哪些，打进副本不等于批准。
+- pai round review-input LANE REVLANE [--write] 用已完成 lane 的补丁生成复核 lane 的只读输入（tree、lane.diff、提交说明、补丁、提议、spec）：不改 Git 仓库，不放 RESULTS、DECISIONS、evidence 这类 lane 自己的说法；没有 DONE、补丁断档或打不上、结果和 worktree 不一样、input/ 已存在都会拒绝。细节见 ROUND.md。
 
 ## 4. 决策单
 
