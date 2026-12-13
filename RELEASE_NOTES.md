@@ -109,6 +109,18 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   scroll inside their own box), with one added state column in the headless-run table and the state word appended to a
   headless lane's state in the lane table; the page follows the system's light or dark setting, stays read-only, loads
   nothing from outside and keeps its Content-Security-Policy.
+- `pai round web` keeps the folds you opened or closed when you press "refresh": a fold is remembered by its table,
+  lane and column, a lane that is gone loses its record, and the keyboard focus returns to the same summary if it was
+  on one. The state lives only in the page's memory and nothing is written to browser storage; a reload of the page,
+  or crossing the phone/wide breakpoint, resets every fold to the default. `pai round web` shows one line with the
+  5-hour and weekly usage of claude's limits above the headless runs: it is the line `pai round status` prints, built
+  by the same function. The figure comes from logs already on disk, so it can be hours old (the line says when it was
+  read); nothing asks claude for a new one. The line is not shown when there is no reading. `GET /api/round/status`
+  has a new key `quota_text` (the same line as a string, or `null` without a reading); the existing keys are
+  unchanged. ## Sentence to replace in the RELEASE_NOTES.md draft The draft (the "round page on a phone" entry, one
+  line) ends its card sentence with: > The cards are drawn again on every refresh, so a text you opened folds again.
+  Replace it with: > The cards are drawn again on every refresh, and a text you opened stays open, a text you closed
+  stays closed.
 - `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
   whether `DONE` is there, instead of asking for windows and checkpoints they never had. BOARD.md and the notes of
   `pai round status --write-vault` do the same, with new `headless_*` front matter fields. A round without headless lanes
