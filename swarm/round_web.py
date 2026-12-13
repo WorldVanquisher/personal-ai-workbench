@@ -111,7 +111,7 @@ def headless_of(ln, row):
     done = bool(ln.get("handoff_dir")) and os.path.isfile(os.path.join(ln["handoff_dir"], "DONE"))
     return {"running": bool(h.get("running")), "runs": h["runs"], "usd": h["usd"], "unknown_cost_runs": h["unknown_cost_runs"],
             "last_exit": h["last_exit"], "line": round_status.headless_flag(h), "beat": beat, "last": last_run_of(ln),
-            "done": done, "quiet_problem": _t(row.get("quiet_problem")) if h.get("running") else None}
+            "done": done, "hl": round_wait.hl_state(ln)["state"], "quiet_problem": _t(row.get("quiet_problem")) if h.get("running") else None}
 
 
 def shown_state(row, h):

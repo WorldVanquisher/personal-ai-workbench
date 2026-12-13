@@ -24,18 +24,18 @@
     </section>
     <section aria-labelledby="h-lanes">
       <h2 id="h-lanes">Lane <button type="button" id="refresh">刷新状态</button></h2>
-      <div class="table-wrap"><table id="lanes">
-        <thead><tr><th>lane</th><th>状态</th><th>tmux</th><th>worktree</th><th>checkpoint</th><th>queue</th><th>会话名</th><th>分支</th></tr></thead>
-        <tbody></tbody>
+      <div class="table-wrap"><table id="lanes" role="table">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">lane</th><th role="columnheader">状态</th><th role="columnheader">tmux</th><th role="columnheader">worktree</th><th role="columnheader">checkpoint</th><th role="columnheader">queue</th><th role="columnheader">会话名</th><th role="columnheader">分支</th></tr></thead>
+        <tbody role="rowgroup"></tbody>
       </table></div>
       <p class="hint">状态来自 tmux、/proc 和文件，不问模型。信任提示只由你回答。</p>
     </section>
     <section id="headless-section" aria-labelledby="h-hl" hidden>
       <h2 id="h-hl">无头运行（pai round launch --headless）</h2>
       <p id="headless-total" class="hint"></p>
-      <div class="table-wrap"><table id="headless">
-        <thead><tr><th>lane</th><th>现在</th><th>运行次数</th><th>累计花费</th><th>上一次</th><th>被拒的调用</th><th>claude 的原话</th><th>DONE</th></tr></thead>
-        <tbody></tbody>
+      <div class="table-wrap"><table id="headless" role="table">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">lane</th><th role="columnheader">结果</th><th role="columnheader">现在</th><th role="columnheader">运行次数</th><th role="columnheader">累计花费</th><th role="columnheader">上一次</th><th role="columnheader">被拒的调用</th><th role="columnheader">claude 的原话</th><th role="columnheader">DONE</th></tr></thead>
+        <tbody role="rowgroup"></tbody>
       </table></div>
       <p class="hint">和 <code>pai round status</code>、<code>pai round wait</code> 读同一份记录（ROUND.json、心跳文件）。这一页只看：启动、停止、续跑都在终端里。</p>
     </section>
@@ -46,9 +46,9 @@
     </section>
     <section aria-labelledby="h-col">
       <h2 id="h-col">交接核对（最近一次 pai round collect）</h2>
-      <div class="table-wrap"><table id="collect">
-        <thead><tr><th>lane</th><th>checkpoint</th><th>SHA256SUMS</th><th>Items</th><th>JEV</th><th>说明</th></tr></thead>
-        <tbody></tbody>
+      <div class="table-wrap"><table id="collect" role="table">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">lane</th><th role="columnheader">checkpoint</th><th role="columnheader">SHA256SUMS</th><th role="columnheader">Items</th><th role="columnheader">JEV</th><th role="columnheader">说明</th></tr></thead>
+        <tbody role="rowgroup"></tbody>
       </table></div>
     </section>
   </main>

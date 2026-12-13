@@ -21,9 +21,57 @@
   .round-main table { min-width: 34rem; font-size: .85rem; }
   #lanes td:nth-child(2) { min-width: 9rem; }
   #headless { min-width: 64rem; }
-  #headless td:nth-child(2) { min-width: 12rem; }
-  #headless td:nth-child(5), #headless td:nth-child(6) { min-width: 11rem; }
-  #headless td:nth-child(7) { min-width: 20rem; }
+  #headless td:nth-child(3) { min-width: 12rem; }
+  #headless td:nth-child(6), #headless td:nth-child(7) { min-width: 11rem; }
+  #headless td:nth-child(8) { min-width: 20rem; }
   .round-main button { min-height: 2.5rem; min-width: 2.75rem; }
 }
 .round-main td.mono, .round-main td:first-child { overflow-wrap: normal; white-space: nowrap; }
+
+/* how a lane's headless state is said (round.js hlWord): a word, never a colour alone */
+.round-main td.hl-done { color: var(--add); font-weight: 600; }
+.round-main td.hl-no-done { background: var(--signal); color: #161616; font-weight: 700; }
+.round-main td.hl-bad { color: var(--del); font-weight: 700; }
+.round-main td.hl-running { color: var(--add); }
+.round-main td.hl-never { color: var(--muted); }
+.round-main td.state-blocked-on-dialog, .round-main td.state-owner-draft { color: #161616; }
+/* a long text is a <details>: on a wide screen it is open and shows no summary, so the cell looks as it always did */
+details.fold > div { overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (min-width: 641px) { details.fold > summary { display: none; } }
+summary:focus-visible, button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; box-shadow: 0 0 0 5px var(--signal); }
+/* phone: one card per row. The header row stays for screen readers (clipped, not display:none), the cells name themselves by data-label */
+@media (max-width: 640px) {
+  .table-wrap { overflow: visible; }
+  .round-main table, .round-main thead, .round-main tbody { display: block; min-width: 0; width: 100%; }
+  #lanes, #headless, #collect { min-width: 0; }
+  .round-main thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .round-main tbody tr { display: flex; flex-wrap: wrap; column-gap: .75rem; row-gap: .3rem; align-items: flex-start;
+    background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--border-strong); padding: .55rem .65rem; margin-bottom: .6rem; }
+  .round-main tbody tr.attn { border-left-color: var(--del); border-left-width: 6px; }
+  .round-main tbody td { display: block; flex: 0 0 100%; min-width: 0 !important; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; order: 5; }
+  .round-main tbody td::before { content: attr(data-label); display: block; font-size: .75rem; color: var(--muted); font-weight: 400; }
+  .round-main tbody td.has-fold { order: 9; }
+  .round-main tbody td.has-fold::before { content: none; }
+  .round-main tbody td:first-child { flex: 1 1 auto; order: 0; font-size: 1.05rem; font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
+  .round-main tbody td:first-child::before, .round-main tbody td:nth-child(2)::before { content: none; }
+  .round-main tbody td:nth-child(2) { flex: 0 1 auto; max-width: 100%; order: 1; padding: .1rem .4rem; }
+  details.fold > summary { display: list-item; cursor: pointer; padding: .35rem 0; min-height: 2.5rem; color: var(--muted); }
+  details.fold[open] > summary { color: var(--text); }
+  details.fold > div { padding: .25rem 0 .5rem; font-size: .85rem; }
+  /* the lane table: queue and checkpoint right under the name; the headless table: DONE, last result, cost */
+  #lanes td:nth-child(5) { order: 2; } #lanes td:nth-child(6) { order: 3; }
+  #headless td:nth-child(9) { order: 2; } #headless td:nth-child(6) { order: 3; } #headless td:nth-child(5) { order: 4; }
+  #headless td:nth-child(3) { order: 6; } #headless td:nth-child(4) { order: 7; }
+  /* the check table: the SHA256SUMS verdict is its state */
+  #collect td:nth-child(3) { flex: 0 1 auto; order: 1; }
+  #collect td:nth-child(3)::before { content: none; }
+  #collect td:nth-child(2) { order: 2; }
+  .facts dd { margin-left: 0; margin-bottom: .4rem; }
+}
+/* dark: the same variables, the page only (round.css is loaded by no other page) */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="endfield"] { --bg: #121212; --panel: #1c1c1b; --border: #3a3a37; --border-strong: #8f8f8a; --text: #ecece8;
+    --muted: #b4b4ae; --chip: #2e2e2c; --add: #5fd38d; --del: #ff9188; color-scheme: dark; }
+  button:hover:not(:disabled) { background: linear-gradient(-45deg, transparent var(--cut), #444441 0); }
+  .tag.signal { color: #161616; }
+}
