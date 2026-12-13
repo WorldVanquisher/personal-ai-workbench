@@ -1518,3 +1518,11 @@ folder. The command prints this list, and the files of that kind that exist for 
 **Permissions and failure.** The result is built under a temporary name beside the target, made read-only (files 0444,
 or 0555 when executable; folders 0555) and then renamed to `input`; a failure removes the temporary folder, so there is
 no half folder. Exit 1 for a refusal. Standard library only; no network.
+
+## Review lanes from LANES.toml
+
+A lane that sets `review = true` in LANES.toml gets a second lane `<lane>rev` from `pai round new` (keys, generated
+definition, the built-in task book and the refusals are in [LANES.md](LANES.md#review-lanes-review--true)). It is an
+ordinary lane in `status` and `web`. pai does not start it and does not merge its result: after the
+reviewed lane is done, run `pai round review-input LANE LANErev --write` (above) and `pai round launch LANErev`. The
+review lane's own patches (`proposals/*.patch`, for blockers and majors) go through `pai round integrate --with-reviews` as before.

@@ -1144,3 +1144,10 @@ queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条
 
 **权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
 拒绝时退出码 1。只用标准库，不联网。
+
+## LANES.toml 里的复核线
+
+LANES.toml 里某条 lane 写了 `review = true`，`pai round new` 会再建一条 `<lane>rev`（key、生成的定义、内置任务书和拒绝的情形见
+[LANES.zh-CN.md](LANES.zh-CN.md)）。它在 `status` 和 `web` 里是一条普通的 lane。pai 不会自动启动它，也不会
+自动合并它的结果：被复核的 lane 做完后，先运行 `pai round review-input LANE LANErev --write`（见上），再 `pai round launch LANErev`。
+复核线为 blocker 和 major 写的补丁照旧由 `pai round integrate --with-reviews` 处理。
