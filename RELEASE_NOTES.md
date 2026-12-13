@@ -241,6 +241,14 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
 
 ### Fixed
 
+- `pai round integrate --with-reviews` now gives the "read it first" line for a `REVIEW.md` that counts the other way
+  round (`1 blocker, 0 major`); the 0 of the next count was taken for "no blockers".
+- `pai round pause` / `resume` and the budget pause list a headless lane that ended cleanly with `DONE` as "accept"
+  (`pai round collect --accept --lane X`), not as "restart" with a launch command; its row in the pause summary is
+  "finished". A lane that never started in a headless round still gets the interactive launch command (not changed).
+- The `USED UP ... continue with:` command and the `wait` lines that `pai round launch --headless` prints quote the
+  round path (the real vault folder is `Agent Inbox`, with a space).
+- `pai round brief` and `report` no longer say a headless lane has no `DONE` when it has and only a later run failed.
 - A remote URL's user name, password or token is removed also when it contains characters such as `@`. <!-- e20f268 -->
 - `pai round pause --now` no longer ends an idle session whose lane has an item in progress in its queue; a lane that was
   sent a message after its newest checkpoint was sealed is sent the stop request too; of two overlapping
