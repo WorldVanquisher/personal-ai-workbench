@@ -134,6 +134,27 @@ class Signin(L2Fixture):
         self.assertRegex(out, r"sign-in .*could not be checked.*(timed out|timeout)")
         self.assertEqual(len(self.log_of("calls.jsonl")), 1)
 
+    def test_signed_in_with_a_failing_exit_code_is_not_taken_for_signed_in(self):
+        self.behave(auth={"out": json.dumps({"loggedIn": True}), "exit": 1})
+        code, out, err = self.go()
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, r"sign-in .*could not be checked")
+
+    def test_a_timeout_is_not_held_up_by_a_grandchild_that_keeps_the_pipe(self):
+        prog = os.path.join(self.fake, "claude-daemon")
+        with open(prog, "w") as f:  # leaves the process group (setsid) and holds stdout for 4 s
+            f.write("#!%s\nimport os, time\nif os.fork() == 0:\n    os.setsid()\n    time.sleep(4)\n    os._exit(0)\ntime.sleep(30)\n"
+                    % sys.executable)
+        os.chmod(prog, 0o755)
+        with mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": prog}), mock.patch.object(round_headless, "SIGNIN_TIMEOUT", 0.3):
+            t = time.time()
+            state, why = round_headless.signin_state(os.environ)
+            took = time.time() - t
+        self.assertEqual(state, "unknown")
+        self.assertRegex(why, "timed out")
+        self.assertLess(took, 3.0, "the check must give up after its timeout, not when the last holder of the pipe is gone")
+        time.sleep(4)  # the grandchild ends by itself
+
     def test_a_missing_claude_only_warns_here_and_the_old_refusal_stays_elsewhere(self):
         with mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": os.path.join(self.tmp, "nonexistent", "claude")}):
             state, why = round_headless.signin_state(os.environ)

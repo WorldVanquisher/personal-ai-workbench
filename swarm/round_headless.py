@@ -1020,7 +1020,12 @@ def signin_state(environ):
         out, _ = p.communicate(timeout=SIGNIN_TIMEOUT)
     except subprocess.TimeoutExpired:
         _kill_group(p.pid)
-        p.communicate()
+        try:
+            p.communicate(timeout=1.0)
+        except subprocess.TimeoutExpired:  # a grandchild that left the group still holds the pipes: do not wait for it
+            for pipe in (p.stdout, p.stderr):
+                pipe.close()
+            p.wait()
         return "unknown", "`claude auth status` timed out after %g s" % SIGNIN_TIMEOUT
     try:
         auth = json.loads(out.decode("utf-8", errors="replace")) if out.strip() else None
