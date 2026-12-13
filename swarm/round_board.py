@@ -240,7 +240,8 @@ def hl_steps(name, st):
         return "%s：claude 登录失效（退出码 %s%s）：由 owner 重新登录，再 `pai round launch %s --headless` 预览重跑" % (
             name, st["exit"], "，" + st["reason"] if st["reason"] else "", name)
     if st["state"] == "failed":
-        return "%s：无头运行退出码 %s，没有 DONE：`pai round wait %s` 看原因" % (name, st["exit"], name)
+        return "%s：无头运行退出码 %s，%s：`pai round wait %s` 看原因" % (
+            name, st["exit"], "DONE 在（更早的一次留下的），但最近一次运行失败" if st["done"] else "没有 DONE", name)
     if st["state"] == "no-done":
         return "%s：无头运行退出码 0 但没有 DONE：`pai round wait %s` 看交接缺什么" % (name, name)
     if st["state"] == "killed":

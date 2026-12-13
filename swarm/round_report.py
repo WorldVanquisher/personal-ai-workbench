@@ -105,7 +105,7 @@ def hl_todo(hl):
     if n.get("login"):
         out.append("sign in to claude again, then relaunch %s" % _some(n["login"], 3))
     if n.get("failed") or n.get("killed") or n.get("no-done"):
-        out.append("read what ended without DONE: pai round wait %s" % _some(n.get("failed", []) + n.get("killed", []) + n.get("no-done", []), 3))
+        out.append("read what did not end cleanly with DONE: pai round wait %s" % _some(n.get("failed", []) + n.get("killed", []) + n.get("no-done", []), 3))
     if n.get("running"):
         out.append("wait for %s (pai round wait)" % _some(n["running"], 3))
     if n.get("never"):

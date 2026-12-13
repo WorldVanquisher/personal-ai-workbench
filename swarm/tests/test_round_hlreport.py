@@ -138,6 +138,20 @@ class Commands(Headless):
         self.assertIn("nodone：无头运行退出码 0 但没有 DONE", out)
         self.assertIn("累计花费 1.8750 USD，另有 1 次运行花费未知", out)
 
+    def test_a_lane_that_handed_in_and_then_failed_a_rerun_is_not_said_to_lack_DONE(self):
+        # okdone ran well and has DONE (setUp); the owner started it again and that run exited 1: DONE is still there
+        self.run_("okdone", 1, 0.125)
+        self.save()
+        for argv in (("brief",), ("report", "--short")):
+            code, out = self.cmd(*argv)
+            self.assertEqual(code, 0, out)
+            for line in out.splitlines():
+                if "okdone" in line and "退出码 1" in line:
+                    self.assertNotIn("没有 DONE", line)
+        code, out = self.cmd("report", "--short")
+        self.assertIn("okdone: headless exit 1, 0.1250 USD, DONE there", out)
+        self.assertNotRegex(out, r"without DONE: pai round wait [^\n]*okdone")
+
     def test_budget_total_is_unchanged_and_has_no_made_up_per_item_figure(self):
         code, out = self.cmd("budget", "--no-write", "--remaining", "5")
         self.assertEqual(code, 0, out)
