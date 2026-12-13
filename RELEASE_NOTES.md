@@ -77,6 +77,13 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   <!-- a84c2c5 4c9b8a2 f95401c b6e77a9 -->
 - When claude ends a headless run with an error, the report quotes what it said (masked, one line), and an expired
   sign-in is named as such, with the command that fixes it. Before, such a run read `exit 1, success`.
+- `pai round launch --headless` asks `claude auth status` before it starts anything (preview and `--write`; a batch asks
+  once). If claude says in so many words that it is not signed in, nothing starts, the exit code is 1 and the line names
+  `claude auth login`. If the question cannot be answered (no such subcommand, a timeout of 5 s, an output it does not
+  know) it only warns and starts. A set `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or similar variable is looked at by
+  name only and is never refused; the preview also notes a lane whose last run ended on the sign-in. It has been tried
+  with a stand-in claude only: how the real `claude auth status` answers for a login that has expired and cannot be
+  renewed is not known, so this does not stop every expired login.
 - A headless run counts the tool calls claude was refused, by who refused them (the guard, claude's permission layer, its
   classifier, its built-in safety check). `pai round wait --refusals` lists them and `--full` shows whole commands;
   credentials are masked by pattern, so read the list before you share it. <!-- 6f075f3 88e277b 0bd677c -->
