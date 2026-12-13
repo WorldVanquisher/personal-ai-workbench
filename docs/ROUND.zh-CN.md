@@ -345,7 +345,7 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   文件夹里（worktree、仓库和任何人的全局设置里都不放任何东西）。它包含针对 git/gh 写操作的 `permissions.deny`，以及
   `swarm/guard.py` 的 PreToolUse hook（经由 `swarm/round_guard.py`）：不做 git/gh 写操作，不碰 `.git`，除了这条 lane 的 handoff 和 work 文件夹以及 /tmp 之外不在 worktree 之外写入，并且对于在 LANES.toml 里有 scope 的 lane，不在 worktree 里
   `scope.write` + `scope.append_only` 之外写入。`--no-guard` 不带它启动。`pai round status` 根据正在运行的进程自己的
-  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，而不是脚本在内部做了什么。真正的 Claude
+  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，拒绝信息会写出是哪个脚本的哪一行；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 64 KiB、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、通过变量或通配符运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
   Code 是否遵守它，由 mastermind 在一次真实运行中检查。
   写目标检查（`swarm/guard.py`）读什么：写目标必须是字面路径，只有一个例外。变量在确定它装的是什么时按它的值算：只赋值一次，由顶层自己的一句赋值
   （`W=/abs/dir; cp a $W/x`，或 `export W=/abs/dir`；不在 `&&`、`||`、`|`、`&` 之后，不在 `( )`、`{ }`、`if`、`for`、函数里），值是字面绝对路径
