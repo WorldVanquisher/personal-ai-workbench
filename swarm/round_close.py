@@ -155,6 +155,9 @@ def apply(r, items, log):
     if left:
         log("  ROUND.json stays open: %d lane worktree(s) remain (%s)" % (len(left), ", ".join(left)))
         return removed, None
+    if r.get("status") == "closed":  # closing again changes nothing: the first close time and archive stay
+        log("  already closed at %s; nothing written" % r.get("closed", "an unknown time"))
+        return removed, None
     stamp = rnd.now()
     r["status"], r["closed"] = "closed", stamp
     archive = os.path.join(r["state_dir"], "archive", "ROUND-%s.json" % stamp.replace(":", ""))
