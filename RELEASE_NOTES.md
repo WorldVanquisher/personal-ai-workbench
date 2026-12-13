@@ -1,10 +1,11 @@
 # pai release notes
 
-## 1.0.2 (draft, not released)
+## 1.1.0 (released 2026-12-13; tag v1.1.0)
 
-Pausing a round, headless lanes that run in the background and can be waited for, a spending line that pauses the round,
-a stricter guard for round lanes, review notes that can be taken back, a warning for lanes that may write one file,
-helper commands, and a number of fixes. There are no files to migrate, but headless runs and the guard behave differently
+Pausing a round, headless lanes that run in the background and can be waited for, a review in one command, claude's
+usage limits in `pai round status`, a summary of a night's rounds, a spending line that pauses the round, a stricter
+guard for round lanes, review notes that can be taken back, a warning for lanes that may write one file, helper
+commands, and a number of fixes. There are no files to migrate, but headless runs and the guard behave differently
 from 1.0.0: read "Upgrading from 1.0.0" below.
 <!-- The commit numbers in these comments are commits of pull request 18, which reached main as one squash commit. -->
 
@@ -374,18 +375,18 @@ those lines first. It also does not know the `pause` key of `ROUND.json`: a roun
 - `swarm/squash_base.py` matches identical trees only: when main had moved before the squash merge, it usually finds
   no pair and offers no command.
 
-## 1.0.1 (draft, not released)
+### Also in 1.1.0: the 1.0.1 draft, never released on its own
 
 Small additions and one fix after 1.0.0. There is nothing to migrate.
 
-### New
+#### New
 
 - `pai round status` flags each lane that has review notes no step has used yet, with their number and the
   `pai agents notes draft` command for this round's folder; `--json` gives the number as `notes_open`. <!-- c56948f -->
 - When a lane has open review notes, `pai round next LANE` says on stderr how many and gives the same command. The notes
   are not added to the message, and nothing is blocked. <!-- adfafac -->
 
-### Fixed
+#### Fixed
 
 - `pai round route --jev` wrote each request's usage to `~/.cache/pai-round-jev-usage.jsonl` as well as to the usage
   ledger, even when `PAI_SWARM_HOME` pointed elsewhere. At the default location `pai jev usage` then counted one
@@ -393,7 +394,7 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
   already in the old file are left as they are and are still read at the default location, so earlier requests of this
   kind can still show twice. <!-- 1b001fc -->
 
-### Tests and CI
+#### Tests and CI
 
 - The Debian userspace job installs git, so the tests under `tests/` that need git also run in one container, as the
   unprivileged user; the Ubuntu, Fedora and Alpine jobs still install python3 only and skip them. No userspace job runs
@@ -403,16 +404,16 @@ Small additions and one fix after 1.0.0. There is nothing to migrate.
 - Two workbench tests no longer write to the user's JEV usage ledger: they name their own ledger, and
   `tools/strict_unittest.py` gives every run a temporary `PAI_SWARM_HOME`. <!-- 22e32b2 -->
 
-### Documentation
+#### Documentation
 
 - A held-out evaluation of the `pai round` acceptance checker, in English and Chinese, with its derived data and a
   script that recomputes its numbers from that data: `docs/benchmarks/acceptance-checker-holdout.md`. <!-- 994d7ee -->
 
-### Known limitations
+#### Known limitations
 
 - Review notes are still only shown: nothing attaches them to a message by itself, and an open note blocks nothing.
 
-## 1.0.0
+## 1.0.0 (released 2026-12-03; tag v1.0.0 at ee2c250)
 
 1.0.0 sets a project up with one `pai init`, installs a manual that lets a mastermind session open and drive a round
 itself, shows the owner what agents will read and what they propose to change, adds acceptance checks for checkpoints,
