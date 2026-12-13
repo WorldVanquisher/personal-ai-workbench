@@ -380,7 +380,7 @@ class ReviewGaps(Repo):
         shutil.copy(os.path.join(self.repo, "calc.py"), orig)
         cmd = "sh -c 'if cmp -s calc.py %s; then python3 -m unittest {modules}; else sleep 60; fi'" % orig
         started = time.time()
-        _, res = self.check(base, "--mutate", "calc.py", "--test-cmd", cmd, "--timeout", "4", "--max-mutants", "2")
+        _, res = self.check(base, "--mutate", "calc.py", "--test-cmd", cmd, "--timeout", "3", "--max-mutants", "2")
         self.assertLess(time.time() - started, 40)
         self.assertEqual(sorted(m["outcome"] for m in res[0]["mutants"]), ["timeout", "timeout"], res)
         self.assertEqual(res[0]["verdict"], "verified", res)

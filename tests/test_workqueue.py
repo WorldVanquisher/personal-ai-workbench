@@ -16,14 +16,26 @@ ITEMS = "\n".join("Q-%03d. Item number %d" % (i, i) for i in range(1, 11)) + "\n
 
 
 class Queue(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # the queue every test starts from is made by `pai queue init` once; each test gets a copy of its two files
+        # (neither holds a path), so the one process start per test that only made it is saved
+        cls.seed = tempfile.mkdtemp(prefix="pai-queue-seed-")
+        cls.addClassCleanup(shutil.rmtree, cls.seed, ignore_errors=True)
+        with open(os.path.join(cls.seed, "items.md"), "w", encoding="utf-8") as f:
+            f.write("# Ten items\n\n" + ITEMS)
+        p = subprocess.run([sys.executable, "-B", PAI, "queue", "init", os.path.join(cls.seed, "work queue.json"), "--from",
+                            os.path.join(cls.seed, "items.md"), "--name", "demo", "--checkpoint", "Q-005", "--checkpoint",
+                            "Q-010", "--write"], capture_output=True, text=True, timeout=60, cwd=cls.seed)
+        if p.returncode:
+            raise AssertionError("queue init failed: " + p.stdout + p.stderr)
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai-queue-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.q = os.path.join(self.tmp, "work queue.json")  # a space in the path on purpose
-        with open(os.path.join(self.tmp, "items.md"), "w", encoding="utf-8") as f:
-            f.write("# Ten items\n\n" + ITEMS)
-        self.ok("queue", "init", self.q, "--from", os.path.join(self.tmp, "items.md"), "--name", "demo",
-                "--checkpoint", "Q-005", "--checkpoint", "Q-010", "--write")
+        for name in ("items.md", "work queue.json"):
+            shutil.copyfile(os.path.join(self.seed, name), os.path.join(self.tmp, name))
 
     def pai(self, *args, session=None):
         env = dict(os.environ)
