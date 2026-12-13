@@ -1169,8 +1169,7 @@ The read-only board in the browser; see `docs/WORKSPACE.md`.
 
 **Headless runs.** When a lane has a headless run (`pai round launch --headless`), the page has a "headless runs" block; a round without one looks
 as before. Such a lane, when it has no tmux window, has the state `headless: running` or `headless: ended` in the lane table instead of a red
-`no-window`; a lane that should have a window and has none stays red (`pai round status` is unchanged). On a phone-width screen the tables
-scroll inside their own box. It reads the same functions as `pai round status` and `pai round wait` (the lane rows of `round_status`, `beat_view`, the newest
+`no-window`; a lane that should have a window and has none stays red (`pai round status` is unchanged). It reads the same functions as `pai round status` and `pai round wait` (the lane rows of `round_status`, `beat_view`, the newest
 `headless` event of ROUND.json) and shows, per lane: running now (since when, time left of `--timeout`, how long ago anything moved, and
 "quiet too long" from `[headless] quiet_after_s`) or not running; the number of runs; the cost so far (runs of unknown cost are counted
 apart, never in the sum); the last run (exit, why it stopped, its cost); the refused calls (guard, permission, classifier, builtin, and the first
@@ -1178,6 +1177,14 @@ reasons); claude's own words when the run ended with an error (`reason`) and, wh
 the lane's `DONE` is there. One line gives the cost of the whole round (as `pai round budget` counts it, with the headless part named) and the `[budget] pause_at_usd` line (or that none is set). The page
 has no button that starts, stops or sends anything. Every text from a file is shown as text (never as HTML) and cut at 1000 characters; a
 damaged or old record costs that field, not the page. `GET /api/round/status` carries the same data as `headless` per lane and for the round.
+
+**On a phone.** At 640 px wide or less, each row of the lane, headless-run and check tables is a card: the lane name and its state on top, then the
+values that matter (for a headless lane: whether `DONE` is there, the last run, the cost), each with its column name; long text (refused calls,
+claude's words, worktree, branch, session name, notes) is folded under a summary you open with a tap, or with Tab and Enter or Space. Wider than
+that nothing changes. A headless lane's state is said in plain words, from the same judgment as `pai round wait` (`hl_state`): "已交" (the run
+ended and `DONE` is there), "⚠ 跑完了，但没有 DONE" (ended, no `DONE`: highlighted, with a red edge on the card), "⚠ 失败", "⚠ 登录失效",
+"⚠ 中途被杀", "在跑", "没开始". `GET /api/round/status` carries that state as `headless.hl`. The page follows the system's light or dark setting.
+It is still read-only, loads nothing from outside and keeps its Content-Security-Policy.
 
 ## Rules of a worktree: `pai rules show` and `pai worktree web --round`
 
