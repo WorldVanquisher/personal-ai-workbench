@@ -14,6 +14,7 @@ import os
 import decide
 import round as rnd
 import round_collect
+import round_wait as hs
 import round_pause
 import round_status as rs
 
@@ -79,20 +80,67 @@ def open_decisions(r):
     return out, sheets
 
 
+def _cfg():
+    try:
+        return rnd.load_config(None)[0]
+    except Exception:  # noqa: BLE001  the report is read from files and must not fail on a config; only the JEV price needs it
+        return {}
+
+
+def hl_line(hl, r, cfg=None):
+    """The one line for the headless lanes: how many in each state, who is not done, what it cost so far."""
+    parts = []
+    for s in hs.HL_ORDER:
+        names = hl["names"].get(s)
+        if names:
+            parts.append("%d %s" % (len(names), hs.HL_WORDS[s]) + ("" if s == "done" else " (%s)" % _some(names, 3)))
+    total, unknown = round_collect.round_total(r, cfg if cfg is not None else _cfg())
+    return "headless: %s; %.4f USD%s%s" % (", ".join(parts), total, " so far" if hl["names"].get("running") else "",
+                                           " + %d run(s) of unknown cost" % unknown if unknown else "")
+
+
+def hl_todo(hl):
+    """What the owner does about the headless lanes that are not done (empty when there are none)."""
+    n, out = hl["names"], []
+    if n.get("login"):
+        out.append("sign in to claude again, then relaunch %s" % _some(n["login"], 3))
+    if n.get("failed") or n.get("killed") or n.get("no-done"):
+        out.append("read what ended without DONE: pai round wait %s" % _some(n.get("failed", []) + n.get("killed", []) + n.get("no-done", []), 3))
+    if n.get("running"):
+        out.append("wait for %s (pai round wait)" % _some(n["running"], 3))
+    if n.get("never"):
+        out.append("not started: %s (pai round launch LANE)" % _some(n["never"], 3))
+    return out
+
+
 def lines(r):
     """The report: at most LIMIT lines."""
     rows = [lane_row(r, ln) for ln in r["lanes"]]
+    hl = hs.hl_summary(r)  # headless lanes: their DONE, last run and lock say more than a queue and a checkpoint they never had
+    if hl["lanes"]:  # in a headless round a lane with nothing at all is "not started", not "no queue; no checkpoint"
+        for ln, x in zip(r["lanes"], rows):
+            if ln["name"] not in hl["lanes"] and hs.hl_bare(ln) and not x["cp"] and not (x["total"] and x["left"] < x["total"]):
+                st = hs.hl_state(ln)
+                hl["lanes"][ln["name"]] = st
+                hl["names"].setdefault(st["state"], []).append(ln["name"])
+    for x in rows:
+        x["hl"] = hl["lanes"].get(x["name"])
     launched = [ln for ln in r["lanes"] if ln.get("events") or ln.get("headless")]
     started = launched or any(x["cp"] or (x["total"] and x["left"] < x["total"]) for x in rows)
-    finished = bool(rows) and all(x["final"] and not x["left"] for x in rows)
+    finished = bool(rows) and all(x["hl"]["state"] == "done" if x["hl"] else x["final"] and not x["left"] for x in rows)
     head = "%s %s (%s), base %s: %s" % (
         r["project"], r["round"], "%d lane(s)" % len(rows), (r.get("base_sha") or "?")[:12],
-        "all lanes sealed final" if finished else "not finished" if started else "prepared, nothing started")
+        ("all lanes done (DONE there)" if hl["lanes"] else "all lanes sealed final") if finished else "not finished" if started else "prepared, nothing started")
     out = [head]
     paused = round_pause.record(r)  # A18: second line, so the cut to LIMIT never drops it
     if paused:
         out.append("PAUSED since %s: nothing new is dispatched" % paused.get("paused_at"))
-    if len(rows) <= 3:
+    if hl["lanes"]:
+        out.append(hl_line(hl, r))
+        plain = [x for x in rows if not x["hl"]]  # a lane that never ran headless: the old line
+        out += [lane_line(x) for x in plain[:2]]
+        out += [hs.hl_text(x["name"], x["hl"]) for x in rows if x["hl"] and x["hl"]["state"] not in ("done", "running", "never")][:3]
+    elif len(rows) <= 3:
         out += [lane_line(x) for x in rows]
     else:
         open_ = [x for x in rows if not (x["final"] and not x["left"] and str(x["sums"]).startswith("ok"))]
@@ -129,11 +177,11 @@ def lines(r):
     if decisions:
         todo.append("answer in %s" % sheets[0] if len(sheets) == 1 else "answer the decision sheets in %s" % r["state_dir"])
     if finished:
-        prs = [os.path.join(ln["handoff_dir"], x["cp"], "NEXT-PR.md") for ln, x in zip(r["lanes"], rows)]
+        prs = [os.path.join(ln["handoff_dir"], *([x["cp"]] if x["cp"] else []), "NEXT-PR.md") for ln, x in zip(r["lanes"], rows)]
         prs = [p for p in prs if os.path.isfile(p)]
         todo.append("review and commit (yours): %s" % (_some(prs, 2) if prs else r["trusted_root"]))
     elif started:
-        todo.append("nothing to accept yet")
+        todo += hl_todo(hl) if hl["lanes"] else ["nothing to accept yet"]
     out.append("you: %s" % ("; ".join(todo) if todo else "nothing"))
     return [_clip(x) for x in out[:LIMIT - 1] + out[-1:]] if len(out) > LIMIT else [_clip(x) for x in out]
 
