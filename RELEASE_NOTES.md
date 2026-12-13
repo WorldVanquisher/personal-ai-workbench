@@ -32,7 +32,13 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   too long"), the runs and cost so far (runs of unknown cost counted apart), the last run's result, the refused calls,
   claude's own words when a run ended with an error and the sign-in hint, and whether `DONE` is there; one line gives the
   cost of the round and the `[budget] pause_at_usd` line. It reads the same functions as `pai round status`, stays
-  read-only, and a round without headless runs looks as before.
+  read-only, and a round without headless runs looks as before. A headless lane without a tmux window is no longer shown
+  as a red `no-window`, and the page can be used on a phone-width screen.
+- `pai round report`, `brief`, `budget`, `close` and `metrics` describe headless lanes by how their last run ended and
+  whether `DONE` is there, instead of asking for windows and checkpoints they never had. A round without headless lanes
+  reads as before.
+- The worker guard refuses `git apply --check` with an option built by the shell (`$X`, `$(...)`, backquotes), which could
+  have turned into `--apply`; a file name in a variable followed by a path still works.
 - `pai agents notes withdraw` appends a withdrawal mark to a review note, `pai agents notes add --replaces` writes a
   corrected note and withdraws the old one, and `pai agents notes add ROUND _round` writes a note on the round as a
   whole. Notes are still never attached to a message by themselves. <!-- 968080e -->
@@ -123,7 +129,7 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
 - **Processes and tmux servers a headless run leaves behind are ended** when it ends, and its private `TMPDIR` is removed.
   <!-- 92e62c0 90757ea -->
 - **`--timeout` and `--grace` refuse values that make no sense** (`--timeout` 0, negative, not finite or above 2000000 s;
-  a negative `--grace`) before anything starts. <!-- 9782071 a2b249e -->
+  a negative or not finite `--grace`) before anything starts. <!-- 9782071 a2b249e -->
 - **The output of a headless run is `<time>.jsonl`**, one event per line, instead of `<time>.json`. Old files are still read.
   <!-- d54a5e7 -->
 - **The guard of round lanes refuses more**: deletes whose target it cannot verify, kills by name, writes through links, shell
@@ -229,8 +235,8 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
 
 ### Known limitations
 
-- The private `XDG_CONFIG_HOME` was tried with a real Claude (Code 2.1.332) on one Linux machine only: sign-in, Git, Go
-  and npm worked. The tests use a stand-in.
+- The private `XDG_CONFIG_HOME` was tried with a real Claude (Code 2.1.332) on one Linux machine only: sign-in, Git
+  and file edits worked, and `go` and `npm` started. The tests use a stand-in.
 - The deny rules for the writing forms of `git apply --check` were checked with a pattern matcher that reads `*` as any
   text, not with a real Claude. The guard refuses the same forms by itself.
 - Pause covers `pai round` on one machine only: `pai paste`, `pai run`, keys you type into tmux and your own timers are

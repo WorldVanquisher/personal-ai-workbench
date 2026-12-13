@@ -587,7 +587,7 @@ pai round wait [LANE ...] [--timeout SECONDS]
   released at once; the file is never created). It waits until every listed lane's run has ended (no lane name: every lane
   whose run is going now; none going: it says so and exits 0; a named lane with no run going is reported at once from its last
   recorded run), polling every half second. For each lane it prints the lines a foreground launch ends with (`ended`, `cost`,
-  `reaped`, `partial`, and after an error `reason` with what claude said and `login` when it is not signed in) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
+  `reaped`, `partial`, and after an error `reason` with what claude said and `login` when its sign-in is not valid) from the run's record in ROUND.json, and whether the lane's handoff folder holds a `DONE` file.
 - Exit codes of `wait`: **0** every run ended well; **1** a run failed (stopped, non-zero exit, no result, `is_error`), has no
   record in ROUND.json, or its cost is `UNKNOWN`; **2** `--timeout` ran out (the runs are left going; the lanes still going are
   named) or the command was wrong (unknown lane, bad `--timeout`). Lanes that had ended are still printed at a timeout.
@@ -889,7 +889,7 @@ pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-wor
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
    the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SEAL.json (or an older SHA256SUMS), and an empty
    queue. The checklist only informs; it decides nothing. A lane that ran headless is asked for what it hands in instead:
-   the run is over (its lock is free), the last run exited 0 and its cost is known, a clean worktree, RESULTS.md, DONE and a
+   the run is over (its lock is free), the last run exited 0 and its cost is known, a clean worktree, RESULTS.md (REVIEW.md for a review lane), DONE and a
    handoff with no gap (the check `pai round wait` makes). A lane whose headless run is going keeps its worktree.
 2. Then it reclaims worktrees using r6-worktrees.sh's rules. The candidates are this round's
    lane worktrees; with `--all-worktrees`, every linked worktree of the round's repository.
@@ -1013,7 +1013,8 @@ per-lane lines become one `headless:` line: how many lanes are done (DONE there)
 (claude said the sign-in is no longer valid), killed, running or not started, with the names of those that are not done, and
 the round's cost as `pai round budget` counts it (`so far` while a run is going; runs of unknown cost are named). Each lane
 that is not done gets a line of its own (exit code, reason), and `you:` says what to do about each (sign in again, read
-`pai round wait LANE`, wait, launch). `all lanes done (DONE there)` replaces `all lanes sealed final` once every lane has DONE.
+`pai round wait LANE`, wait, launch). `all lanes done (DONE there)` replaces `all lanes sealed final` once every lane's last run
+exited 0 and its DONE is there.
 The state of a lane is the one `pai round brief` and `pai round close` use (`swarm/round_wait.py`, `hl_state`).
 
 ## pai round collect
@@ -1124,7 +1125,9 @@ the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft
 The read-only board in the browser; see `docs/WORKSPACE.md`.
 
 **Headless runs.** When a lane has a headless run (`pai round launch --headless`), the page has a "headless runs" block; a round without one looks
-as before. It reads the same functions as `pai round status` and `pai round wait` (the lane rows of `round_status`, `beat_view`, the newest
+as before. Such a lane, when it has no tmux window, has the state `headless: running` or `headless: ended` in the lane table instead of a red
+`no-window`; a lane that should have a window and has none stays red (`pai round status` is unchanged). On a phone-width screen the tables
+scroll inside their own box. It reads the same functions as `pai round status` and `pai round wait` (the lane rows of `round_status`, `beat_view`, the newest
 `headless` event of ROUND.json) and shows, per lane: running now (since when, time left of `--timeout`, how long ago anything moved, and
 "quiet too long" from `[headless] quiet_after_s`) or not running; the number of runs; the cost so far (runs of unknown cost are counted
 apart, never in the sum); the last run (exit, why it stopped, its cost); the refused calls (guard, permission, classifier, builtin, and the first

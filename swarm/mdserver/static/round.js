@@ -54,7 +54,7 @@
         (l.cost_usd === null || l.cost_usd === undefined ? "，花费未知" : "，" + usd(l.cost_usd)) + (l.at ? "，" + l.at : "") : "-", l && l.failed ? "disagrees" : "");
       cell(tr, l && l.refused ? l.refused_total + "（guard " + l.refused.guard + "，permission " + l.refused.permission + "，classifier " + l.refused.classifier +
         (l.refused.builtin ? "，builtin " + l.refused.builtin : "") + "）" + (l.refused.first.length ? "：" + l.refused.first.join(" | ") : "") : "-");
-      cell(tr, l && l.reason ? (l.reason.text || "") + (l.reason.login ? "  登录失效：claude 没有登录，先在终端里 claude auth login，再启动" : "") : "-",
+      cell(tr, l && l.reason ? (l.reason.text || "") + (l.reason.login ? "  claude 的登录已失效：先在终端里 claude auth login，再启动" : "") : "-",
         l && l.reason && l.reason.login ? "disagrees" : "");
       cell(tr, h.done ? "在" : "不在");
       tb.appendChild(tr);
