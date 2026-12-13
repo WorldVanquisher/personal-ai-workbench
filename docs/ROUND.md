@@ -1180,10 +1180,10 @@ damaged or old record costs that field, not the page. `GET /api/round/status` ca
 
 **On a phone.** At 640 px wide or less, each row of the lane, headless-run and check tables is a card: the lane name and its state on top, then the
 values that matter (for a headless lane: whether `DONE` is there, the last run, the cost), each with its column name; long text (refused calls,
-claude's words, worktree, branch, session name, notes) is folded under a summary you open with a tap, or with Tab and Enter or Space. Wider than
-that nothing changes. A headless lane's state is said in plain words, from the same judgment as `pai round wait` (`hl_state`): "已交" (the run
+claude's words, tmux window, worktree, branch, session name, notes) is folded under a summary you open with a tap, or with Tab and Enter or Space. Wider than
+that the tables stay tables (up to 760 px they still scroll inside their own box); the headless-run table has one added state column, and a headless lane's state in the lane table ends with the word below. A headless lane's state is said in plain words, from the same judgment as `pai round wait` (`hl_state`): "已交" (the run
 ended and `DONE` is there), "⚠ 跑完了，但没有 DONE" (ended, no `DONE`: highlighted, with a red edge on the card), "⚠ 失败", "⚠ 登录失效",
-"⚠ 中途被杀", "在跑", "没开始". `GET /api/round/status` carries that state as `headless.hl`. The page follows the system's light or dark setting.
+"⚠ 中途被杀", "在跑", "没开始". `GET /api/round/status` carries that state as `headless.hl`. The page follows the system's light or dark setting. The cards are drawn again on every refresh, so a folded text you opened closes again.
 It is still read-only, loads nothing from outside and keeps its Content-Security-Policy.
 
 ## Rules of a worktree: `pai rules show` and `pai worktree web --round`

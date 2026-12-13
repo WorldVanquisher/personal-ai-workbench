@@ -53,8 +53,8 @@ summary:focus-visible, button:focus-visible { outline: 3px solid var(--text); ou
   .round-main tbody td.has-fold { order: 9; }
   .round-main tbody td.has-fold::before { content: none; }
   .round-main tbody td:first-child { flex: 1 1 auto; order: 0; font-size: 1.05rem; font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
-  .round-main tbody td:first-child::before, .round-main tbody td:nth-child(2)::before { content: none; }
-  .round-main tbody td:nth-child(2) { flex: 0 1 auto; max-width: 100%; order: 1; padding: .1rem .4rem; }
+  .round-main tbody td:first-child::before, #lanes td:nth-child(2)::before, #headless td:nth-child(2)::before { content: none; }
+  #lanes td:nth-child(2), #headless td:nth-child(2) { flex: 0 1 auto; max-width: 100%; order: 1; padding: .1rem .4rem; }
   details.fold > summary { display: list-item; cursor: pointer; padding: .35rem 0; min-height: 2.5rem; color: var(--muted); }
   details.fold[open] > summary { color: var(--text); }
   details.fold > div { padding: .25rem 0 .5rem; font-size: .85rem; }
