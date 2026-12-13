@@ -482,6 +482,9 @@ def budget_main(a, r, out, cfg=None):
             "remaining_usd": a.remaining, "suggested_items": suggest}
     unknown = sum(int((ln.get("headless") or {}).get("unknown_cost_runs") or 0) for ln in r["lanes"])
     data["unknown_cost_runs"] = unknown
+    quota = round_budget.quota_latest(r)
+    if quota:
+        data["quota"] = round_budget.quota_json(quota)
     import round_wait as hs  # PAIR21 hlreport: a headless lane has no queue items; say what it has instead
     hl = hs.hl_summary(r)
     data["headless"] = {name: {"state": st["state"], "unknown_cost_runs": int(((rnd.lane(r, name).get("headless")) or {}).get("unknown_cost_runs") or 0)}
@@ -511,6 +514,8 @@ def budget_main(a, r, out, cfg=None):
             t["input"], t["output"], t["cache_creation"], t["cache_read"], t["messages"], t["sessions"],
             x["usd_status"] if x["tokens_found"] else "UNKNOWN (no conversation folder found)"), file=out)
     print("  round JEV (collect/route): %d request(s), %d token(s)" % (data["round_jev_requests"], data["round_jev_tokens"]), file=out)
+    if quota:
+        print(round_budget.quota_line(quota), file=out)
     if no_items:
         print("  total %.4f USD; headless lanes have no queue items, so there is no per-item figure" % total, file=out)
     else:

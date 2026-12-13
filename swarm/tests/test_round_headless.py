@@ -81,6 +81,8 @@ for text in b.get("refusals", []):  # tool calls that were refused: a tool_use a
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": text}]}})
 if b.get("not_refused"):  # a successful result that merely holds the words (a file that was read)
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "text", "text": b["not_refused"]}]}]}})
+for ev in b.get("rate_events", []):  # claude's own rate_limit_event lines (P26A-001), as the test builds them
+    emit(ev)
 if b.get("auth_failed"):  # as Claude Code 2.1.332 writes it when the login has expired (12-13)
     emit(dict(assistant({"type": "text", "text": b["result"]}), error="authentication_failed"))
 if b.get("tick"):  # an event every `tick` seconds for `ticks` times: a run that is working

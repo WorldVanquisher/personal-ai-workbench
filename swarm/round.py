@@ -1079,6 +1079,9 @@ def parser():
                     "budget cap; stays in the foreground and records the cost (swarm/round_headless.py)")
     la.add_argument("--max-budget-usd", type=float, help="with --headless: the run's cap in US dollars (required, or "
                     "max_budget_usd under [headless] in round.toml)")
+    la.add_argument("--stop-at-5h", type=float, metavar="PERCENT", help="with --headless: refuse to start when the newest unexpired "
+                    "5-hour reading in the round's headless logs is at or above PERCENT (claude's figure for the whole account)")
+    la.add_argument("--stop-at-week", type=float, metavar="PERCENT", help="with --headless: the same for the weekly reading")
     la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
     la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "

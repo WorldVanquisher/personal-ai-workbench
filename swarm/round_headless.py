@@ -987,6 +987,9 @@ def end_lines(entry, cost, h):
     if reason.get("login"):
         lines.insert(2 if reason.get("text") else 1, "  login    claude's sign-in on this machine is not valid, so a lane cannot run here: sign in "
                      "with `claude auth login`, then launch again")
+    if isinstance(entry.get("quota_exhausted"), dict):
+        import round_budget
+        lines.append("  quota    " + round_budget.quota_exhausted_text(entry["quota_exhausted"]))
     lines += refused_lines(entry.get("refused"))
     if entry.get("partial"):
         lines.append("  partial  %s (what the run left: git status, diff, checkpoint, .err tail, what was reaped)" % entry["partial"])
@@ -1090,8 +1093,31 @@ def check_timing(a):
             raise rnd.RoundError("%s %r: a number of seconds, %s; nothing was started" % (flag, val, lo))
 
 
+def quota_refused(r, a, log, now=None):
+    """True when `--stop-at-5h` / `--stop-at-week` is met by the newest unexpired reading of the round's headless logs: the
+    refusal is logged. No reading, or an expired one: "unknown" is logged and the launch goes on. Neither option: silent."""
+    import round_budget as rb
+    five, week = getattr(a, "stop_at_5h", None), getattr(a, "stop_at_week", None)
+    if five is None and week is None:
+        return False
+    if five is not None:
+        rb.quota_percent("--stop-at-5h", five)
+    if week is not None:
+        rb.quota_percent("--stop-at-week", week)
+    stop, notes = rb.quota_gate(rb.quota_latest(r, now=now), five, week, now)
+    for n in notes:
+        log("  quota    " + n)
+    if stop:
+        log("  REFUSED: quota: " + stop)
+    return bool(stop)
+
+
 def launch(r, ln, a, cfg, log):
     check_timing(a)
+    import round_budget
+    for flag, v in (("--stop-at-5h", getattr(a, "stop_at_5h", None)), ("--stop-at-week", getattr(a, "stop_at_week", None))):
+        if v is not None:
+            round_budget.quota_percent(flag, v)
     if a.write:
         round_pause.refuse(r, "pai round launch --headless --write")
     if a.no_guard:
@@ -1135,6 +1161,8 @@ def launch(r, ln, a, cfg, log):
         if w and row.get("agent_pid"):
             log("  REFUSED: Claude already runs for this lane in %s (pid %s)" % (ln["tmux_target"], row["agent_pid"]))
             return 1
+    if quota_refused(r, a, log):
+        return 1
     if not signin_gate(r, a, log):
         return 1
     if l2_refused:
@@ -1233,6 +1261,11 @@ def launch(r, ln, a, cfg, log):
         reason = error_reason(text_out, res)
         if reason:
             entry["reason"] = reason
+        used_up = round_budget.quota_exhausted_in(text_out)  # claude's own status field; never the words of the result
+        if used_up:
+            used_up["resume"] = "pai round launch %s --headless --resume --max-budget-usd %g --write --round-file %s" % (
+                ln["name"], budget, r.get("_path") or "ROUND.json")
+            entry["quota_exhausted"] = used_up
         if why:
             entry.update(stop_signal=used, partial=partial)
         cost, h = record(r, ln["name"], entry, res.get("session_id") or session, reported)
@@ -1264,7 +1297,8 @@ def detach_argv(r, a):
     argv += ["launch", a.lane, "--round-file", r["_path"], "--headless", "--write"]
     if a.max_budget_usd is not None:
         argv += ["--max-budget-usd", repr(a.max_budget_usd)]
-    for flag, val in (("--timeout", a.timeout), ("--grace", getattr(a, "grace", None))):
+    for flag, val in (("--timeout", a.timeout), ("--grace", getattr(a, "grace", None)),
+                      ("--stop-at-5h", getattr(a, "stop_at_5h", None)), ("--stop-at-week", getattr(a, "stop_at_week", None))):
         if val is not None:
             argv += [flag, repr(val)]
     for flag, on in (("--resume", a.resume), ("--allow-stale-l2", a.allow_stale_l2), ("--no-guard", a.no_guard),
@@ -1440,8 +1474,15 @@ def batch(r, names, a, cfg, log):
         log("  nothing was started: %d lane(s) not launched" % len(names))
         return 1
     bad = {}
+    quota_flags = (getattr(a, "stop_at_5h", None), getattr(a, "stop_at_week", None))
+    import round_budget
+    for flag, v in zip(("--stop-at-5h", "--stop-at-week"), quota_flags):
+        if v is not None:
+            round_budget.quota_percent(flag, v)
+    a_pre = copy.copy(a)  # the quota line is not all-or-none: it is asked again before each lane starts (below)
+    a_pre.stop_at_5h = a_pre.stop_at_week = None
     for ln in lanes:
-        why = precheck(r, ln, a, cfg)
+        why = precheck(r, ln, a_pre, cfg)
         if why:
             bad[ln["name"]] = why
     if bad:
@@ -1452,19 +1493,25 @@ def batch(r, names, a, cfg, log):
                 log("  ok       %s (would have started)" % n)
         log("  nothing was started: %d of %d lane(s) would be refused" % (len(bad), len(names)))
         return 1
-    started, failed = [], []
+    started, failed, quota_skipped = [], [], []
     signin_gate(r, a, log)  # prints the line(s) once for the batch; the background runs are told not to ask again
     a.signin_checked = True
-    for ln in lanes:
+    for i, ln in enumerate(lanes):
+        if any(x is not None for x in quota_flags) and quota_refused(r, a, log):
+            quota_skipped = [x["name"] for x in lanes[i:]]
+            break
         a2 = copy.copy(a)
         a2.lane = ln["name"]
         code = detach(r, ln, a2, cfg, lambda s: None if s.startswith("  wait ") else log(s))
         (started if code == 0 else failed).append(ln["name"])
         if code:
             log("  NOT STARTED  %s (exit %s)" % (ln["name"], code))
-    if failed:
+    if failed or quota_skipped:
         log("  started  %s" % (", ".join(started) or "none"))
+    if failed:
         log("  NOT started  %s" % ", ".join(failed))
+    if quota_skipped:
+        log("  not started  %s: the quota line was reached; none of them was tried, runs already going are not touched" % ", ".join(quota_skipped))
     if started:
         log("  wait     pai round wait %s --round-file %s" % (" ".join(started), r["_path"]))
-    return 1 if failed else 0
+    return 1 if failed or quota_skipped else 0

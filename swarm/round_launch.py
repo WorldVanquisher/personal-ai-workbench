@@ -543,8 +543,9 @@ def main(a, r, cfg, out):
         return round_headless.launch(r, ln, a, cfg, log)
     if a.cmd == "launch":
         if getattr(a, "max_budget_usd", None) is not None or getattr(a, "resume", False) or getattr(a, "timeout", None) is not None \
-                or getattr(a, "grace", None) is not None:
-            raise rnd.RoundError("--max-budget-usd, --resume, --timeout and --grace go with --headless; nothing was started")
+                or getattr(a, "grace", None) is not None \
+                or getattr(a, "stop_at_5h", None) is not None or getattr(a, "stop_at_week", None) is not None:
+            raise rnd.RoundError("--max-budget-usd, --resume, --timeout, --grace, --stop-at-5h and --stop-at-week go with --headless; nothing was started")
         return launch(r, ln, a.write, a.paste_prompt, a.wait, log, allow_unbracketed=a.allow_unbracketed,
                       allow_stale_l2=getattr(a, "allow_stale_l2", False), cfg=cfg, guard=not getattr(a, "no_guard", False))
     if a.cmd == "inject" and getattr(a, "clear_draft", False):

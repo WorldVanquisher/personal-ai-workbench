@@ -348,6 +348,10 @@ def main(a, cfg, out):
             for line in lines:
                 log(line)
         if not pending:
+            import round_budget  # PAIR26: claude's own usage figure, once, after the lanes' summaries
+            q = round_budget.quota_latest(rnd.load_round(path))
+            if q:
+                log(round_budget.quota_line(q))
             return 1 if bad else 0
         if deadline is not None and time.time() >= deadline:
             log("pai round wait: timeout; still going: %s" % ", ".join(pending))
