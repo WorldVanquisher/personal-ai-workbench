@@ -329,6 +329,62 @@ class Review(L2Fixture):
         self.assertEqual(self.run_git(self.repo, "rev-parse", "HEAD"), head)
         self.assertEqual(self.run_git(self.a["worktree"], "status", "--porcelain"), status)
 
+    # ---- review of the review (PAIR26 revrunrev) ------------------------------------------------------------------------
+    def test_the_rerun_line_can_be_pasted_and_keeps_the_options(self):
+        import shlex
+        self.finish_alpha()
+        self.behave(exit=1, is_error=True, result="boom")
+        code, out, err = self.review("--timeout", "99", "--resume")
+        self.assertEqual(code, 1, out + err)
+        line = [x for x in out.splitlines() if "run again" in x and "pai round review" in x][-1]
+        argv = shlex.split(line[line.index("pai round review"):])
+        self.assertEqual(argv[:5], ["pai", "round", "review", "alpha", "alpharev"])
+        self.assertEqual(argv[argv.index("--round-file") + 1], self.file)  # the path has a space in it: it is quoted
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "1.0")
+        self.assertEqual(argv[argv.index("--timeout") + 1], "99.0")
+        self.assertEqual(argv[argv.index("--spec") + 1], self.spec)
+        for flag in ("--resume", "--write"):
+            self.assertIn(flag, argv)
+
+    def test_a_background_run_that_cannot_start_is_a_stop_not_a_usage_error(self):
+        import round_headless
+        self.finish_alpha()
+        with mock.patch.object(round_headless, "detach", side_effect=rnd.RoundError("cannot start the background run: x")):
+            code, out, err = self.review()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("STOPPED", out)
+        self.assertIn("cannot start", out)
+        self.assertTrue(os.path.isdir(self.input))  # kept for the rerun
+
+    def test_a_bad_budget_or_timeout_is_exit_2_and_starts_nothing(self):
+        self.finish_alpha()
+        for extra in (["--max-budget-usd", "0"], ["--max-budget-usd", "-3"], ["--timeout", "0"], ["--timeout", "-1"]):
+            code, out, err = self.run_round("review", "alpha", "--round-file", self.file, "--spec", self.spec, "--write", *extra)
+            self.assertEqual(code, 2, "%s: %s" % (extra, out + err))
+        self.assertEqual(self.calls(), 0)
+        self.assertFalse(os.path.lexists(self.input))
+
+    def test_a_review_with_done_but_no_review_md_is_exit_1(self):
+        self.finish_alpha()
+        os.makedirs(self.rev["handoff_dir"], exist_ok=True)
+        with open(os.path.join(self.rev["handoff_dir"], "DONE"), "w") as f:
+            f.write("now\n")
+        code, out, err = self.review()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("NOT there", out)
+        self.assertEqual(self.calls(), 0)
+
+    def test_the_round_file_can_be_given_as_a_positional_too(self):
+        self.finish_alpha()
+        more = ["--spec", self.spec, "--max-budget-usd", "1"]
+        for argv in (["review", self.file, "alpha"], ["review", "alpha", self.file], ["review", "alpha", "alpharev", self.file]):
+            code, out, err = self.run_round(*argv, *more)
+            self.assertEqual(code, 0, "%s: %s" % (argv, out + err))
+            self.assertIn("alpha -> alpharev", out)
+        code, out, err = self.run_round("review", "alpha", "alpharev", "beta", "--round-file", self.file)
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.calls(), 0)
+
     def run_git(self, cwd, *args):
         from test_round_new import git
         return git(cwd, *args)

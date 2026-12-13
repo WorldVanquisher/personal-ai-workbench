@@ -32,6 +32,7 @@ import copy
 import io
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -586,9 +587,12 @@ def review_main(a, cfg, out):
     """pai round review LANE [REVLANE] [--write]. Exit 0: the review is handed in (DONE and REVIEW.md); 1: stopped at a step
     (said which, why and how to go on); 2: wrong use (an unknown lane, no review lane, a bad option)."""
     log = lambda s: print(s, file=out, flush=True)  # noqa: E731
+    if not 1 <= len(a.targets) <= 2:  # LANE [REVLANE]; the round file (positional) was taken out of the list by the parser
+        raise rnd.RoundError("give LANE and at most one REVLANE (got: %s)" % " ".join(a.targets))
+    a.lane, a.revlane = a.targets[0], (a.targets[1] if len(a.targets) == 2 else None)
     path = rnd.find_round(a.round_file, cfg=cfg)
     r = rnd.load_round(path)
-    lane_name, rev_name = a.lane, review_lane_of(r, a.lane, getattr(a, "revlane", None))
+    lane_name, rev_name = a.lane, review_lane_of(r, a.lane, a.revlane)
     write = bool(a.write)
     la = copy.copy(a)  # the launch options, as `pai round launch --headless` reads them
     la.__dict__.update(lane=rev_name, write=True, headless=True, detach=True, no_guard=False, paste_prompt=False, allow_stale_l2=False,
@@ -598,7 +602,7 @@ def review_main(a, cfg, out):
     round_headless.check_timing(la)  # a bad --timeout is a usage error, before anything is looked at
     if a.max_budget_usd is not None:
         round_headless.budget_of(la, cfg)
-    again = "pai round review %s %s --round-file %s --write" % (lane_name, rev_name, path)
+    again = rerun_command(a, lane_name, rev_name, path)
     spec = rnd.expand(a.spec) if getattr(a, "spec", None) else None
     log("pai round review %s -> %s%s" % (lane_name, rev_name, "" if write else "  (preview: nothing is written, nothing is started)"))
     state = {"step": 0}
@@ -705,11 +709,28 @@ def review_main(a, cfg, out):
         for x in lines:
             log(x)
         return 0 if "(NOT there)" not in "\n".join(lines) else 1
+    except rnd.RoundError as e:  # a step's own refusal that was not met above (the background run could not start, ...): a stop
+        return stop(state["step"] or 1, str(e).replace("REFUSED: ", "", 1), "fix that, then run again")
     except KeyboardInterrupt:
         log("  INTERRUPTED at step %d of 4. The review input appears only whole (built beside and renamed), so nothing half-written is "
             "left; a review that was already started runs on in its own session and is never started twice. Rerun: %s" % (
                 state["step"] or 1, again))
         return 1
+
+
+def rerun_command(a, lane_name, rev_name, path):
+    """The command to run again after a stop: as it was typed (the options that matter for the review) and safe to paste
+    (a vault path has spaces in it)."""
+    argv = ["pai", "round", "review", lane_name, rev_name, "--round-file", path, "--write"]
+    if getattr(a, "spec", None):
+        argv += ["--spec", a.spec]
+    if a.max_budget_usd is not None:
+        argv += ["--max-budget-usd", repr(a.max_budget_usd)]
+    if getattr(a, "timeout", None) is not None:
+        argv += ["--timeout", repr(a.timeout)]
+    if a.resume:
+        argv.append("--resume")
+    return " ".join(shlex.quote(x) for x in argv)
 
 
 def _wait_args(path, name):

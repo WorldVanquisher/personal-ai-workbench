@@ -1626,7 +1626,10 @@ says so and exits 2.
   (as `launch --detach`), so it goes on, and running the command again waits for it.
 - `--max-budget-usd`, `--timeout` and `--resume` go to `launch --headless` as they are; `--spec` goes to `review-input`.
 - Exit code: 0 the review is handed in (DONE and `REVIEW.md`); 1 stopped at a step; 2 wrong use (unknown lane, no review lane,
-  a bad option).
+  a bad option). Without `--write` the same codes mean: 0 nothing stops the steps now (it does not mean a review exists), 1 a step
+  would stop (a paused round, no budget, not signed in, an input that differs, ...). The preview runs the launch checks of
+  `launch --headless --write` for this reason.
+- A stop prints the command to run again, quoted for the shell and with `--spec`, `--max-budget-usd`, `--timeout` and `--resume` as you gave them.
 
 It does not merge anything, changes no Git repository, branch or worktree, and touches nothing of the reviewed lane. What to do
 with the review's patches (`pai round integrate --with-reviews`) stays a decision.

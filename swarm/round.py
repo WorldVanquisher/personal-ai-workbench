@@ -1237,9 +1237,10 @@ def parser():
                     help="exit 1 when a lane's handoff folder is incomplete (default: only a line is printed)")
     rr = sub.add_parser("review", help="the whole review of a finished lane in one command: wait, review-input, launch, wait "
                         "(preview unless --write; run again to go on after a stop)")
-    rr.add_argument("lane", metavar="LANE", help="the lane to be reviewed")
-    rr.add_argument("revlane", metavar="REVLANE", nargs="?", help="the review lane (default: the one `review = true` made for LANE)")
-    round_file_args(rr)
+    rr.add_argument("targets", nargs="+", metavar="LANE|REVLANE|ROUND.json",
+                    help="LANE, the lane to be reviewed, and REVLANE, the review lane (default: the one `review = true` made for "
+                    "LANE); an argument ending in .json, or a round folder, is the round file")
+    round_file_args(rr, positional=False)
     rr.add_argument("--spec", metavar="FILE", help="as for review-input: the task text for the reviewer")
     rr.add_argument("--write", action="store_true", help="do the steps (default: print what each would do and where it stands)")
     rr.add_argument("--max-budget-usd", type=float, help="the review run's cap in US dollars, as for launch --headless")

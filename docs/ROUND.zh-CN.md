@@ -1199,7 +1199,10 @@ pai round review LANE [REVLANE] [--round-file ROUND.json] [--spec FILE] [--max-b
   复核已经 DONE 就只打印总结。输入是在旁边建好再改名的（见 `review-input`），所以 Ctrl-C 或断线不会留下半截输入；复核在自己的会话里启动
   （和 `launch --detach` 一样），断线后它继续跑，再运行这条命令就是等它。
 - `--max-budget-usd`、`--timeout`、`--resume` 原样传给 `launch --headless`；`--spec` 传给 `review-input`。
-- 退出码：0 复核已交（有 DONE 和 `REVIEW.md`）；1 停在某一步；2 用法错误（线不存在、没有复核线、选项不对）。
+- 退出码：0 复核已交（有 DONE 和 `REVIEW.md`）；1 停在某一步；2 用法错误（线不存在、没有复核线、选项不对）。不加 `--write` 时同样的码表示：
+  0 现在没有什么会让这几步停下（不表示复核已经存在），1 有一步会停（轮次已暂停、没预算、没登录、输入和补丁不一致……）；预览为此会做
+  `launch --headless --write` 的启动检查。
+- 停下时会打印接着做用的命令：已按 shell 加引号，并带上你给的 `--spec`、`--max-budget-usd`、`--timeout`、`--resume`。
 
 它不合并任何东西，不改任何 Git 仓库、分支或 worktree，也不碰被复核的线。复核的补丁怎么处理（`pai round integrate --with-reviews`）仍由你决定。
 
