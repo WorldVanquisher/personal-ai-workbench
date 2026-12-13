@@ -1199,6 +1199,8 @@ def parser():
     ig.add_argument("--order", help="lane order, comma-separated (default: ROUND.json's)")
     ig.add_argument("--proposals", choices=("all", "none"), default="none", help="also apply the lanes' proposals/*.patch "
                     "to the scratch copy (default none: nobody has approved them)")
+    ig.add_argument("--with-reviews", action="store_true", help="after each lane's own patch, apply the proposals/*.patch of its "
+                    "review lane (the lane named <lane>rev in the same round, once it has DONE); default off")
     ig.add_argument("--write", action="store_true", help="write INTEGRATION.md / INTEGRATION.json to the state folder")
     ig.add_argument("--resolutions", help="approved ways to settle listed conflicts (pai-resolutions/1 JSON; off by default)")
     rv = sub.add_parser("review-input", help="the read-only input of a review lane from a finished lane's patches (changes no repository)")
