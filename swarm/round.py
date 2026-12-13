@@ -28,6 +28,7 @@
     pai round integrate --plan [--test] [--write] every lane's patch on a scratch copy: conflicts, hot files, tests
     pai round review-input LANE REVLANE [--write] the read-only input of a review lane, from LANE's patches
     pai round report [--short]                   the owner's report in at most 10 lines
+    pai round night [ROUND ...] [--since DATE]   every round of a night: lanes, reviews, what is open, cost (reads only)
     pai round web                                the read-only board in the browser (loopback only)
 
 Every command that reads a round takes its ROUND.json (or state folder) both ways: positionally (`status ROUND.json`,
@@ -1188,6 +1189,12 @@ def parser():
     rp = sub.add_parser("report", help="the report for the owner in at most 10 lines: done, acceptable, what to do")
     round_file_args(rp)
     rp.add_argument("--short", action="store_true", help="the short form (the only one; accepted so the manual's command reads as meant)")
+    nt = sub.add_parser("night", help="every round of a night in one read-only summary: lanes, reviews, what is not finished, cost")
+    nt.add_argument("rounds", nargs="*", metavar="ROUND", help="round names, state folders or ROUND.json files "
+                    "(default: the rounds of --since)")
+    nt.add_argument("--since", metavar="YYYY-MM-DD", help="the rounds created on this local date or later (default: yesterday)")
+    nt.add_argument("--vault", metavar="DIR", help="the vault whose Agent Inbox holds the rounds (default: as the other commands)")
+    nt.add_argument("--json", action="store_true", help="the same facts as JSON")
     rt = sub.add_parser("route", help="the model and effort for a kind of work ([routing] in round.toml)")
     rt.add_argument("kind")
     rt.add_argument("--text", help="the item text, for a JEV tier suggestion (--jev)")
@@ -1339,6 +1346,9 @@ def main(argv=None):
         if a.cmd == "report":
             import round_report
             return round_report.main(a, _round(a, cfg=cfg), out)
+        if a.cmd == "night":
+            import round_night
+            return round_night.main(a, cfg, out)
         if a.cmd == "route":
             import round_collect
             return round_collect.route_main(a, cfg, out)

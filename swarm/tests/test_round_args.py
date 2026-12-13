@@ -19,6 +19,7 @@ import round as rnd  # noqa: E402
 # The subcommands that do not read a round at all, each with its reason. Nothing else may be missing the round file.
 NO_ROUND_FILE = {
     "new": "opens a round: there is no ROUND.json yet",
+    "night": "reads many rounds: its own list of round names or ROUND.json files, or the rounds of --since in the vault",
     "receipt": "records a test run in a checkpoint folder (--dir), not in a round",
     "route": "reads round.toml's [routing] only",
 }
