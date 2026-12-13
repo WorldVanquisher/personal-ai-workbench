@@ -1525,4 +1525,4 @@ A lane that sets `review = true` in LANES.toml gets a second lane `<lane>rev` fr
 definition, the built-in task book and the refusals are in [LANES.md](LANES.md#review-lanes-review--true)). It is an
 ordinary lane in `status` and `web`. pai does not start it and does not merge its result: after the
 reviewed lane is done, run `pai round review-input LANE LANErev --write` (above) and `pai round launch LANErev`. The
-review lane's own patches (`proposals/*.patch`, for blockers and majors) go through `pai round integrate --with-reviews` as before.
+review lane's own patches (`proposals/*.patch`, for blockers and majors) go through `pai round integrate --with-reviews`.

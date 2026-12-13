@@ -93,7 +93,7 @@ generated definition holds:
 | --- | --- |
 | `prefix`, `items` | the reviewed lane's prefix plus `-REV` (`R9-ALP-REV`), one item `R9-ALP-REV-001` |
 | `goal` | independent review of lane `alpha` |
-| `scope` | `write = ["review-scratch-nothing-here/<lane>rev"]`, a path that names nothing in the repository: the lane's guard blocks every write in its worktree and allows its own handoff and work folders only, and its L2 says so (a lane with no path at all would get a guard that lets the whole worktree be written) |
+| `scope` | `write = ["review-scratch-nothing-here/<lane>rev"]`, a path that names nothing in the repository: the lane's guard blocks every write in its worktree except under that placeholder path, and allows its own handoff and work folders, and its L2 says so (a lane with no path at all would get a guard that lets the whole worktree be written) |
 | `agent`, `permission_mode`, `model`, `effort` | copied from the reviewed lane when it sets them (else the default) |
 | `git` | `read-only` |
 

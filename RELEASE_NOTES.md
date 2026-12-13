@@ -15,10 +15,18 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   diff, the commit messages, the patches, the proposals and the lane's task. It refuses when the lane has no `DONE`,
   the patch numbers have a gap, a patch does not apply or names a path outside the copy, the result differs from the
   lane's worktree, or `input/` exists. It changes no Git repository. See docs/ROUND.md.
+- `pai round integrate --with-reviews` (off by default; without it the output is unchanged) applies the
+  `proposals/*.patch` of a lane's review lane right after the lane's own patch and before the next lane. The review lane
+  of `X` is the lane of the round named exactly `Xrev`; it counts once its handoff folder has `DONE`. No such lane, no
+  `DONE` or no patch is one plan line, not an error. Each review patch gets a line (result, files, earlier patches on the
+  same files, who it conflicts with); a patch that is empty, binary, a rename or copy, a symbolic link or names a path
+  outside the repository is `REFUSED` with the reason, counted with the conflicts (exit 1), and the rest goes on. A
+  `REVIEW.md` that mentions a blocker gets a "read it first" line; nothing is concluded from it. A review lane's patches
+  are not applied a second time by `--proposals all`. See docs/ROUND.md.
 - `review = true` in a lane of `LANES.toml` (optionally `review_template = "FILE"`) makes `pai round new` also create a
   review lane `<lane>rev` with its own worktree, queue and prompt. Its guard allows writes in its own handoff and work
-  folders only. pai does not start the review lane or merge its patches, and `--lane alpha` alone does not bring
-  `alpharev`. Files without `review` behave as before. See docs/LANES.md.
+  folders, and under one placeholder folder in its worktree that names nothing in the repository. pai does not start the
+  review lane or merge its patches, and `--lane alpha` alone does not bring `alpharev`. Files without `review` behave as before. See docs/LANES.md.
 - `pai round pause [--now] [--write]` and `pai round resume [--write]`. While a round is paused, `launch --write`,
   `inject`, `next --send` and `new --write` into it are refused, and `status`, `report`, `brief`, the board and the
   round's vault note say so; `status --watch` holds once no lane is working. `--now` also runs `pai round stop`, so only
@@ -199,7 +207,7 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
   while the round is paused. The line now says so and names the ways out: resume, ask it to seal, pause `--now` again,
   or stop the session yourself. <!-- a032beb -->
 - `docs/frontmatter.schema.json` and the schema in `pai/vault.py` list the `paused` and `paused_at` keys of lane and
-  round notes. <!-- d824ff7 -->
+  round notes, and the `headless_*` keys of lane notes. <!-- d824ff7 -->
 - `tools/full_checks.py` removes the short folder it makes under `/tmp` for a long working path when the run ends.
   <!-- 5af434c -->
 

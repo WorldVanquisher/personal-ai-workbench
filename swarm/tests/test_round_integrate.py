@@ -646,6 +646,12 @@ class IntegrateWithReviews(RoundFixture):
         self.assertEqual([e["lane"] for e in rep["with_reviews"]], self.LANES)  # one entry per lane in order, reviewers too
         text = "\n".join(self.lines)
         self.assertIn("review    beta", text)
+        # a lane that `review = true` made is the review of a lane: it is not asked for a review lane of its own
+        self.ln["epsrev"].setdefault("def", {})["review_of"] = "eps"
+        order = self.LANES + ([] if "epsrev" in self.LANES else ["epsrev"])
+        rep = ri.integrate(self.r, order=order, log=[].append, with_reviews=True)
+        self.assertNotIn("epsrev", [e["lane"] for e in rep["with_reviews"]])
+        self.assertIn("eps", [e["lane"] for e in rep["with_reviews"]])
         # a lane whose name only looks like a reviewer is not one
         self.assertIsNone(ri.reviewer_of(self.r, "alph"))
         self.assertIsNone(ri.reviewer_of(self.r, "alpharev2"))

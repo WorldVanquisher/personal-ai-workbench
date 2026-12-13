@@ -1150,4 +1150,4 @@ queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条
 LANES.toml 里某条 lane 写了 `review = true`，`pai round new` 会再建一条 `<lane>rev`（key、生成的定义、内置任务书和拒绝的情形见
 [LANES.zh-CN.md](LANES.zh-CN.md)）。它在 `status` 和 `web` 里是一条普通的 lane。pai 不会自动启动它，也不会
 自动合并它的结果：被复核的 lane 做完后，先运行 `pai round review-input LANE LANErev --write`（见上），再 `pai round launch LANErev`。
-复核线为 blocker 和 major 写的补丁照旧由 `pai round integrate --with-reviews` 处理。
+复核线为 blocker 和 major 写的补丁由 `pai round integrate --with-reviews` 处理。

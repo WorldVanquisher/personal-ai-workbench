@@ -897,7 +897,8 @@ def integrate(r, order=None, proposals="none", test=False, log=print, resolution
             items.append(dict(it, kind="lane", name="%s-lane" % n))
         else:
             log("  %-10s nothing to apply (no checkpoint patch, no worktree changes)" % n)
-        if with_reviews:  # right after the lane's own patch, before the next lane
+        # right after the lane's own patch, before the next lane; a lane that `review = true` made has no review lane itself
+        if with_reviews and not (rnd.lane(r, n).get("def") or {}).get("review_of"):
             got, entry = review_items(r, n, log)
             items += got
             reviews.append(entry)

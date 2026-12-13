@@ -243,8 +243,8 @@ REVIEW_SCRATCH = "review-scratch-nothing-here"
 
 def review_lane(name, d, template=None):
     """The definition of the review lane `<name>rev` of lane `name` (`review = true`): same agent and model, a scope
-    a scope whose only path is a placeholder below REVIEW_SCRATCH (its guard allows the handoff and work folders only), one item, and the built-in review
-    template or the lane's `review_template`. Pure; the caller has checked the name and the template."""
+    whose only path is a placeholder below REVIEW_SCRATCH (its guard allows that path, the handoff and the work folder),
+    one item, and the built-in review template or the lane's `review_template`. Pure; the caller has checked the name and the template."""
     pfx = d["prefix"] + "-REV"
     ids = item_ids(d)
     out = {"name": name + REVIEW_SUFFIX, "prefix": pfx, "git": "read-only", "items": ["%s-001" % pfx],

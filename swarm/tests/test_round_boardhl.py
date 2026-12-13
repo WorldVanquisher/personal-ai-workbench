@@ -106,6 +106,14 @@ class HeadlessPages(Pages, Headless):
         self.assertIn("| 无头运行 | 退出码 1；上一次花费未知；共 1 次运行，0.0000 USD；没有 DONE；登录失效：Invalid API key |",
                       got[os.path.join(NOTES, "login.md")])
 
+    def test_every_key_of_a_headless_lane_note_is_in_the_schema(self):
+        sys.path.insert(0, os.path.join(HERE, "..", ".."))
+        self.addCleanup(sys.path.pop, 0)
+        from pai import vault
+        got = self.write_pages()
+        for lane in LANES:
+            self.assertEqual(set(self.fm(got[os.path.join(NOTES, lane + ".md")])) - vault.known_fields("lane"), set(), lane)
+
     def test_only_the_expired_sign_in_needs_the_owner(self):
         got = self.write_pages()
         self.assertEqual(self.fm(got[os.path.join(NOTES, "ROUND.md")])["needs_owner"], "1")
