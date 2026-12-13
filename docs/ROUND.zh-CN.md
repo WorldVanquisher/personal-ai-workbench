@@ -332,7 +332,7 @@ README 说明哪些屏幕是真实抓取的，哪些是合成的。pai 从不回
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--stop-at-5h PERCENT] [--stop-at-week PERCENT] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write   # 放后台，开跑后返回
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write   # 一次开多条线，全开或全不开
 pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
@@ -478,6 +478,21 @@ pai round wait [--timeout SECONDS]
 - **开跑前全开或全不开。** 先按每条线自己开跑时的检查把所有线检查一遍（轮次暂停、线的锁被占、没有预算、L2 缺失或过期、提示词变了、worktree 缺失、窗口里已有 Claude）。有任何一条会被拒，就一条都不开：逐条打印原因（`REFUSED  线名: ...`，没问题的线打 `ok  线名`），最后一行 `nothing was started`，退出码 1。
 - 都通过后一条接一条地开，每条和单独 `--detach` 一样（自己的锁、预算、暂停、L2 检查在它自己的进程里再做一遍；各打印后台 pid、输出文件、`.err`、日志文件）。检查之后某条开不起来（中间有东西变了）：已开的照跑，输出点明 `started` 和 `NOT started` 的线，退出码 1。
 - 最后一行是给已开的线的一条 `pai round wait L1 L2 ... --round-file F`；不写线名的 `wait` 等全部。
+
+#### 5 小时和每周额度读数（`quota`）
+
+claude -p 会在 stream-json 输出里用 `rate_limit_event` 行自报账号的 5 小时和每周额度用量（`rate_limit_info.unifiedWindows.five_hour` 和 `seven_day`：`utilization`，0.32 即 32%；`resetsAt`，Unix 秒；`status`）。`pai` 从本轮每条线的 `<work_dir>/headless/*.jsonl` 里读这些行（`round_budget.quota_latest`）。不向任何服务器查询，不读凭据。
+
+- **这是 claude 报的整个账号的数，不是这一轮或这条线花的**：同一账号的其他会话也在里面。事件本身没有时间，所以读数的时间取它所在日志最后一次写入的时间（运行在事件之后继续的话，事件实际比这个时间早）。
+- **取哪一条**：最后写入、并且含可用事件的那份日志胜出，其中最后一个可用事件为准。一个窗口要有有限的 `utilization`（0 到 1）和合理的 Unix 时间 `resetsAt` 才可用；缺失、是字符串、是布尔、超范围、格式变了，该窗口都算“不知道”，不猜、不报错。重置时间已过的窗口标为**过期**：照样显示，但绝不用来拒绝启动。
+- **`status`、`budget`、`wait`** 有读数时各多打一行，没有读数时什么也不多打（输出和以前相同）：
+  `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
+  （`wait` 在各线摘要之后只打一次）。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
+- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
+- **一次开多条线**（`launch L1 L2 ... --detach --write --stop-at-5h N`）：额度线不属于“全开或全不开”的预检。每条线启动前再问一次；一旦达到，剩下的线不再启动，输出列出它们（`not started  L2 L3: the quota line was reached ...`），已经开了的继续跑，退出 1。
+- **因额度用尽而结束的运行**：一次运行最后一个 `rate_limit_event` 的 `status`（事件的或某个窗口的）是 `allowed`、`allowed_warning` 以外的字符串时，运行结束的摘要写
+  `  quota    USED UP: claude reported status rejected for five_hour; resets 2026-12-13 17:00 UTC; continue with: pai round launch LANE --headless --resume --max-budget-usd N --write --round-file F`。
+  同样的内容在 `headless` 事件里（`quota_exhausted: {window, status, resets_at, resume}`）、`pai round wait` 里，以及在更新的运行开始之前的 `pai round status` 里（一行 `quota used up: ...`；`--json`：`lanes[].headless.quota_exhausted`）。只看这个字段：结果文字里的字眼（“usage limit reached”之类）一律不算。`allowed_warning` 是 claude 的预警，不是结束。**检查用的真实日志里没有这种事件**（451 条 `allowed`，4 条 `allowed_warning`）；测试里的 `rejected` 事件是按字段含义造的。
 
 #### 被拒的工具调用
 

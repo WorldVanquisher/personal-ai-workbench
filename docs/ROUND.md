@@ -409,7 +409,7 @@ prompt.
 
 ```
 pai round launch LANE [--paste-prompt] [--wait SECONDS] [--allow-unbracketed] [--allow-stale-l2] [--write]
-pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--allow-stale-l2] [--write]
+pai round launch LANE --headless --max-budget-usd N [--resume] [--timeout SECONDS] [--grace SECONDS] [--stop-at-5h PERCENT] [--stop-at-week PERCENT] [--allow-stale-l2] [--write]
 pai round launch LANE --headless --max-budget-usd N --detach --write [the same options]
 pai round launch L1 L2 ... --headless --max-budget-usd N --detach --write [the same options]
 pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECONDS] [--refusals [--full]] [--strict-handoff]
@@ -617,6 +617,43 @@ pai round wait [--timeout SECONDS]
   fails to start after the check (something changed in between): the lanes already started keep running, the output names
   `started` and `NOT started` lanes, and the exit code is 1.
 - The last line is one `pai round wait L1 L2 ... --round-file F` for the lanes that started; `wait` without names waits for all.
+
+#### The 5-hour and weekly usage limit (`quota` reading)
+
+claude -p reports its own usage of the account's 5-hour and weekly limits in `rate_limit_event` lines of its stream-json output
+(`rate_limit_info.unifiedWindows.five_hour` and `seven_day`: `utilization`, 0.32 = 32%; `resetsAt`, Unix seconds; `status`).
+`pai` reads those lines from `<work_dir>/headless/*.jsonl` of every lane of the round (`round_budget.quota_latest`). Nothing is
+asked of any server and no credential is read.
+
+- **It is claude's figure for the whole account.** It is not what this round or this lane spent: every other session of the same
+  account is in it. The events carry no time of their own, so a reading is dated by the last write of the log it came from (the
+  event may be older than that if the run went on after it).
+- **Which reading.** The log written last that holds a usable event wins, and inside it the last such event. A window is usable
+  only with a finite `utilization` from 0 to 1 and a `resetsAt` that is a sane Unix time; anything else (missing, a string, a
+  bool, out of range, a changed format) is "unknown" for that window, never a guess and never an error. A window whose reset time
+  has passed is **expired**: it is shown as such and is never used to refuse a launch.
+- **`status`, `budget` and `wait`** each print one line when there is a reading, and nothing at all when there is none (the output
+  is then the same as before):
+  `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
+  (`wait` prints it once, after the lanes' summaries). `status --json` and `budget --json` gain one key, `quota`
+  (`scope`, `lane`, `read_at`, `output`, `status`, `five_hour` and `seven_day`: `{used_percent, resets_at, expired}` or null); the
+  key is absent without a reading and no existing field changes.
+- **`--stop-at-5h PERCENT` and `--stop-at-week PERCENT`** (with `--headless`; a percent above 0 and up to 100; there is no
+  setting in round.toml). A launch whose newest unexpired reading is at or above the percent is refused (exit 1, nothing started,
+  `REFUSED: quota: ...` with the reading, when it was read, from which lane, and when the window resets). No reading, a window
+  that is unknown or an expired one lets the launch go on, with a line `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`.
+  A run that is already going is never touched, and nothing stops a running lane by itself.
+- **Several lanes** (`launch L1 L2 ... --detach --write --stop-at-5h N`): the quota line is not part of the all-or-none check.
+  It is asked again before each lane starts; once it is reached the remaining lanes are not started, and the output lists them
+  (`not started  L2 L3: the quota line was reached ...`), the lanes already started keep running, and the exit code is 1.
+- **A run that ends because the usage is used up.** When the last `rate_limit_event` of a run has a `status` (the event's or a
+  window's) that is a string other than `allowed` or `allowed_warning`, the end of the run says
+  `  quota    USED UP: claude reported status rejected for five_hour; resets 2026-12-13 17:00 UTC; continue with: pai round launch LANE --headless --resume --max-budget-usd N --write --round-file F`.
+  The same is in the `headless` event (`quota_exhausted: {window, status, resets_at, resume}`), in `pai round wait` and, until a newer
+  run starts, in `pai round status` (a `quota used up: ...` line; `--json`: `lanes[].headless.quota_exhausted`). Only that field
+  counts: the words of the result text ("usage limit reached" and the like) never do. `allowed_warning` is claude's warning, not
+  an end. **The real logs this was checked against hold no such event** (451 `allowed`, 4 `allowed_warning`); the `rejected` events in the
+  tests are made up from the meaning of the fields.
 
 #### Refused tool calls
 
