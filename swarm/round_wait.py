@@ -391,8 +391,11 @@ def hl_any(r):
 def hl_state(ln):
     evs = [e for e in ln.get("events") or [] if isinstance(e, dict)]
     ev = last_run(ln)
-    ended = sum(1 for e in evs if e.get("kind") == "headless")
     started = sum(1 for e in evs if e.get("kind") == "headless-start")
+    # killed = the newest run left a start and no end. Counting starts against ends would call a lane "killed" for ever
+    # once one run was killed, however many runs ended well after it (each launch writes its own start).
+    kinds = [e.get("kind") for e in evs if e.get("kind") in STARTED]
+    open_start = bool(kinds) and kinds[-1] == "headless-start"
     done = os.path.isfile(os.path.join(ln.get("handoff_dir") or "", "DONE"))
     reason = (ev or {}).get("reason") or {}
     out = {"done": done, "last": ev, "exit": (ev or {}).get("exit"), "cost_usd": (ev or {}).get("cost_usd"),
@@ -401,7 +404,7 @@ def hl_state(ln):
         s = "running"
     elif ev is None and not started:
         s = "done" if done else "never"
-    elif ev is None or started > ended:
+    elif ev is None or open_start:
         s = "killed"
     elif ev.get("exit") not in (0, None) or ev.get("failed"):
         s = "login" if out["login"] else "failed"

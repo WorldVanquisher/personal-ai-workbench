@@ -888,7 +888,9 @@ pai round close [ROUND.json | --round-file ROUND.json] [--only-re RE] [--all-wor
 
 1. It first prints the acceptance checklist for each lane: state, a clean worktree, commits on
    the branch, the newest checkpoint with HANDOFF.md, NEXT-PR.md and SEAL.json (or an older SHA256SUMS), and an empty
-   queue. The checklist only informs; it decides nothing.
+   queue. The checklist only informs; it decides nothing. A lane that ran headless is asked for what it hands in instead:
+   the run is over (its lock is free), the last run exited 0 and its cost is known, a clean worktree, RESULTS.md, DONE and a
+   handoff with no gap (the check `pai round wait` makes). A lane whose headless run is going keeps its worktree.
 2. Then it reclaims worktrees using r6-worktrees.sh's rules. The candidates are this round's
    lane worktrees; with `--all-worktrees`, every linked worktree of the round's repository.
    - Never the main checkout, and never a worktree of another clone.
@@ -1005,6 +1007,14 @@ pai round report [ROUND.json | --round-file ROUND.json] [--short]
 At most 10 lines for the owner, from files only: prepared / not finished / all lanes sealed final; one line per lane (items,
 checkpoint, seal); the prompts and their sha256 before a launch, the integration result after; open decisions (and which only
 the owner can tick); what the owner does next. It never says the result is accepted.
+
+In a round whose lanes ran with `pai round launch --headless` (no window, no checkpoint, no queue ticked item by item) the
+per-lane lines become one `headless:` line: how many lanes are done (DONE there), ended without DONE, failed, signed out
+(claude said the sign-in is no longer valid), killed, running or not started, with the names of those that are not done, and
+the round's cost as `pai round budget` counts it (`so far` while a run is going; runs of unknown cost are named). Each lane
+that is not done gets a line of its own (exit code, reason), and `you:` says what to do about each (sign in again, read
+`pai round wait LANE`, wait, launch). `all lanes done (DONE there)` replaces `all lanes sealed final` once every lane has DONE.
+The state of a lane is the one `pai round brief` and `pai round close` use (`swarm/round_wait.py`, `hl_state`).
 
 ## pai round collect
 

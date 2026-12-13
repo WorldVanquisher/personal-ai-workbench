@@ -65,7 +65,8 @@ def headless_items(ln, x):
              ("exit %s" % st["exit"] if st["exit"] is not None else "没有运行记录") + ("; " + why if why else "")),
             ("最近一次运行的花费已知", bool(last) and st["cost_usd"] is not None, "" if st["cost_usd"] is None else "%.4f USD" % st["cost_usd"]),
             ("worktree 干净", x["worktree"] == "clean", x["worktree"]),
-            ("有 RESULTS.md", os.path.isfile(os.path.join(folder, "RESULTS.md")), ""),
+            # a review lane hands in REVIEW.md where the others hand in RESULTS.md (handoff_check knows the same lane by it)
+            ("有 RESULTS.md（复核线：REVIEW.md）", any(os.path.isfile(os.path.join(folder, n)) for n in ("RESULTS.md", "REVIEW.md")), ""),
             ("有 DONE", st["done"], ""),
             ("交接没有缺项（commit-messages、patches 成对，文中点名的文件都在）", st["done"] and not gaps,
              "; ".join(gaps[:2]) + (" …" if len(gaps) > 2 else "") if gaps else ("" if st["done"] else "没有 DONE，没查"))]
