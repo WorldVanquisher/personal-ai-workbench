@@ -70,7 +70,7 @@
       const x = by[ln.name] || {};
       const tr = document.createElement("tr");
       cell(tr, ln.name, "mono");
-      const st = cell(tr, x.state || "未查", x.state ? "state-" + x.state : "");
+      const st = cell(tr, x.shown_state || x.state || "未查", x.shown_class || (x.state ? "state-" + x.state : ""));
       if (x.why) st.title = x.why;
       cell(tr, x.window || ln.tmux_target, "mono");
       cell(tr, x.worktree);

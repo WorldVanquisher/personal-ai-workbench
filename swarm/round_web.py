@@ -114,6 +114,18 @@ def headless_of(ln, row):
             "done": done, "quiet_problem": _t(row.get("quiet_problem")) if h.get("running") else None}
 
 
+def shown_state(row, h):
+    """(text, class) the page shows as a lane's state. The one place that rule lives: a lane with a headless record has no
+    tmux window by design, so `no-window` is not a fault there and is shown as `headless: running` / `headless: ended`
+    (neutral); a lane that should have a window and has none, and every other state, is shown as `pai round status` says.
+    The status row itself (its `state`) is not changed."""
+    state = row.get("state")
+    if state == "no-window" and row.get("headless"):
+        running = bool((h or {}).get("running"))
+        return ("headless: running" if running else "headless: ended"), ("headless-running" if running else "headless-ended")
+    return state, ("state-%s" % state if state else "")
+
+
 def headless_total(r, cfg):
     """One line for the whole round: what the round cost the way `pai round budget` and the budget line count it
     (round_collect.round_total: headless runs, rc runs and jev), what part of it the headless runs are, and the
@@ -191,6 +203,7 @@ class Board:
                 d["headless"] = headless_of(by[x["lane"]], x)
             except Exception as e:  # noqa: BLE001  one lane's bad record costs that lane's headless part only
                 d["headless"] = {"error": "%s: %s" % (type(e).__name__, _t(str(e)))}
+            d["shown_state"], d["shown_class"] = shown_state(x, d["headless"])
             out.append(d)
         total = headless_total(r, cfg)
         if total:

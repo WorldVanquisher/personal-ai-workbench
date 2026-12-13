@@ -161,6 +161,43 @@ class Data(Fixture):
         self.assertEqual(h["last"]["refused_total"], 0)
 
 
+class ShownState(Fixture):
+    """W2: a lane with a headless record has no tmux window by design; the page does not show that in red."""
+
+    def shown(self, name="alpha"):
+        x = self.lane(name)
+        return x["state"], x["shown_state"], x["shown_class"]
+
+    def test_headless_lane_without_window_is_neutral_not_no_window(self):
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 0.1, "unknown_cost_runs": 0, "last_exit": 0}
+        self.assertEqual(self.shown(), ("no-window", "headless: ended", "headless-ended"))  # status row unchanged
+
+    def test_running_headless_lane(self):
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 0.1, "unknown_cost_runs": 0, "last_exit": 0}
+        lk = rh.lock(a)
+        self.addCleanup(lk.close)
+        self.assertEqual(self.shown(), ("no-window", "headless: running", "headless-running"))
+
+    def test_lane_that_should_have_a_window_stays_red(self):
+        self.assertEqual(self.shown("beta"), ("no-window", "no-window", "state-no-window"))
+
+    def test_only_no_window_is_replaced(self):
+        for st in ("exited", "running", "idle"):
+            self.assertEqual(round_web.shown_state({"state": st, "headless": {"running": False}}, None), (st, "state-" + st))
+
+    def test_status_fields_of_pai_round_status_are_untouched(self):
+        a = self.r["lanes"][0]
+        a["headless"] = {"runs": 1, "usd": 0.1, "unknown_cost_runs": 0, "last_exit": 0}
+        self.write()
+        import rc
+        r = dict(self.r, _path=self.file)
+        row = rs.status(r, tmux=rc.Tmux(os.environ["PAI_ROUND_TMUX_SOCKET"]), cfg={})[0]
+        self.assertEqual(row["state"], "no-window")
+        self.assertNotIn("shown_state", row)
+
+
 class Web(Fixture):
     def serve(self):
         self.write()
@@ -203,6 +240,11 @@ class Web(Fixture):
         for bad in ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write", "POST", "method:"):
             self.assertNotIn(bad, js)
         self.assertIn("headless", js)
+        self.assertIn("shown_state", js)
+        css = self.get("/static/round.css")[2].decode()
+        self.assertIn("@media (max-width: 760px)", css)
+        self.assertIn("minmax(0, 1fr)", css)
+        self.assertIn(b'name="viewport"', page)
 
 
 if __name__ == "__main__":

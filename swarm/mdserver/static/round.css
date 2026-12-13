@@ -1,11 +1,29 @@
-.round-main { display: grid; gap: 1.25rem; padding: 1rem; }
+.round-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; padding: 1rem; min-width: 0; }
+.round-main > section { min-width: 0; }
 .round-main h2 { display: flex; align-items: center; gap: .75rem; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
 .round-main table { border-collapse: collapse; width: 100%; font-size: .9rem; }
-.round-main th, .round-main td { border-bottom: 1px solid var(--border); padding: .35rem .5rem; text-align: left; vertical-align: top; }
+.round-main th, .round-main td { border-bottom: 1px solid var(--border); padding: .35rem .5rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.round-main th { white-space: nowrap; }
 .round-main td.state-running { color: var(--add); }
 .round-main td.state-blocked-on-dialog, .round-main td.state-owner-draft { background: var(--signal); font-weight: 600; }
 .round-main td.state-exited, .round-main td.state-no-window { color: var(--del); }
+.round-main td.headless-running { color: var(--add); }
+.round-main td.headless-ended { color: var(--muted); }
 .round-main code, .round-main .mono { font-family: var(--ef-mono); }
 #decisions li { margin-bottom: .5rem; }
 .disagrees { color: var(--del); font-weight: 600; }
+.facts dd { overflow-wrap: anywhere; }
+.round-main li, .round-main p, .banner { overflow-wrap: anywhere; }
+/* phone width: the wide tables keep a readable width and scroll inside their own box, the page itself never scrolls sideways */
+@media (max-width: 760px) {
+  .round-main { padding: .5rem; }
+  .round-main table { min-width: 34rem; font-size: .85rem; }
+  #lanes td:nth-child(2) { min-width: 9rem; }
+  #headless { min-width: 64rem; }
+  #headless td:nth-child(2) { min-width: 12rem; }
+  #headless td:nth-child(5), #headless td:nth-child(6) { min-width: 11rem; }
+  #headless td:nth-child(7) { min-width: 20rem; }
+  .round-main button { min-height: 2.5rem; min-width: 2.75rem; }
+}
+.round-main td.mono, .round-main td:first-child { overflow-wrap: normal; white-space: nowrap; }
