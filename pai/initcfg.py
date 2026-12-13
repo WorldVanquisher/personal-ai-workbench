@@ -12,9 +12,9 @@
 
 import json
 import os
+import pathlib
 import re
 import tomllib
-import urllib.parse
 
 from pai import config
 
@@ -413,7 +413,7 @@ def local_origin(path):
     configuration refuses spaces), so it becomes a file:// URL with the same bytes percent-encoded; git decodes it."""
     if not re.search(r"\s", path):
         return path
-    return "file://" + urllib.parse.quote(os.path.abspath(path), safe="/")
+    return pathlib.Path(os.path.abspath(path)).as_uri()
 
 
 def make_local_remote(repo, bare, branch):

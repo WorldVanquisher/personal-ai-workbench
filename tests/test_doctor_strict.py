@@ -3,6 +3,7 @@ PROBLEM with its file, line and fix, and doctor exits 1; the three files must ag
 import contextlib
 import io
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -124,7 +125,7 @@ class StrictDoctor(unittest.TestCase):
         self.assertEqual(row["state"], "missing")
         self.assertIn("must be a branch name", row["detail"])
         self.assertIn("base_branch", row["detail"])
-        self.assertEqual((row["need"], row["fix"]), ("essential", "nano " + self.paths["round"]))
+        self.assertEqual((row["need"], row["fix"]), ("essential", "nano " + shlex.quote(self.paths["round"])))
 
     def test_fix_command_is_one_shell_word_when_the_path_has_a_space(self):
         """P29B-002: the `fix` line is meant to be copied into a shell."""
