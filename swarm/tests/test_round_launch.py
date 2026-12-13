@@ -315,6 +315,12 @@ class Launch(unittest.TestCase):
         self.assertIn("NOT RUNNING", text)
         self.assertIn("exited", text)
 
+    def test_a_started_claude_is_not_reported_as_not_running_with_wait_zero(self):
+        """`--wait 0` skips the wait for the input box, not the look at the pane: a lane that did start must not be
+        judged by the row taken before the start (no window then), which printed NOT RUNNING and returned 1."""
+        self.assertEqual(self.launch(wait=0.0), 0, self.lines)
+        self.assertNotIn("NOT RUNNING", "\n".join(self.lines))
+
     def test_a_shell_only_window_is_respawned(self):
         self.assertEqual(self.launch(), 0)
         pid = self.jsonl("starts.jsonl")[0]["pid"]
