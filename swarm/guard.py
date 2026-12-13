@@ -35,6 +35,10 @@ of them would also stop ordinary work:
     `mv DIR ...`, `dd of=FILE`, `kill %1`, `kill -- -PGID`;
   - a symbolic link made earlier in the same command line (`ln -sfn /elsewhere wt/l && rm -rf wt/l/x`): the link does
     not exist yet when the command is checked, so the target still resolves inside the lane.
+Scripts (PAIR24): a file that the same command writes with a here-document and then runs with a shell, and an existing untracked
+file of the lane's own places that a shell runs, are read like typed commands (_written_scripts, check_existing_scripts). Still
+unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
+over 64 KiB or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
 targets inside the lane. Anything beyond that is for the brief, the permission mode and a person to watch.
 """
@@ -43,6 +47,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -826,9 +831,17 @@ def _strip_data_heredocs(command):
     return "\n".join(out)
 
 
-def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False):
+def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False, via=0):
     """Return None if the shell command is allowed, else a reason. GIT_ENV: the whole command has a GIT_* assignment (set at
-    depth 0, passed on to the strings that are shell code)."""
+    depth 0, passed on to the strings that are shell code). VIA: how many scripts written by here-documents this check is
+    inside (see _written_scripts)."""
+    reason = _check_command(command, depth, git_env, apply_ok, pager)
+    if reason or depth:
+        return reason
+    return _written_scripts(_join_continuations(command), via)
+
+
+def _check_command(command, depth, git_env, apply_ok, pager):
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
@@ -906,6 +919,193 @@ def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False):
             "find" in programs and any(t in FIND_ACTIONS for t in toks))
         if risky:
             return "commands that modify files may not touch the .git directory"
+    return None
+
+
+# ---------------------------------------------------------------- scripts the worker writes and runs (PAIR24 guardscript)
+# G1: one command writes a file with a here-document and then a shell runs it: the body is checked like a typed command.
+# G2: a shell runs a file that already exists: see check_existing_scripts. Not read, on purpose: `python3 x.py`, `node x.js`,
+# make, and any other program that runs a command (the module docstring lists them).
+SCRIPT_SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+SCRIPT_MAX_BYTES = 64 * 1024
+SCRIPT_DEPTH = 3
+_RUN_PREFIX = {"exec", "command", "time", "nohup", "builtin", "env", "nice"}
+_SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
+
+
+def _runs_of_scripts(command):
+    """The file words that a shell runs in this command (text, here-document bodies dropped): `bash F`, `sh -e F`, `. F`,
+    `source F`, `./F`, `/opt/x/F`. Not `bash -c STRING`, not `bash -n F` (parse only). Words with $, `, * or ? are skipped."""
+    toks = _tokens(_strip_heredocs(command).replace("\n", " ; "))
+    out, start = [], True
+    k = 0
+    while k < len(toks):
+        raw = toks[k]
+        if raw.startswith(("<", ">")) and raw not in ("<(", ">("):  # a redirection: its file is not a program
+            k += 2
+            continue
+        if _is_op(raw):
+            start = True
+            k += 1
+            continue
+        if not start:
+            k += 1
+            continue
+        if VAR_ASSIGN_RE.match(raw) or os.path.basename(raw) in _RUN_PREFIX:
+            k += 1
+            continue
+        start = False
+        base = os.path.basename(raw)
+        word = None
+        if base in SCRIPT_SHELLS:
+            j = k + 1
+            while j < len(toks) and not _is_op(toks[j]):
+                a = toks[j]
+                if a == "--":
+                    j += 1
+                    break
+                if a in ("-c", "-n") or (a.startswith("-") and not a.startswith("--") and ("c" in a or "n" in a)):
+                    break
+                if a.startswith("-"):
+                    j += 2 if a in _SHELL_OPT_VALUE else 1
+                    continue
+                break
+            else:
+                j = len(toks)
+            if j < len(toks) and not _is_op(toks[j]) and not (toks[j].startswith("-") and toks[j] != "--"):
+                word = toks[j]
+        elif raw in (".", "source"):
+            if k + 1 < len(toks) and not _is_op(toks[k + 1]):
+                word = toks[k + 1]
+        elif "/" in raw:
+            word = raw
+        if word and not re.search(r"[$`*?\[\]{}~]", word):
+            out.append(word)
+        k += 1
+    return out
+
+
+def _heredoc_files(command):
+    """{normalised path: body} for the files that `cat > F <<'E'`, `cat >> F <<E` and `tee [-a] F <<E` write in this command
+    (a later write replaces an earlier one; `>>` and `tee -a` add). A target with $, `, * or ? in it is skipped."""
+    lines, files, i = command.split("\n"), {}, 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        docs = _line_heredocs(line)
+        bodies = []
+        for dash, word, _quoted in docs:
+            body = []
+            while i < len(lines):
+                if (lines[i].lstrip("\t") if dash else lines[i]) == word:
+                    i += 1
+                    break
+                body.append(lines[i])
+                i += 1
+            bodies.append("\n".join(body))
+        if not docs:
+            continue
+        toks = _tokens(line)
+        progs, targets, append, start = set(), [], False, True
+        for k, t in enumerate(toks):
+            if _is_op(t):
+                if t in (">", ">>") and k + 1 < len(toks) and not _is_op(toks[k + 1]):
+                    targets.append(toks[k + 1])
+                    append = append or t == ">>"
+                start = not t.startswith(("<", ">"))
+                continue
+            if start and not VAR_ASSIGN_RE.match(t):
+                progs.add(os.path.basename(t))
+                if os.path.basename(t) == "tee":
+                    for u in toks[k + 1:]:
+                        if _is_op(u):
+                            break
+                        if u == "-a" or u == "--append":
+                            append = True
+                        elif not u.startswith("-"):
+                            targets.append(u)
+                start = False
+        if not progs & {"cat", "tee"}:
+            continue
+        for t in targets:
+            if re.search(r"[$`*?]", t) or t.startswith("/dev/"):
+                continue
+            p = os.path.normpath(t)
+            files[p] = (files.get(p, "") + "\n" if append and p in files else "") + "\n".join(bodies)
+    return files
+
+
+def _first_refused_line(body, check):
+    for line in body.split("\n"):
+        if line.strip() and check(line):
+            return line.strip()
+    return None
+
+
+def _written_scripts(command, via):
+    """G1. The reason for a refusal, or None."""
+    if via >= SCRIPT_DEPTH or "<<" not in command:
+        return None
+    files = _heredoc_files(command)
+    if not files:
+        return None
+    for word in _runs_of_scripts(command):
+        body = files.get(os.path.normpath(word))
+        if body is None:
+            continue
+        reason = check_command(body, via=via + 1)
+        if reason:
+            return _script_reason(word, body, reason, "written by this command and run by it")
+    return None
+
+
+def _script_reason(word, body, reason, how):
+    line = _first_refused_line(body, lambda ln: check_command(ln, depth=1))
+    return "the script %s (%s) has a command that is refused%s: %s" % (
+        word, how, " (`%s`)" % line[:120] if line else "", reason)
+
+
+def _is_tracked(path):
+    """True when git tracks the file (read-only `git ls-files`), False when it does not, None when that cannot be told."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", os.path.basename(path)], cwd=os.path.dirname(path),
+                           env=env, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.returncode == 0
+
+
+def check_existing_scripts(command, cwd, places, via=0):
+    """G2. A shell in COMMAND runs a file that already exists: read it when it is a regular file (not a link) of at most
+    SCRIPT_MAX_BYTES, inside one of PLACES (the worktree and the lane's own folders), not tracked by git (a tracked script,
+    such as a test helper, is the repository's own and may use git in a scratch repository), and check what is in it like a
+    typed command. Whatever cannot be read, or told, is not looked at (as before). Returns a reason or None."""
+    if via >= SCRIPT_DEPTH:
+        return None
+    real_places = [_real(p) for p in places if p]
+    for word in _runs_of_scripts(command):
+        path = word if os.path.isabs(word) else os.path.join(cwd or ".", word)
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > SCRIPT_MAX_BYTES:
+                continue
+            real = _real(path)
+            if not any(_under(real, p) for p in real_places):
+                continue
+            if _is_tracked(real) is not False:
+                continue
+            with open(real, "rb") as f:
+                data = f.read(SCRIPT_MAX_BYTES + 1)
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if len(data) > SCRIPT_MAX_BYTES or "\0" in text:
+            continue
+        reason = check_command(text, via=via + 1) or check_existing_scripts(text, cwd, places, via + 1)
+        if reason:
+            return _script_reason(word, text, reason, "already on disk and run by this command")
     return None
 
 
@@ -2228,8 +2428,10 @@ def hook_main(mode, argv):
         command = _join_continuations(tin.get("command", ""))  # what the shell reads: every check sees the joined lines
         reason = check_command(command, apply_ok=lambda: scratch_applies(command, root, allowed, cwd)) or check_write_targets(
             command, root, allowed, cwd)
+        lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
+        if not reason:
+            reason = check_existing_scripts(command, cwd, [root] + lane_dirs)
         if not reason and "--strict-destructive" in argv:
-            lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
             reason = check_destructive(command, root, lane_dirs, cwd)
     else:
         path = tin.get("file_path") or tin.get("notebook_path") or tin.get("path")
