@@ -221,7 +221,7 @@ def workbench_home(cwd=None, env=None):
     return os.path.realpath(os.path.expanduser(os.path.join(base, "pai-workbench"))), "built-in default"
 
 
-def _pointers_off(cwd, env):
+def pointers_off(cwd, env):
     """True when NO_POINTERS_VAR names the Git directory of the repository around cwd."""
     off = env.get(NO_POINTERS_VAR)
     common = git_common_dir(cwd) if off else None
@@ -243,7 +243,7 @@ def discover_env(cwd=None, env=None):
                 out[var] = (value, "PAI_HOME")
     wanted = [v for v in POINTERS if not env.get(v) and v not in out
               and not (v == "PAI_ROUND_CONFIG" and (env.get("PAI_ROUND_HOME") or "PAI_ROUND_HOME" in out))]
-    if wanted and not _pointers_off(cwd, env):
+    if wanted and not pointers_off(cwd, env):
         found = git_pointers(cwd)
         for var in wanted:
             if found.get(POINTERS[var]):

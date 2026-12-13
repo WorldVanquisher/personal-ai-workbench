@@ -910,6 +910,9 @@ def run(a, out=print, inp=input, env=None, getkey=None):
     if state == "linked":
         raise InitStop("%s is a linked worktree. Run pai init in the main clone%s: the mastermind manual belongs only "
                        "there." % (start, (" (" + root + ")") if root else ""))
+    if state not in ("none", "gitdir") and config.pointers_off(root or start, env):
+        raise InitStop("%s is the repository of a running lane (%s is set): pai init would change the pai.* keys every "
+                       "worktree of it shares. Run it outside the lane." % (root or start, config.NO_POINTERS_VAR))
     if state == "gitdir":
         raise InitStop("%s is inside a .git folder or a bare repository; run pai init in the working folder" % start, 2)
     clone = getattr(a, "clone", None)
@@ -1195,6 +1198,9 @@ def where(name=None, cwd=None, env=None, out=print):
             ("workbench", (lambda h: (os.path.join(h[0], "projects"), h[1]))(config.workbench_home(cwd, env))))
     for label, (path, src) in rows:
         out("%-10s %s   (%s%s)" % (label, path, src, "" if os.path.exists(path) else "; does not exist yet"))
+    if config.pointers_off(cwd, env):
+        out("note       the pai.* keys of this repository are not followed here (%s is set, as for a headless lane)"
+            % config.NO_POINTERS_VAR)
     return 0
 
 

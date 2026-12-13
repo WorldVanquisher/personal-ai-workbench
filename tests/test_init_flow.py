@@ -1032,6 +1032,27 @@ class CommandLine(Sandbox):
         self.assertEqual(config.git_pointers()["pai.config"], cfg)
 
     @needs_git
+    def test_a_lane_does_not_change_the_keys_of_its_repository_and_where_says_they_are_not_followed(self):
+        d = initcfg.create_repo(self.folder())
+        os.chdir(d)
+        self.assertEqual(self.run_cli("init", "--yes")[0], 0)
+        before = config.git_pointers(d)
+        self.assertIn("pai.config", before)
+        config_file = Path(config.git_common_dir(d), "config")
+        text = config_file.read_text()
+        with mock.patch.dict(os.environ, {config.NO_POINTERS_VAR: config.git_common_dir(d)}):
+            code, _, err = self.run_cli("init", "--yes", "--repo", d)
+            self.assertEqual(code, 1)
+            self.assertIn("running lane", err)
+            lines = []
+            self.assertEqual(initcfg.where(cwd=d, out=lines.append), 0)
+            self.assertIn("not followed here", lines[-1])
+        self.assertEqual(config_file.read_text(), text)
+        lines = []
+        initcfg.where(cwd=d, out=lines.append)
+        self.assertNotIn("not followed here", "\n".join(lines))
+
+    @needs_git
     def test_linked_worktree_exit_code(self):
         d = initcfg.create_repo(self.folder())
         Path(d, "f").write_text("x")

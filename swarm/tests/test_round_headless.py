@@ -94,8 +94,8 @@ RUNNER_DENY = [  # the deny list of the NAS runner (bench runner.py), copied her
     "Bash(crontab:*)", "Bash(systemctl:*)", "Bash(docker:*)", "Bash(pip install:*)", "Bash(npm install:*)",
     "Bash(printenv:*)", "Bash(env)"]
 # D6: the writing forms that the prefix rule `Bash(git apply --check:*)` would let through
-APPLY_DENY = ["Bash(git apply * --apply*)", "Bash(git apply * --index*)", "Bash(git apply * --cached*)",
-              "Bash(git apply * --3way*)", "Bash(git apply * -3*)", "Bash(git apply * --reject*)"]
+APPLY_DENY = ["Bash(git apply * --ap*)", "Bash(git apply * --ind*)", "Bash(git apply * --ca*)", "Bash(git apply * --3*)",
+              "Bash(git apply * -3*)", "Bash(git apply * --rej*)", "Bash(git apply * --int*)", "Bash(git apply * --bu*)"]
 BUILT_IN_DENY = RUNNER_DENY + APPLY_DENY
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's; written out here on purpose
 DEFAULTS = ["Bash(git apply --check:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)"]
@@ -264,7 +264,8 @@ class Headless(L2Fixture):
         import guard
         import round_headless
         globs = [r[len("Bash("):-1] for r in round_headless.DENY if r.startswith("Bash(git apply ")]
-        for flag in ("--apply", "--index", "--cached", "--3way", "-3", "--reject"):
+        for flag in ("--apply", "--index", "--cached", "--3way", "-3", "--reject", "--ap", "--ind", "--cac", "--3", "--rej",
+                     "--intent-to-add", "--build-fake-ancestor=x"):
             for cmd in ("git apply --check %s fix.patch" % flag, "git apply --check fix.patch %s" % flag):
                 self.assertTrue(any(fnmatch.fnmatchcase(cmd, g) for g in globs), cmd)
                 self.assertIsNotNone(guard.check_command(cmd), cmd)
@@ -282,7 +283,7 @@ class Headless(L2Fixture):
         self.assertTrue(lines[i + 1].startswith("  reason   claude said: " + said), lines[i + 1])
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", out)
         self.assertIn("`claude auth login`", lines[i + 2])
-        self.assertTrue(lines[i + 2].startswith("  login    claude is not signed in on this machine"), lines[i + 2])
+        self.assertTrue(lines[i + 2].startswith("  login    claude's sign-in on this machine is not valid"), lines[i + 2])
         code, waited, err = self.run_round("wait", "alpha", "--round-file", self.file)
         self.assertEqual(code, 1, waited + err)
         self.assertIn(lines[i + 1], waited.splitlines())
@@ -296,6 +297,7 @@ class Headless(L2Fixture):
         self.assertIn("claude said: usage limit reached", line)
         self.assertNotIn("\x1b", line)
         self.assertLess(len(line), 300)
+        self.assertLessEqual(len(line.split("claude said: ", 1)[1]), round_headless.REASON_MAX)
         self.assertNotIn("  login  ", out)
         self.behave(result="Failed to authenticate: only words in a good answer")
         code, out, err = self.go("--max-budget-usd", "2", "--write")

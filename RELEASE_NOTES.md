@@ -65,8 +65,8 @@ from 1.0.0: read "Upgrading from 1.0.0" below.
   when one would be refused. `pai round wait [LANE ...]` waits for the runs without writing anything, prints how each
   ended, its cost and whether the handoff has its `DONE` file, and exits 1 for a failed run and 2 at `--timeout`.
   <!-- a84c2c5 4c9b8a2 f95401c b6e77a9 -->
-- When claude ends a headless run with an error, the report quotes what it said (masked, one line), and an expired or
-  missing sign-in is named as such, with the command that fixes it. Before, such a run read `exit 1, success`.
+- When claude ends a headless run with an error, the report quotes what it said (masked, one line), and an expired
+  sign-in is named as such, with the command that fixes it. Before, such a run read `exit 1, success`.
 - A headless run counts the tool calls claude was refused, by who refused them (the guard, claude's permission layer, its
   classifier, its built-in safety check). `pai round wait --refusals` lists them and `--full` shows whole commands;
   credentials are masked by pattern, so read the list before you share it. <!-- 6f075f3 88e277b 0bd677c -->
@@ -102,10 +102,11 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
   `git show`. <!-- 2caa7c5 e77d4bc -->
 - **The headless claude no longer gets your `PAI_*` variables or `VAULT`.** It gets a private `PAI_SWARM_HOME` and an empty
   private `XDG_CONFIG_HOME`, and the pai it runs does not follow the `pai.*` keys of the lane's own repository. `HOME` is
-  unchanged. Tools that follow `XDG_CONFIG_HOME`, such as `gh`, see the empty folder too, so a lane that used your `gh`
-  sign-in from `~/.config/gh` will not find it. <!-- 76be996 2e0e631 -->
+  unchanged. Other tools that follow `XDG_CONFIG_HOME` see the empty folder too. <!-- 76be996 2e0e631 -->
 - **Processes and tmux servers a headless run leaves behind are ended** when it ends, and its private `TMPDIR` is removed.
   <!-- 92e62c0 90757ea -->
+- **`--timeout` and `--grace` refuse values that make no sense** (`--timeout` 0, negative, not finite or above 2000000 s;
+  a negative `--grace`) before anything starts. <!-- 9782071 a2b249e -->
 - **The output of a headless run is `<time>.jsonl`**, one event per line, instead of `<time>.json`. Old files are still read.
   <!-- d54a5e7 -->
 - **The guard of round lanes refuses more**: deletes whose target it cannot verify, kills by name, writes through links, shell
@@ -211,7 +212,8 @@ Configuration files, notes, run state and rounds stay as they are. What is diffe
 
 ### Known limitations
 
-- A headless run with a real Claude under the private `XDG_CONFIG_HOME` has not been tried yet; the tests use a stand-in.
+- The private `XDG_CONFIG_HOME` was tried with a real Claude (Code 2.1.332) on one Linux machine only: sign-in, Git, Go
+  and npm worked. The tests use a stand-in.
 - The deny rules for the writing forms of `git apply --check` were checked with a pattern matcher that reads `*` as any
   text, not with a real Claude. The guard refuses the same forms by itself.
 - Pause covers `pai round` on one machine only: `pai paste`, `pai run`, keys you type into tmux and your own timers are

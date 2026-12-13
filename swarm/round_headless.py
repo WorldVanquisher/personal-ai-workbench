@@ -641,8 +641,11 @@ DENY = (  # the NAS runner's list (bench runner.py); every headless run is told 
     "Bash(printenv:*)", "Bash(env)",
     # D6: `Bash(git apply --check:*)` of DEFAULT_ALLOW is a prefix rule, so it also lets `git apply --check --apply p.patch`
     # through without a prompt. The guard refuses these forms (and their abbreviations) too; this is the second check.
-    "Bash(git apply * --apply*)", "Bash(git apply * --index*)", "Bash(git apply * --cached*)",
-    "Bash(git apply * --3way*)", "Bash(git apply * -3*)", "Bash(git apply * --reject*)")
+    # git takes any unambiguous start of a long option, so the rules end at the shortest one: --ap, --ind, --ca, --3, --rej, and
+    # --int(ent-to-add) and --bu(ild-fake-ancestor), which the guard refuses as well. Short options bundled with -3 (-v3)
+    # are left to the guard: a `*` pattern cannot tell them from a file name.
+    "Bash(git apply * --ap*)", "Bash(git apply * --ind*)", "Bash(git apply * --ca*)", "Bash(git apply * --3*)",
+    "Bash(git apply * -3*)", "Bash(git apply * --rej*)", "Bash(git apply * --int*)", "Bash(git apply * --bu*)")
 
 # O14 (PAIR12 wisoallow I3): read-only rules every headless run allows, after the owner's [headless] allowed_tools. In
 # 12-08 runs claude's permission layer refused mostly `git apply --check`, and a lane handed in a patch that did not apply.
@@ -908,7 +911,7 @@ def error_reason(text, res):
     said = "".join(c if c.isprintable() else " " for c in said)
     if not said and not login:
         return None
-    return {"text": said if len(said) <= REASON_MAX else said[:REASON_MAX] + "…", "login": login}
+    return {"text": said if len(said) <= REASON_MAX else said[:REASON_MAX - 1] + "…", "login": login}
 
 
 def reported_cost(res):
@@ -982,7 +985,7 @@ def end_lines(entry, cost, h):
     if reason.get("text"):
         lines.insert(1, "  reason   claude said: %s" % reason["text"])
     if reason.get("login"):
-        lines.insert(2 if reason.get("text") else 1, "  login    claude is not signed in on this machine, so no lane can run: sign in "
+        lines.insert(2 if reason.get("text") else 1, "  login    claude's sign-in on this machine is not valid, so a lane cannot run here: sign in "
                      "with `claude auth login`, then launch again")
     lines += refused_lines(entry.get("refused"))
     if entry.get("partial"):
