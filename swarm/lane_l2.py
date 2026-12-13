@@ -234,17 +234,22 @@ def scope_overlaps(lanes):
 
 REVIEW_SUFFIX = "rev"
 REVIEW_TEMPLATE = "review-lane.md"
+# The folder below which a review lane's scope.write path is `<REVIEW_SCRATCH>/<lane>rev` (one per lane, so two review lanes
+# never share a path). It names nothing in the repository: the guard
+# (swarm/round_guard.py) only blocks worktree writes when a lane has an allowed path, so with no path at all the whole worktree
+# would be writable; with this one every write in the worktree is outside the scope.
+REVIEW_SCRATCH = "review-scratch-nothing-here"
 
 
 def review_lane(name, d, template=None):
     """The definition of the review lane `<name>rev` of lane `name` (`review = true`): same agent and model, a scope
-    with no repository path (its guard allows the handoff and work folders only), one item, and the built-in review
+    a scope whose only path is a placeholder below REVIEW_SCRATCH (its guard allows the handoff and work folders only), one item, and the built-in review
     template or the lane's `review_template`. Pure; the caller has checked the name and the template."""
     pfx = d["prefix"] + "-REV"
     ids = item_ids(d)
     out = {"name": name + REVIEW_SUFFIX, "prefix": pfx, "git": "read-only", "items": ["%s-001" % pfx],
            "goal": "Independent review of lane %s: redo its checks, probe its boundaries, check its claims, report REVIEW.md" % name,
-           "scope": {"read": []}, "decisions_worker": ["implementation", "testing"],
+           "scope": {"write": ["%s/%s" % (REVIEW_SCRATCH, name + REVIEW_SUFFIX)]}, "decisions_worker": ["implementation", "testing"],
            "review_of": {"lane": name, "items": "%s..%s" % (ids[0], ids[-1]) if len(ids) > 1 else (ids[0] if ids else "")}}
     for k in ("agent", "permission_mode", "model", "effort"):
         if k in d:
@@ -601,7 +606,7 @@ def render_body(round_rec, ln, d, contracts, template=None):
                   % _paths(scope["append_only"]))
     if scope.get("read"):
         sc.append("Read for reference: %s" % _paths(scope["read"]))
-    if d.get("review_of") and not (scope.get("write") or scope.get("append_only")):
+    if d.get("review_of"):
         sc.append("Review lane for `%s`: write only into your handoff folder `%s` and your work folder `%s`. "
                   "The repository, including this worktree, is read only." % (
                       d["review_of"].get("lane"), ln.get("handoff_dir") or "<handoff_dir>", ln.get("work_dir") or "<work_dir>"))

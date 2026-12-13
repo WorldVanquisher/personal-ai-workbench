@@ -2,6 +2,8 @@
 disposable repositories only; no real round is read."""
 import json
 import os
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -73,13 +75,15 @@ class Expansion(unittest.TestCase):
         self.assertEqual(r["agent"], "claude")
         self.assertEqual(r["model"], "m1")
         self.assertEqual(r["review_of"], {"lane": "alpha", "items": "R9-ALP-001..R9-ALP-005"})
-        self.assertFalse(r["scope"].get("write") or r["scope"].get("append_only"))  # no repository path
+        self.assertEqual(r["scope"].get("write"), [lane_l2.REVIEW_SCRATCH + "/alpharev"])  # a path that names nothing in the repository
+        self.assertFalse(r["scope"].get("append_only"))
         self.assertNotIn("review", r)
         self.assertEqual(doc["warnings"], [])
 
     def test_defaults_review_true_reviews_every_lane(self):
         doc = load(HEAD + "review = true\n" + ALPHA % "" + BETA)
         self.assertEqual(list(doc["lanes"]), ["alpha", "alpharev", "beta", "betarev"])
+        self.assertEqual(doc["warnings"], [])  # the review lanes' placeholder paths differ: no "same path" warning
 
     def test_refusals_say_why(self):
         self.assertIn("already defines lanes.alpharev", refused(HEAD + ALPHA % "review = true" + ALPHA.replace(
@@ -142,16 +146,26 @@ class RoundNewWithReview(test_round_l2.L2Fixture):
         with open(rev["prompt_file"], encoding="utf-8") as f:
             prompt = f.read()
         self.assertIn("Independent review of lane alpha (round R9-TEST)", prompt)
-        self.assertIn(os.path.join(r["lanes"][0]["handoff_dir"]), prompt)  # the reviewed lane's handoff folder
+        # the reviewed lane's handoff folder, whole (the review lane's own folder starts with the same text)
+        self.assertIn("`%s`" % r["lanes"][0]["handoff_dir"], prompt)
+        self.assertEqual(rev["def"]["git"], "read-only")
         self.assertIn(os.path.join(rev["handoff_dir"], "REVIEW.md"), prompt)
         self.assertNotRegex(prompt, r"\{\{(REVIEW|HANDOFF_DIR|WORK_DIR|LANE|RUN_ID)")
         with open(os.path.join(rev["worktree"], "CLAUDE.local.md"), encoding="utf-8") as f:
             l2 = f.read()
         self.assertIn("write only into your handoff folder", l2)
         self.assertNotIn("Scope: the whole repository", l2)
-        # the guard of the review lane allows no repository path
+        # the guard of the review lane: without an allowed path it lets the whole worktree be written, so the lane has one
+        # that names nothing; a write in the worktree is refused, in its handoff and work folders it is allowed
         import round_guard
-        self.assertEqual(round_guard.scope_allow(rev), [])
+        self.assertEqual(round_guard.scope_allow(rev), [lane_l2.REVIEW_SCRATCH + "/alpharev"])
+        hook = [h["hooks"][0]["command"] for h in round_guard.build_settings(r, rev)["hooks"]["PreToolUse"]
+                if h["matcher"].startswith("Edit")][0]
+        for where, want in ((rev["worktree"], 2), (rev["handoff_dir"], 0), (rev["work_dir"], 0)):
+            res = subprocess.run(shlex.split(hook), input=json.dumps({"tool_name": "Write", "tool_input": {
+                "file_path": os.path.join(where, "src", "x.py") if where == rev["worktree"] else os.path.join(where, "REVIEW.md")}}),
+                capture_output=True, text=True)
+            self.assertEqual(res.returncode, want, where + res.stderr)
         self.assertEqual(lane_l2.check_l2(r, "alpharev"), [])
         self.assertEqual(lane_l2.check_l2(r, "alpha"), [])
 

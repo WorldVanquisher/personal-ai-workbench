@@ -91,7 +91,7 @@ worktree、分支 `worker/<ROUND>/alpharev`、queue、L2、worker prompt 和交�
 | --- | --- |
 | `prefix`、`items` | 被复核 lane 的前缀加 `-REV`（`R9-ALP-REV`），一个条目 `R9-ALP-REV-001` |
 | `goal` | 对 lane `alpha` 的独立复核 |
-| `scope` | 不含任何仓库路径：守卫只允许它写自己的交接目录和工作目录，L2 里也这样写 |
+| `scope` | `write = ["review-scratch-nothing-here/<lane>rev"]`，一个在仓库里不对应任何东西的路径：守卫拦截它 worktree 里的所有写入，只允许写自己的交接目录和工作目录，L2 里也这样写（完全不写路径的 lane，守卫反而放开整个 worktree 的写入） |
 | `agent`、`permission_mode`、`model`、`effort` | 被复核 lane 写了就照抄，没写就用默认 |
 | `git` | `read-only` |
 
