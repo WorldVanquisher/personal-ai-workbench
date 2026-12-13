@@ -12,6 +12,7 @@ import shutil
 import stat
 import types
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -615,6 +616,28 @@ class Flow(Sandbox):
         remote = os.path.join(self.pai_home, "remotes", "my-practice.git")
         self.assertEqual([shlex.split(c) for c in undo[1].split("; ")],
                          [["git", "remote", "remove", "origin"], ["rm", "-rf", remote]])
+
+    @needs_git
+    def test_a_home_with_a_space_still_gives_a_valid_round_toml(self):
+        """P29B-004: the practice remote lives under PAI_HOME. With a space in that path the origin_url that init wrote
+        was refused by its own validation ("must not contain spaces"), and editing it by hand could not help."""
+        os.environ["PAI_HOME"] = os.path.join(self.t, "Jo Smith", "pai")  # restored by the sandbox's patch
+        d = self.folder()
+        code, out = self.init(d)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("PROBLEM", out)
+        bare = os.path.join(os.environ["PAI_HOME"], "remotes", "practice.git")
+        self.assertTrue(os.path.isdir(bare))
+        undo = next(l for l in out.splitlines() if l.startswith("created ") and "local remote" in l).split("undo: ", 1)[1]
+        self.assertEqual([shlex.split(c) for c in undo.rstrip(")").split("; ")],  # the path, not its file:// form, is removed
+                         [["git", "remote", "remove", "origin"], ["rm", "-rf", bare]])
+        origin = initcfg._git_out(d, "remote", "get-url", "origin")
+        self.assertTrue(origin.startswith("file:///") and "Jo%20Smith" in origin, origin)
+        self.assertEqual(initcfg._git_out(d, "ls-remote", "origin", "refs/heads/main").split()[1], "refs/heads/main")
+        round_toml = initcfg.paths("practice", d, os.environ)["round"]
+        with open(round_toml, encoding="utf-8") as f:
+            self.assertIn('origin_url = "%s"' % origin, f.read())
+        self.assertEqual(config.check_file("round", round_toml), [])
 
     @needs_git
     def test_empty_folder_yes(self):

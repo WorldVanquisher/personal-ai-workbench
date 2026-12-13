@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tomllib
+import urllib.parse
 
 from pai import config
 
@@ -407,6 +408,14 @@ def identity_problem(repo):
             '  git config --global user.name "Your Name"\n  git config --global user.email "you@example.com"')
 
 
+def local_origin(path):
+    """The origin URL to record for a bare repository at `path`. A path with whitespace cannot be an origin_url (the
+    configuration refuses spaces), so it becomes a file:// URL with the same bytes percent-encoded; git decodes it."""
+    if not re.search(r"\s", path):
+        return path
+    return "file://" + urllib.parse.quote(os.path.abspath(path), safe="/")
+
+
 def make_local_remote(repo, bare, branch):
     """A bare repository on this machine as origin (FIRST-USE 2a, done by init)."""
     if os.path.exists(bare):
@@ -415,7 +424,7 @@ def make_local_remote(repo, bare, branch):
     p = git(os.path.dirname(bare), "init", "-q", "--bare", "-b", branch, bare)
     if p.returncode:
         raise InitStop("git init --bare failed: %s" % p.stderr.strip())
-    add_remote(repo, bare)
+    add_remote(repo, local_origin(bare))
     return bare
 
 
@@ -1068,6 +1077,7 @@ def run(a, out=print, inp=input, env=None, getkey=None):
         created_remote = make_local_remote(repo, url, base)
         out("created     local remote %s as origin   (undo: git remote remove origin; rm -rf %s)" % (url, _shq(url)))
         log.append((url, "remote"))
+        url = local_origin(url)  # what origin is, and what round.toml records as origin_url
     elif remote_action == "url":
         add_remote(repo, url)
         out("added       origin %s (not pushed; when ready: git push -u origin %s)" % (url, base))
