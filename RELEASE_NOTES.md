@@ -2,8 +2,11 @@
 
 ## 1.0.2 (draft, not released)
 
-Pausing a round, review notes that can be taken back, a warning for lanes that may write one file, three new
-helper commands, and a number of fixes. There is nothing to migrate; see "Changed" for the prompt of a local repository.
+Pausing a round, headless lanes that run in the background and can be waited for, a spending line that pauses the round,
+a stricter guard for round lanes, review notes that can be taken back, a warning for lanes that may write one file,
+helper commands, and a number of fixes. There are no files to migrate, but headless runs and the guard behave differently
+from 1.0.0: read "Upgrading from 1.0.0" below.
+<!-- The commit numbers in these comments are commits of pull request 18, which reached main as one squash commit. -->
 
 ### New
 
@@ -56,6 +59,59 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
   smoke, the worktree rehearsal, the manual check and `git diff --check`, plus test modules named with `--tests`. Each
   step is reported as passed, failed or skipped with the reason. Linux and macOS; the repository is only read.
   <!-- 0ab6dec -->
+
+- `pai round launch LANE --headless --detach --write` runs a lane in the background, in a session of its own, so it goes on
+  when the terminal closes. Several lanes can be started with one call: every lane is checked first and none is started
+  when one would be refused. `pai round wait [LANE ...]` waits for the runs without writing anything, prints how each
+  ended, its cost and whether the handoff has its `DONE` file, and exits 1 for a failed run and 2 at `--timeout`.
+  <!-- a84c2c5 4c9b8a2 f95401c b6e77a9 -->
+- A headless run counts the tool calls claude was refused, by who refused them (the guard, claude's permission layer, its
+  classifier, its built-in safety check). `pai round wait --refusals` lists them and `--full` shows whole commands;
+  credentials are masked by pattern, so read the list before you share it. <!-- 6f075f3 88e277b 0bd677c -->
+- `wait` also checks the files a lane's handoff names and says which of them are missing. <!-- 88e277b f7f6b7e 6cb3b1b -->
+- `[budget] pause_at_usd = N` in `round.toml` pauses the round, as `pai round pause --write` does, once its recorded
+  spending reaches N US dollars. It is off when unset, fires once per line, and counts recorded cost only. <!-- 37b4a00
+  ae7395c 65f10e2 2e1afda -->
+- `pai round status` shows the heartbeat of a running headless run and marks one that has been quiet for longer than
+  `[headless] quiet_after_s`. <!-- 21ef811 929e5ba 394276e -->
+- `[headless] mcp_config` names the one MCP configuration file that headless runs load, and `[headless] disallowed_tools`
+  adds deny rules. `pai doctor` checks both, and `allowed_tools`, the way launch does. <!-- 4e2a4d9 515476c cbcf4a8 -->
+- A headless run that times out is ended in two steps (SIGTERM, then SIGKILL after `--grace`) and leaves a partial report:
+  Git status and diff, the newest checkpoint, and what claude had done. <!-- 84cd97e d54a5e7 -->
+- The `pai round` commands that read a round take `ROUND.json` both as an argument and as `--round-file`. <!-- 3af4697 -->
+- `python3 -B tools/claim_check.py --repo . --range BASE..HEAD` checks by experiment what a commit says about its tests: it
+  puts the product files back to the parent's version in a copy and the tests must fail. Linux and macOS.
+  <!-- b3e7c94 af8ad82 6c778e2 -->
+- `swarm/publish_check.py` also rejects experiment leftovers in the lines a commit adds (`--no-leftovers` turns it off).
+  <!-- e87b11f af8ad82 -->
+- `tools/full_checks.py` has an `env-matrix` step: the changed test modules run in three unclean environments.
+  <!-- bfa2e2f 1ab16b9 -->
+
+### Upgrading from 1.0.0
+
+Configuration files, notes, run state and rounds stay as they are. What is different in use:
+
+- **Headless runs load no MCP server** unless `[headless] mcp_config` names a file, whatever your own Claude settings list.
+  <!-- c3664da -->
+- **Headless runs always pass a deny list**: web fetch and search, `git push`, `git remote`, `curl`, `wget`, `ssh`, `docker`,
+  `sudo`, `pip install`, `npm install` and others, and the forms of `git apply --check` that write. `round.toml` can add to
+  it, not remove from it. It is not a sandbox: an interpreter you allow can still reach the network. <!-- c3664da -->
+- **Headless runs allow four read-only Git commands by default**: `git apply --check`, `git status`, `git log` and
+  `git show`. <!-- 2caa7c5 e77d4bc -->
+- **The headless claude no longer gets your `PAI_*` variables or `VAULT`.** It gets a private `PAI_SWARM_HOME` and an empty
+  private `XDG_CONFIG_HOME`, and the pai it runs does not follow the `pai.*` keys of the lane's own repository. `HOME` is
+  unchanged. Tools that follow `XDG_CONFIG_HOME`, such as `gh`, see the empty folder too, so a lane that used your `gh`
+  sign-in from `~/.config/gh` will not find it. <!-- 76be996 2e0e631 -->
+- **Processes and tmux servers a headless run leaves behind are ended** when it ends, and its private `TMPDIR` is removed.
+  <!-- 92e62c0 90757ea -->
+- **The output of a headless run is `<time>.jsonl`**, one event per line, instead of `<time>.json`. Old files are still read.
+  <!-- d54a5e7 -->
+- **The guard of round lanes refuses more**: deletes whose target it cannot verify, kills by name, writes through links, shell
+  standard input or a changed folder, `git diff`, `log` and `show` with `--output`, and unpacking or applying outside the
+  lane's folders. It also stopped refusing several kinds of read-only work. It remains a filter for the usual ways of
+  writing a command, not a sandbox. <!-- 8a6c96a 6ef0b6b a1255f0 18ec37b 41d73cb caa7443 dbf4b33 -->
+- **`round.toml` is looked for under `$XDG_CONFIG_HOME/pai/`** when that variable is set; it was always `~/.config/pai/`.
+  Move the file if you have the variable set to another folder. <!-- 2e0e631 -->
 
 ### Changed
 
@@ -153,6 +209,9 @@ helper commands, and a number of fixes. There is nothing to migrate; see "Change
 
 ### Known limitations
 
+- A headless run with a real Claude under the private `XDG_CONFIG_HOME` has not been tried yet; the tests use a stand-in.
+- The deny rules for the writing forms of `git apply --check` were checked with a pattern matcher that reads `*` as any
+  text, not with a real Claude. The guard refuses the same forms by itself.
 - Pause covers `pai round` on one machine only: `pai paste`, `pai run`, keys you type into tmux and your own timers are
   not held. Pausing on a usage threshold is not implemented.
 - A lane that is idle when the pause is written is not asked to stop; if something of its own wakes it, it goes on as
