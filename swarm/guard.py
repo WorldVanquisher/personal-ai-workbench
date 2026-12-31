@@ -38,7 +38,10 @@ of them would also stop ordinary work:
 Scripts (PAIR24): a file that the same command writes with a here-document and then runs with a shell, and an existing untracked
 file of the lane's own places that a shell runs, are read like typed commands: the git rules, where it writes and, with --strict-destructive, what it deletes and kills
 (_written_scripts, check_written_scripts_extra, check_existing_scripts). Relative paths are read from the hook's cwd, a `cd` that the
-script does is followed inside the script only. Still
+script does is followed inside the script only. A file run as `./F` whose `#!` line names a program that is not a shell
+(python3, node) gets only the git rules on its lines that do not start with `#`, as in 1.1.0 (_read_by_a_shell). Comments
+(PAIR34, PAIR37): _strip_comments cuts a `#` comment only where it is sure the shell does, line by line before continued lines
+are joined; where it is not sure it keeps the rest of the text (swarm/tests/test_guard_vs_110.py checks it against 1.1.0 and bash). Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
@@ -740,7 +743,7 @@ def _line_heredocs(line):
         elif c in "'\"":
             q = c
         elif line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
-            m = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2").match(line, i)
+            m = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2(?=$|[ \t;&|<>)])").match(line, i)  # `<<E-1`: not E
             if m:
                 out.append((m.group(1), m.group(3), bool(m.group(2)) or line[m.start(3) - 1] == "\\"))
                 i = m.end() - 1
@@ -939,8 +942,10 @@ _SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
 
 
 def _runs_of_scripts(command):
-    """The file words that a shell runs in this command (text, here-document bodies dropped): `bash F`, `sh -e F`, `. F`,
-    `source F`, `./F`, `/opt/x/F`. Not `bash -c STRING`, not `bash -n F` (parse only). Words with $, `, * or ? are skipped."""
+    """[(file word, BY_SHELL)] for the files that this command runs (text, here-document bodies dropped): `bash F`, `sh -e F`,
+    `. F`, `source F` (BY_SHELL: a shell reads F whatever its first line says), `./F`, `/opt/x/F` (run as a program: its `#!`
+    line says what reads it, see _read_by_a_shell). Not `bash -c STRING`, not `bash -n F` (parse only). Words with $, `, *
+    or ? are skipped."""
     toks = _tokens(_strip_heredocs(command).replace("\n", " ; "))
     out, start = [], True
     k = 0
@@ -961,7 +966,7 @@ def _runs_of_scripts(command):
             continue
         start = False
         base = os.path.basename(raw)
-        word = None
+        word, by_shell = None, True
         if base in SCRIPT_SHELLS:
             j = k + 1
             while j < len(toks) and not _is_op(toks[j]):
@@ -983,9 +988,9 @@ def _runs_of_scripts(command):
             if k + 1 < len(toks) and not _is_op(toks[k + 1]):
                 word = toks[k + 1]
         elif "/" in raw:
-            word = raw
+            word, by_shell = raw, False
         if word and not re.search(r"[$`*?\[\]{}~]", word):
-            out.append(word)
+            out.append((word, by_shell))
         k += 1
     return out
 
@@ -1057,58 +1062,149 @@ def _subst_end(line, i):
     return -1
 
 
+_PLAIN_SUBST = re.compile(r"[A-Za-z0-9_ ./=+:,%@^-]*\Z")  # $(date +%s), `pwd`: plain words, nothing that quotes, nests or comments
+_PLAIN_PARAM = re.compile(r"[^\s'\"`\\$(){}]*\Z")  # ${x}, ${x#y}, ${1:-}, ${f%.py}: one word, nothing nested or quoted
+_PLAIN_PARAM_DQ = re.compile(r"[^'\"`\\$(){}]*\Z")  # the same inside double quotes, where a blank is part of the word
+_HEREDOC_OP = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2(?=$|[ \t;&|<>)])")
+
+
+def _plain_subst(line, i, j, in_dq):
+    """True when the substitution LINE[i..j] (from _subst_end) is a plain word whose end the count of brackets gets right."""
+    if line[i] == "`":
+        return bool(_PLAIN_SUBST.match(line, i + 1, j))
+    if line[i + 1] == "{":
+        return bool((_PLAIN_PARAM_DQ if in_dq else _PLAIN_PARAM).match(line, i + 2, j))
+    return bool(_PLAIN_SUBST.match(line, i + 2, j))
+
+
 def _strip_comments(text):
-    """TEXT without its `#` comments, as the shell reads it (PAIR34): a `#` that starts a word, outside quotes, ends the line
-    (`ls # done; pkill x`, `# build; kill the old one`, `#!/bin/bash`). Not a comment: a `#` in quotes (a quote that is still open
-    at the end of a line goes on in the next one), after a backslash, or inside a word (`a#b`, `$#`, `${x#y}`). The lines are kept
-    (a comment line becomes an empty one); here-document bodies are data and stay as they are; a line with `$(` or a backtick
-    in front of the `#` is not cut (the comment could end inside the substitution): the words of such a comment are still read.
-    A `$(`, `${` or backtick inside double quotes with a quote in it (`"${x:-"a # b"}"; pkill y`) turns cutting off for the rest of the text."""
-    out, ends, q, sticky = [], [], "", False
-    for line in text.split("\n"):
+    """TEXT without its `#` comments, as the shell reads it (PAIR34, PAIR37): a `#` that starts a word (after a blank, `;`, `|`,
+    `&`, `(` or `)`, or at the start of a line), outside quotes, ends the line, and a backslash at the end of a comment is part
+    of the comment: the next line is a line of its own (`# cmake .. \\` then `git push` runs the push). Not a comment: a `#` in
+    quotes ('...', "...", $'...' with its \\' escapes; a quote still open at the end of a line goes on in the next one), after a
+    backslash, inside a word (`a#b`, `$#`, `${x#y}`), or in `((...))`; a line that ends in a backslash outside a comment goes on
+    in the next one (`echo a\\` + `#x; pkill y` is the word `a#x`). Here-document bodies are data and stay as they are; the
+    lines are kept (a comment line becomes an empty one).
+
+    The scan never guesses: where it cannot be sure what the shell does, it stops cutting and keeps the rest of the text as it
+    is, so its words are still read. That happens at a `$(...)`, backtick or `${...}` that is not a plain word (a quote, a
+    blank, a `#` or a nested substitution in it, or no end on the same line), a here-document whose delimiter is not a plain
+    word (`<<'END-X'`, `<<"$x"`), a `#` right after `<` or `>`, and a `#` that could start a comment on a line with `$((` or
+    `((` in front of it. Then the text is read with its comments, as 1.1.0 read it."""
+    lines = text.split("\n")
+    out, ends, pending, q = [], [], [], ""
+    cont, cont_ws, cont_no_cut = False, False, False
+    for li, line in enumerate(lines):
         if ends:
             out.append(line)
             dash, word = ends[0]
             if (line.lstrip("\t") if dash else line) == word:
                 ends.pop(0)
             continue
-        i, n, ws, no_cut = 0, len(line), not q, sticky
+        i, n = 0, len(line)
+        ws, no_cut = (cont_ws, cont_no_cut) if cont else (not q, False)
+        cont, after_redir, unsure = False, False, False
         while i < n:
             c = line[i]
-            if q:
+            if q == "$'":
+                if c == "\\":
+                    i += 1
+                elif c == "'":
+                    q = ""
+                ws = False
+            elif q:
                 if c == "\\" and q == '"':
                     i += 1
                 elif q == '"' and (c == "`" or line.startswith(("$(", "${"), i)):
                     j = _subst_end(line, i)
-                    if j < 0 or any(k in line[i:j] for k in "\"'`"):
-                        sticky = no_cut = True  # quotes nest inside a substitution: this scan cannot follow them, so cut nothing more
-                    else:
-                        i = j  # "${x}" or "$(date)" with no quote inside: a plain word, skip it
+                    if j < 0 or not _plain_subst(line, i, j, True):
+                        unsure = True  # quotes or comments nest inside the substitution: this scan cannot follow them
+                        break
+                    i = j
                 elif c == q:
                     q = ""
                 ws = False
             elif c == "\\":
+                if i == n - 1:  # the line goes on in the next one: the word (or the blank) before the backslash goes on there
+                    cont, cont_ws, cont_no_cut = True, ws, no_cut
                 i += 1
                 ws = False
+            elif line.startswith("$'", i):
+                q, ws = "$'", False
+                i += 1
             elif c in "'\"":
                 q, ws = c, False
-            elif c == "`" or line.startswith("$(", i):
-                no_cut, ws = True, False
-            elif c == "#" and ws and not no_cut:
+            elif line.startswith("$((", i) or line.startswith("((", i):
+                no_cut, ws = True, False  # arithmetic: a `#` in it is not a comment, and where it ends is not followed here
+                i += 1
+            elif c == "`" or line.startswith(("$(", "${"), i):
+                j = _subst_end(line, i)
+                if j < 0 or not _plain_subst(line, i, j, False):
+                    unsure = True
+                    break
+                i, ws = j, False
+            elif line.startswith("<<<", i):
+                i, ws = i + 2, False
+            elif line.startswith("<<", i):
+                m = _HEREDOC_OP.match(line, i)
+                if not m:
+                    unsure = True  # a delimiter that is not a plain word: where the body ends is not followed here
+                    break
+                pending.append((m.group(1), m.group(3)))
+                i, ws = m.end() - 1, False
+            elif c == "#" and (ws or after_redir):
+                if no_cut or after_redir:
+                    unsure = True  # the shell may read the rest as a comment, this scan cannot tell: keep it all
+                    break
                 line = line[:i]
                 break
             else:
-                ws = c in " \t"
+                ws = c in " \t;|&()"
+                after_redir = c in "<>"
+                i += 1
+                continue
+            after_redir = False
             i += 1
+        if unsure:
+            out.extend(lines[li:])
+            return "\n".join(out)
         out.append(line)
-        ends.extend((m[0], m[1]) for m in _line_heredocs(line))
+        if not cont and not q:
+            ends.extend(pending)
+            pending = []
     return "\n".join(out)
 
 
 def _script_text(body):
-    """The lines of a script that a shell would run: a comment is not a command (`# git add is refused here`). Lines that end in
-    a backslash are joined first, as the shell does: `echo a\\` + `#x; pkill y` is the word `a#x`, not a comment."""
-    return _strip_comments(_join_continuations(body))
+    """The lines of a script that a shell would run: a comment is not a command (`# git add is refused here`). Comments are cut
+    first, line by line (a comment ends at the end of its line, a backslash in it does not join the next one), then the lines
+    that end in a backslash are joined, as the shell does."""
+    return _join_continuations(_strip_comments(body))
+
+
+def _script_text_v110(body):
+    """How 1.1.0 read every script: the lines without the ones that start with `#`. For a file run by a program that is not a
+    shell (a `#!/usr/bin/env python3` line), only with the git rules."""
+    return "\n".join(ln for ln in body.split("\n") if not ln.lstrip().startswith("#"))
+
+
+SHEBANG_SHELLS = SCRIPT_SHELLS | {"ash", "mksh", "yash", "posh", "busybox", "fish"}
+
+
+def _read_by_a_shell(text, by_shell):
+    """True when a shell reads TEXT: it is run as `bash F`, `sh F`, `. F` or `source F` (BY_SHELL), or run as `./F` and its
+    first line is not a `#!` line (the shell that cannot exec it runs it itself) or names a shell (`#!/bin/sh`,
+    `#!/usr/bin/env bash`, `#!/usr/bin/env -S bash -e`). False for `#!/usr/bin/env python3`, `#!/usr/bin/node` and the like."""
+    if by_shell or not text.startswith("#!"):
+        return True
+    words = text[2:].split("\n", 1)[0].split()
+    if not words:
+        return True
+    prog = os.path.basename(words[0])
+    if prog == "env":
+        rest = [w for w in words[1:] if not w.startswith("-") and not VAR_ASSIGN_RE.match(w)]
+        prog = os.path.basename(rest[0]) if rest else ""
+    return prog in SHEBANG_SHELLS
 
 
 def _first_refused_line(body, check, skip_apply=False):
@@ -1125,11 +1221,11 @@ def _written_scripts(command, via, scratch=None):
     files = _heredoc_files(command)
     if not files:
         return None
-    for word in _runs_of_scripts(command):
+    for word, by_shell in _runs_of_scripts(command):
         body = files.get(os.path.normpath(word))
         if body is None:
             continue
-        body = _script_text(body)
+        body = _script_text(body) if _read_by_a_shell(body, by_shell) else _script_text_v110(body)
         if body.count("\n") >= SCRIPT_MAX_LINES:
             continue
         reason = check_command(body, via=via + 1, apply_ok=scratch(body) if scratch else None, scratch=scratch)
@@ -1147,9 +1243,9 @@ def check_written_scripts_extra(command, extra, via=0):
     files = _heredoc_files(command)
     if not files:
         return None
-    for word in _runs_of_scripts(command):
+    for word, by_shell in _runs_of_scripts(command):
         body = files.get(os.path.normpath(word))
-        if body is None:
+        if body is None or not _read_by_a_shell(body, by_shell):  # a Python or node file: not shell, these rules do not apply
             continue
         body = _script_text(body)
         if body.count("\n") >= SCRIPT_MAX_LINES:
@@ -1195,7 +1291,7 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None,
         return None
     seen = set() if seen is None else seen
     real_places = [_real(p) for p in places if p]
-    for word in _runs_of_scripts(command):
+    for word, by_shell in _runs_of_scripts(command):
         path = word if os.path.isabs(word) else os.path.join(cwd or ".", word)
         try:
             st = os.lstat(path)
@@ -1216,14 +1312,16 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None,
             continue
         if len(data) > SCRIPT_MAX_BYTES or "\0" in text:
             continue
-        text = _script_text(text)
+        shell = _read_by_a_shell(text, by_shell)
+        text = _script_text(text) if shell else _script_text_v110(text)
         if text.count("\n") >= SCRIPT_MAX_LINES:
             continue
+        rules = extra if shell else None  # a file that a shell does not read (`#!/usr/bin/env python3`): the git rules, as in 1.1.0
         reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
-                  or (extra(text) or check_written_scripts_extra(text, extra, via + 1) if extra else None)
-                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, extra))
+                  or (rules(text) or check_written_scripts_extra(text, rules, via + 1) if rules else None)
+                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, rules))
         if reason:
-            return _script_reason(word, text, reason, "already on disk and run by this command", extra)
+            return _script_reason(word, text, reason, "already on disk and run by this command", rules)
     return None
 
 
@@ -2543,7 +2641,7 @@ def hook_main(mode, argv):
     cwd = data.get("cwd") or root or os.getcwd()
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
-        command = _strip_comments(_join_continuations(tin.get("command", "")))  # what the shell reads: joined lines, no comments
+        command = _join_continuations(_strip_comments(tin.get("command", "")))  # what the shell reads: no comments, joined lines
         def scratch(body):
             return lambda: scratch_applies(body, root, allowed, cwd)
         reason = check_command(command, apply_ok=scratch(command), scratch=scratch) or check_write_targets(
