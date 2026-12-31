@@ -23,7 +23,7 @@
 每个读轮次的命令都两种写法都收 ROUND.json（或轮次的状态目录）：位置参数，或 `--round-file`。两个都不给时，
 轮次是 `$PAI_ROUND`，否则是 vault 里最新的打开的轮次。两个都给且指向不同的轮次是用法错误（退出码 2）；两个指向同一个轮次没问题。
 同时吃线名的命令，轮次文件写在线名前后都行；`launch` 和 `wait` 的线名列表里，以 `.json` 结尾、或是含 ROUND.json 的目录的参数，
-就是轮次文件。只有 `new`、`receipt`、`route` 不吃轮次文件。
+就是轮次文件。只有 `new`、`receipt`、`route` 不吃轮次文件；`night` 只收轮次名（或 ROUND.json）作位置参数，不收 `--round-file`。
 
 ```
 pai round status ROUND.json
@@ -134,10 +134,17 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts]
+                [--github OWNER/NAME | --origin-url URL] [--repo PATH] [--search DIR ...] [--base SHA] [--base-branch BRANCH]
+                [--vault DIR] [--trusted-root DIR] [--work-root DIR] [--tmux-session NAME] [--window-prefix P]
+                [--set NAME=VALUE ...] [--no-core-config] [--json] [--write]
 ```
 
 不带 `--write` 时它只预览，有东西挡路时退出码是 1。
+
+还没有 `round.toml` 时，要在命令行里说明项目的仓库：`--github OWNER/NAME`；远端不在 GitHub 上（本地 bare 仓库、镜像）就用
+`--origin-url URL`；否则 `new` 会停下并这样提示。不给 `--base` 时，`--base-branch`（默认 `main`）的最新提交就是 base；`--search` 可重复；
+`--trusted-root`、`--work-root`、`--tmux-session`、`--window-prefix` 覆盖 round.toml 里同名的键。
 
 只有一条 lane、而且它的定义里最多 5 个条目的轮次会打印一行 `note`（`--json` 里是 `note`）：这么小的活可以不开轮次，在一个会话里做完（[mastermind 手册](MASTERMIND.zh-CN.md) §1）。只是提示，不拒绝任何东西，退出码不变。
 
@@ -488,7 +495,7 @@ claude -p 会在 stream-json 输出里用 `rate_limit_event` 行自报账号的 
 - **`status`、`budget`、`wait`** 有读数时各多打一行，没有读数时什么也不多打（输出和以前相同）：
   `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
   （`wait` 在各线摘要之后只打一次，且只在各线都结束时打；`--timeout` 超时退出时不打）。读数只来自磁盘上已有的日志，可能是几个小时以前的：没有任何东西会去向 claude 要新的。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
-- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
+- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100，写 `92` 或 `92%` 都行；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
 - **一次开多条线**（`launch L1 L2 ... --detach --write --stop-at-5h N`）：额度线不属于“全开或全不开”的预检。每条线启动前再问一次；一旦达到，剩下的线不再启动，输出列出它们（`not started  L2 L3: the quota line was reached ...`），已经开了的继续跑，退出 1。
 - **因额度用尽而结束的运行**：一次运行最后一个 `rate_limit_event` 的 `status`（事件的或某个窗口的）是 `allowed`、`allowed_warning` 以外的字符串时，运行结束的摘要写
   `  quota    USED UP: claude reported status rejected for five_hour; resets 2026-12-13 17:00 UTC; continue with: pai round launch LANE --headless --resume --max-budget-usd N --write --round-file F`。
@@ -812,7 +819,7 @@ D4 把每个改过的测试文件和 base、和上一个 checkpoint 的补丁比
 pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 ```
 
-把这条 lane 的 NEXT-PR.md，按 `pai/prompts/next-pr.md` 规定的形状（`## Branch`；带 `### Commit N`、
+把这条 lane 的 NEXT-PR.md（取最新 checkpoint 里的；无头 lane 没有 checkpoint 文件夹，把它交在 `DONE` 旁边，就读那个；`--next-pr FILE` 可指定别的文件），按 `pai/prompts/next-pr.md` 规定的形状（`## Branch`；带 `### Commit N`、
 `git add list:` + 每行一个路径、`Commit message:` 的 `## Commits`；`## PR body`；较旧的单行形式 `` 1. `message` `` + `git add …` 仍然能解析），变成第 N 个 commit 的 `pai worktree preview` 计划：
 - 路径恰好是那个 commit 的；一个文件夹代表它下面的文件；
 - commit message、作为 PR 标题的第一个 commit 的 subject，以及正文草稿都来自
@@ -828,6 +835,10 @@ pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json
 owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`。
 
 ## pai round web
+
+```
+pai round web [ROUND.json | --round-file ROUND.json] [--port N] [--no-browser]
+```
 
 浏览器里只读的 board；见 `docs/WORKSPACE.md`。
 
@@ -1173,6 +1184,7 @@ queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条
 - `<REVLANE 工作目录>/input` 已存在（从不替换）；
 - REVLANE 或 LANE 不在这一轮里，或者 REVLANE 就是 LANE；
 - 没有 spec：轮次没有提示文件，或者里面没有标题点名这条线（用 `--spec FILE`）。
+  只用 `LANES.toml`、没给 `--prompt` 建的轮次没有提示文件：把这条线自己的 worker 提示 `<工作目录>/prompts/LANE.txt` 当 `--spec` 给它（拒绝信息里会写出这个文件）。
 
 **权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
 拒绝时退出码 1。只用标准库，不联网。

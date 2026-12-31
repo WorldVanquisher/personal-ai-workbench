@@ -21,12 +21,17 @@ Everything a round knows is in files, so clearing a conversation loses nothing:
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+**Language of the output.** The commands print English. A few things they write or print are Chinese and are not translated: the text of
+`pai round brief` and of the acceptance checklist of `pai round close`; the board (`BOARD.md`), the lane and round notes of `--write-vault` and the
+headless state words in them; the lines of `COORDINATOR-LOG.md` (`决定：…`, `理由：…`); the labels of the `pai round web` page; and the manual that
+`pai prompt render COORDINATOR` makes. Most of the facts in them are also printed in English by `pai round status`, `report` and `wait`.
+
 Every command that reads a round takes its ROUND.json (or the round's state folder) both ways: as a positional
 argument, or as `--round-file`. Without either, the round is `$PAI_ROUND`, else the newest open round in the vault.
 Both given and naming different rounds is a usage error (exit 2); naming the same round twice is fine. For a command
 that also takes a lane, the round file may come before or after the lane; in the lane lists of `launch` and `wait`,
 an argument ending in `.json`, or a folder holding a ROUND.json, is the round file. Only `new`, `receipt` and `route`
-take no round file.
+take no round file; `night` takes round names (or ROUND.json files) positionally and never `--round-file`.
 
 ```
 pai round status ROUND.json
@@ -150,10 +155,18 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts]
+                [--github OWNER/NAME | --origin-url URL] [--repo PATH] [--search DIR ...] [--base SHA] [--base-branch BRANCH]
+                [--vault DIR] [--trusted-root DIR] [--work-root DIR] [--tmux-session NAME] [--window-prefix P]
+                [--set NAME=VALUE ...] [--no-core-config] [--json] [--write]
 ```
 
 Without `--write` it only previews, and the exit code is 1 when something is in the way.
+
+With no `round.toml` yet, name the project's repository on the command line: `--github OWNER/NAME`, or `--origin-url URL` for a
+remote that is not on GitHub (a local bare repository, a mirror); otherwise `new` stops and says so. `--base-branch` (default `main`) is the
+branch whose tip is the base when `--base` is not given; `--search` is repeatable; `--trusted-root`, `--work-root`, `--tmux-session` and
+`--window-prefix` override the keys of the same names in round.toml.
 
 A round with one lane whose definition lists at most 5 items prints a `note` (`note` in `--json`): for work that small you can skip
 the round and do it in one session ([the mastermind manual](MASTERMIND.md), section 1). It is a hint only; nothing is refused
@@ -639,7 +652,7 @@ asked of any server and no credential is read.
   comes only from the logs already on disk, so it can be hours old: nothing asks claude for a fresh one. `status --json` and `budget --json` gain one key, `quota`
   (`scope`, `lane`, `read_at`, `output`, `status`, `five_hour` and `seven_day`: `{used_percent, resets_at, expired}` or null); the
   key is absent without a reading and no existing field changes.
-- **`--stop-at-5h PERCENT` and `--stop-at-week PERCENT`** (with `--headless`; a percent above 0 and up to 100; there is no
+- **`--stop-at-5h PERCENT` and `--stop-at-week PERCENT`** (with `--headless`; a percent above 0 and up to 100, written `92` or `92%`; there is no
   setting in round.toml). A launch whose newest unexpired reading is at or above the percent is refused (exit 1, nothing started,
   `REFUSED: quota: ...` with the reading, when it was read, from which lane, and when the window resets). No reading, a window
   that is unknown or an expired one lets the launch go on, with a line `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`.
@@ -1181,7 +1194,7 @@ sentences that are fine. Test comparison covers Python files only. A page withou
 pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 ```
 
-Turns the lane's NEXT-PR.md, in the shape `pai/prompts/next-pr.md` prescribes (`## Branch`; `## Commits` with `### Commit N`,
+Turns the lane's NEXT-PR.md (the newest checkpoint's; a headless lane, which has no checkpoint folder, hands it in beside its `DONE`, and that file is read; `--next-pr FILE` names another), in the shape `pai/prompts/next-pr.md` prescribes (`## Branch`; `## Commits` with `### Commit N`,
 `git add list:` + one path per line, `Commit message:`; `## PR body`; the older one-line form `` 1. `message` `` + `git add …` still parses) into a `pai worktree preview` plan for commit N:
 - the paths are exactly that commit's; a folder stands for the files under it;
 - the commit message, the first commit's subject as the PR title, and the body draft come from
@@ -1200,6 +1213,10 @@ It reads only. `--out` writes a new file with mode 0600 and never overwrites. Pu
 the owner's job: `pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`.
 
 ## pai round web
+
+```
+pai round web [ROUND.json | --round-file ROUND.json] [--port N] [--no-browser]
+```
 
 The read-only board in the browser; see `docs/WORKSPACE.md`.
 
@@ -1594,7 +1611,8 @@ folder. The command prints this list, and the files of that kind that exist for 
   worktree lacks, a different content or mode); files git ignores in the worktree are not compared;
 - `<REVLANE work folder>/input` exists already (it is never replaced);
 - REVLANE or LANE is not in the round, or REVLANE is LANE;
-- no spec: the round has no prompt note, or no heading in it names the lane (give `--spec FILE`).
+- no spec: the round has no prompt note, or no heading in it names the lane (give `--spec FILE`). A round made from `LANES.toml` without `--prompt` has no
+  prompt note: give the lane's own worker prompt, `<work folder>/prompts/LANE.txt` (the refusal names the file).
 
 **Permissions and failure.** The result is built under a temporary name beside the target, made read-only (files 0444,
 or 0555 when executable; folders 0555) and then renamed to `input`; a failure removes the temporary folder, so there is
