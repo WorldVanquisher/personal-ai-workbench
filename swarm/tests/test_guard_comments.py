@@ -1,7 +1,9 @@
-"""PAIR34 hunt: a `#` comment (a whole line or the end of a line) is not shell code. The guard used to read the words of a
-comment as commands when they came after a `;`, `&&` or `|` in it (`# build; kill the old server`, `ls # done; pkill x`),
-or as a `bash` that reads its program from stdin (`#!/bin/bash` as the first line). Anything the shell really runs stays
-refused: a `#` inside quotes, in the middle of a word (`a#b`, `$#`, `${x#y}`), after a backslash, or in a here-document body."""
+"""PAIR34, PAIR39: `#` comments. PAIR34 made the guard cut comments (`ls # done; pkill x` was allowed); reviews then found
+cuts that hid commands the shell runs, so 1.1.1 cuts no comments (PAIR39): the words of a comment are read as in 1.1.0.
+A typed command is refused when its comment has a refused command in it, as 1.1.0 refused it; a script (written by a
+here-document and run) loses its lines that start with `#`, as in 1.1.0, so a whole comment line there is not code, but
+a comment at the end of a line is read. Anything the shell really runs stays refused: a `#` inside quotes, in the middle
+of a word (`a#b`, `$#`, `${x#y}`), after a backslash, or in a here-document body."""
 import json
 import os
 import shutil
@@ -13,19 +15,24 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import guard  # noqa: E402
 
-COMMENTS_OK = (
+# words of a refused command in a comment at the end of a line: refused typed (as in 1.1.0) and in a script (1.1.1 reads a
+# script with the rules of a typed command)
+TRAILING_COMMENTS = (
     "ls # done; pkill the thing",
     "echo x # a && git add -A",
-    "# first build; kill the old server\nls",
-    "# Step 1: git add stuff; then commit\nls",
     "echo ok # tidy; rm -rf /nonexistent/x",
-    "#!/bin/bash\nls",
-    "#!/bin/sh\necho hi > out.txt",
-    "ls   # one | two ; three",
     'echo "${x}" # c; pkill foo',
     'echo "$(date)" # c; pkill foo',
     'f() { echo "${1:-}" # c; pkill x\n}',
 )
+# a whole comment line: refused typed (as in 1.1.0), not code in a script (its `#` lines are dropped, as in 1.1.0)
+COMMENT_LINES = (
+    "# first build; kill the old server\nls",
+    "# Step 1: git add stuff; then commit\nls",
+    "#!/bin/bash\nls",
+    "#!/bin/sh\necho hi > out.txt",
+)
+COMMENTS_OK = ("ls   # one | two ; three",)  # nothing refused in it: allowed typed and in a script, as in 1.1.0
 STILL_REFUSED = (
     "echo 'a # b'; pkill foo",
     'echo "# x"; git add -A',
@@ -71,15 +78,26 @@ class Comments(unittest.TestCase):
     def written(self, body):
         return "cat > %s/c.sh <<'EOF'\n%s\nEOF\nsh %s/c.sh" % (self.work, body, self.work)
 
-    def test_a_comment_is_not_code(self):
+    def test_a_comment_without_a_refused_command_is_allowed(self):
         for c in COMMENTS_OK:
             with self.subTest(c):
                 self.assertEqual(self.hook(c)[0], 0, self.hook(c)[1])
+                self.assertEqual(self.hook(self.written(c))[0], 0, self.hook(self.written(c))[1])
 
-    def test_a_comment_in_a_written_script_is_not_code(self):
-        for c in COMMENTS_OK:
+    def test_the_words_of_a_typed_comment_are_read_as_in_1_1_0(self):
+        for c in TRAILING_COMMENTS + COMMENT_LINES:
+            with self.subTest(c):
+                self.assertEqual(self.hook(c)[0], 2)
+
+    def test_a_comment_line_in_a_written_script_is_not_code(self):
+        for c in COMMENT_LINES:
             with self.subTest(c):
                 self.assertEqual(self.hook(self.written(c))[0], 0, self.hook(self.written(c))[1])
+
+    def test_a_trailing_comment_in_a_written_script_is_read(self):
+        for c in TRAILING_COMMENTS:
+            with self.subTest(c):
+                self.assertEqual(self.hook(self.written(c))[0], 2)
 
     def test_what_the_shell_runs_is_still_refused(self):
         for c in STILL_REFUSED:

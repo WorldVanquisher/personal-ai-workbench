@@ -1,14 +1,16 @@
-"""PAIR37: the guard must not let through what 1.1.0 refused. Since 1.1.0 it cuts `#` comments before it reads a command or
-a script, and a review found cuts that removed text the shell runs: a comment that ends in a backslash (`# cmake .. \\` then
-`git push`), `${x:- # }`, `$'a\\' # b'`, a comment left uncut whose apostrophe opened a quote (`D=$(date) # don't`), a
-here-document delimiter such as 'END-X', `(( 1 # 2 ))`. It also read a Python or node file run as `./src/tool.py` as shell.
+"""PAIR37, PAIR39: the guard must not let through what 1.1.0 refused. For a while 1.1.1 cut `#` comments before it read a
+command or a script, and reviews found cuts that removed text the shell runs: a comment that ends in a backslash
+(`# cmake .. \\` then `git push`), `${x:- # }`, `$'a\\' # b'`, a comment left uncut whose apostrophe opened a quote
+(`D=$(date) # don't`), a here-document delimiter such as 'END-X', `(( 1 # 2 ))`. 1.1.1 therefore cuts no comments (PAIR39):
+the 1.1.0 checks read the same text as 1.1.0 did. A Python or node file run as `./src/tool.py` is not read as shell.
 
 fixtures/guard_vs_110.json is the table: each case (a typed command, a script written by a here-document and run by bash,
 a script on disk run by bash, a file run directly) with the verdict of 1.1.0's guard.py on it (v110, recorded by running
-`git archive v1.1.0`'s swarm/guard.py on the same input), and, when the guard now allows what 1.1.0 refused, the reason.
-The tests check that every case 1.1.0 refused is still refused unless it has a reason, and that bash itself, with harmless
-stand-ins for git, pkill and kill and a scratch file for /etc/hosts, does not run the refused part of any case the guard
-allows: the text that was cut really is a comment."""
+`git archive v1.1.0`'s swarm/guard.py on the same input) and, for some, the verdict expected now. The tests check that
+every case 1.1.0 refused is still refused (also the cases whose danger is only in a real comment: the words of a comment
+are read, as in 1.1.0), and that bash itself, with harmless stand-ins for git, pkill and kill and a scratch file for
+/etc/hosts, does not run the refused part of any case the guard allows. test_guard_vs_110_random.py makes the same
+comparison on a seeded corpus of a few thousand cases."""
 import json
 import os
 import shutil
@@ -103,20 +105,28 @@ class GuardVs110(unittest.TestCase):
                      "p02-js-arrow", "c07-assoc-subscript-hides-push", "d07-assoc-subscript-hides-pkill"):
             self.assertIn(must, ids)
 
-    def test_nothing_that_1_1_0_refused_is_let_through_without_a_reason(self):
+    def test_nothing_that_1_1_0_refused_is_let_through(self):
         for c in CASES:
             with self.subTest(c["id"]):
                 now = self.verdict(c)
-                if c["v110"] == "refuse" and not c["reason"]:
-                    self.assertEqual(now, "refuse", "1.1.0 refused this and there is no reason to allow it: %r" % c["text"])
-                if c["reason"]:
-                    self.assertEqual(now, "allow", "the table gives a reason to allow, but the guard refuses: %r" % c["text"])
+                if c["v110"] == "refuse":
+                    self.assertEqual(now, "refuse", "1.1.0 refused this: %r" % c["text"])
                 if c["expect"]:
                     self.assertEqual(now, c["expect"], repr(c["text"]))
 
+    def test_the_comment_cases_are_refused_as_in_1_1_0(self):
+        """The danger is only in a real comment and 1.1.0 refused it: refused (the words of a comment are read)."""
+        for must in ("c08-real-comment-pkill", "c09-real-comment-push", "c10-continued-space-then-comment",
+                     "c20-comment-after-heredoc", "c21-comment-redirect", "h08-trailing-comment-push", "d08-trailing-comment-push",
+                     "g-cmd-real-comment-push", "g-closed-bracket-real-comment"):
+            c = next(c for c in CASES if c["id"] == must)
+            with self.subTest(must):
+                self.assertEqual((c["v110"], c["expect"]), ("refuse", "refuse"))
+                self.assertEqual(self.verdict(c), "refuse", c["text"])
+
     @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
     def test_what_the_guard_now_allows_bash_does_not_run(self):
-        """The cut text is a comment for bash itself: for each shell case the guard allows, the stand-ins are not run."""
+        """For each shell case the guard allows, the stand-ins are not run by bash."""
         for c in CASES:
             if c["kind"] not in SHELL_KINDS:
                 continue
@@ -125,45 +135,17 @@ class GuardVs110(unittest.TestCase):
                     self.assertFalse(self.bash_runs_the_danger(c), "allowed, but bash runs it: %r" % c["text"])
 
     @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
-    def test_the_reasons_are_true(self):
-        """Each case allowed for a reason (a real comment) runs nothing in bash; each of the reported holes does run there."""
+    def test_the_reported_holes_are_real(self):
+        """Each of the holes that reviews reported runs its refused part in bash."""
         for c in CASES:
-            if c["kind"] not in SHELL_KINDS:
-                continue
-            with self.subTest(c["id"]):
-                if c["reason"]:
-                    self.assertFalse(self.bash_runs_the_danger(c), c["text"])
-                elif c["id"][:3] in ("c01", "c02", "c03", "c04", "c05", "c06", "c07", "d01", "d07", "h01"):
+            if c["kind"] in SHELL_KINDS and c["id"][:3] in ("c01", "c02", "c03", "c04", "c05", "c06", "c07", "d01", "d07", "h01") \
+                    and "comment-line" not in c["id"]:
+                with self.subTest(c["id"]):
                     self.assertTrue(self.bash_runs_the_danger(c), c["text"])
 
 
-class StripComments(unittest.TestCase):
-    """The order and the stops of guard._strip_comments, without a hook."""
-
-    def test_a_comment_ends_at_its_line_and_a_backslash_in_it_does_not_join(self):
-        self.assertEqual(guard._script_text("# cmake .. \\\ngit push origin main"), "\ngit push origin main")
-        self.assertEqual(guard._script_text("echo start # step 1 \\\necho x > /etc/hosts"), "echo start \necho x > /etc/hosts")
-
-    def test_a_continued_line_keeps_the_word_or_the_blank_before_the_backslash(self):
-        self.assertIn("#x; pkill y", guard._script_text("echo a\\\n#x; pkill y"))
-        self.assertNotIn("pkill", guard._script_text("echo a \\\n# x; pkill y"))
-
-    def test_where_it_cannot_tell_it_keeps_everything(self):
-        for text in ("echo ${x:- # }; pkill x", "echo $'a\\' # b'; git push",
-                     "D=$(date '+%s') # don't\necho 'step # 1'; git push",
-                     "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push", "(( 1 # 2 )); pkill x", "x=`echo a\n# b`; pkill x",
-                     "echo $((1<<2)) # c; pkill x", "declare -A a; a[ k # ]=1; git push", "a[ k\n# ]=1; pkill x"):
-            with self.subTest(text):
-                self.assertEqual(guard._strip_comments(text), text)
-
-    def test_plain_comments_are_still_cut(self):
-        self.assertEqual(guard._strip_comments("ls # done; pkill x"), "ls ")
-        self.assertEqual(guard._strip_comments("x=$(date) # it's\nls"), "x=$(date) \nls")
-        self.assertEqual(guard._strip_comments("D=$(date) # don't\necho 'step # 1'; git push"), "D=$(date) \necho 'step # 1'; git push")
-        self.assertEqual(guard._strip_comments("echo ${x#y} # c"), "echo ${x#y} ")
-        self.assertEqual(guard._strip_comments("echo a;# c"), "echo a;")
-        self.assertEqual(guard._strip_comments("[ -f x ] # c\nls"), "[ -f x ] \nls")  # a closed [ ... ] does not stop the cut
-        self.assertEqual(guard._strip_comments("cat <<'E'\n# body\nE\n# c"), "cat <<'E'\n# body\nE\n")
+class ReadByAShell(unittest.TestCase):
+    """guard._read_by_a_shell, without a hook: which files run directly get the 1.1.1 rules of shell scripts."""
 
     def test_the_first_line_says_what_reads_a_file_run_directly(self):
         r = guard._read_by_a_shell
@@ -174,6 +156,20 @@ class StripComments(unittest.TestCase):
         self.assertTrue(r("#!/bin/sh -e\n", False))
         self.assertTrue(r("#!/usr/bin/env -S bash -e\n", False))
         self.assertTrue(r("#!/usr/bin/env LC_ALL=C bash\n", False))
+
+
+class NoCommentCut(unittest.TestCase):
+    """PAIR39: nothing is cut from a command or a script but what 1.1.0 dropped (lines that start with `#`, in a script)."""
+
+    def test_the_comment_cut_is_gone(self):
+        for name in ("_strip_comments", "_subst_end", "_plain_subst"):
+            self.assertFalse(hasattr(guard, name), name)
+
+    def test_a_script_is_read_as_1_1_0_read_it(self):
+        for body in ("ls # done; pkill x\n# it's\ngit push", "  # x\necho a \\\n# c\nls", "#!/bin/sh\nV=$(cat f) # it's\n"):
+            with self.subTest(body):
+                self.assertEqual(guard._script_text_v110(body),
+                                 "\n".join(ln for ln in body.split("\n") if not ln.lstrip().startswith("#")))
 
 
 if __name__ == "__main__":
