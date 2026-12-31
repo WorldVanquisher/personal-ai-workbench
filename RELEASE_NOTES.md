@@ -1,5 +1,24 @@
 # pai release notes
 
+## Unreleased
+
+Fewer refusals of ordinary lane work by the guard, and four holes closed. Nothing the guard refused before is allowed
+unless bash would not run it.
+
+- A typed command with no quotes, backslashes, substitutions, here-documents, brackets or braces (for example
+  `make test # then git push`) is now read without its comment, because bash does not run a comment. Any other command
+  is still read whole, comment included, as before.
+- A delete through a variable set earlier in the same command to a literal path (`W=/path/to/work; rm -rf $W/orig`) is
+  now allowed when that path is inside the lane's folders. A variable set to a relative path (`F=src/x.py`) now counts
+  for writes and deletes as if the path were written out.
+- `git tag`, `git branch`, `git stash list`/`show` and `git remote`/`-v`/`get-url` are allowed when they only list.
+- Closed: lines after a `<<` inside arithmetic (`x=$((1<<y))`) are now checked. So are pkill, `tmux kill-server` and
+  `kill $PID` after a here-document with a delimiter such as `E-1`, and scripts run as `timeout 5 bash f.sh` or
+  `nice -n 10 bash f.sh`. A variable is no longer taken as known after `. file`, `source file` or `eval`, which can
+  change it.
+- `pai run --dry-run` next to a task note that is not UTF-8 now names that note ("cannot be read: fix or move it")
+  instead of stopping with a traceback.
+
 ## 1.1.1 (released 2026-12-31; tag v1.1.1)
 
 Fixes and a smoother first run after 1.1.0: the QUICKSTART shows the archive install inline, the first-run hints suggest
