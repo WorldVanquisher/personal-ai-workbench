@@ -49,6 +49,14 @@ class QuickstartParity(unittest.TestCase):
             self.assertIn("pai run --workers 1 --dry-run", text, name)
             self.assertNotRegex(text, r"(?m)^pai run --dry-run\b", name)
 
+    def test_first_task_says_who_commits(self):
+        # the guard refuses git writes in a lane, so a finished worker leaves its work uncommitted and `pai pr plan a`
+        # is BLOCKED until the reader commits it; a cold-start walk-through of the first task hit this
+        for name in ("QUICKSTART.md", "QUICKSTART.zh-CN.md"):
+            text = read(name)
+            self.assertIn("git -C WORKTREE add -A", text, name)
+            self.assertIn("git -C WORKTREE commit -m", text, name)
+
 
 if __name__ == "__main__":
     unittest.main()

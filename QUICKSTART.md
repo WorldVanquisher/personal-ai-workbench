@@ -72,7 +72,10 @@ check when `pai init` asks. To stop the run when you are done: `pai cleanup --ap
 `pai status` exits with 1 when a lane waits for you, has no task yet, or its agent has exited (a finished worker looks like that too); 0 while every agent runs with its task.
 If it says **waiting for folder trust**, the agent is asking whether to trust its folder: read
 the question and answer it yourself (`pai trust` opens it in this terminal, or type it in
-`pai web` below); pai then sends the task. When the agent is done, `pai pr plan a` shows what
+`pai web` below); pai then sends the task. A worker cannot commit (pai's guard refuses git writes in a
+lane), so its work waits uncommitted in the lane's worktree (`pai status` prints the path): read it, then
+commit it yourself with `git -C WORKTREE add -A && git -C WORKTREE commit -m "Add a contributing note"`.
+When the agent is done, `pai pr plan a` shows what
 would be published and what is still missing (it needs a review check, which `pai init` asks
 for); nothing is pushed until you run `pai pr open a`. `pai pr plan` ends with BLOCKED lines
 while the lane has no commit yet, and always in a practice folder (its remote is a folder on this
