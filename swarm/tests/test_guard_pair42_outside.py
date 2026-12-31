@@ -51,6 +51,7 @@ GITS = ("S='refname -D victim'; git branch --sort=$S", "git tag --format=$(cat o
 
 
 @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
 class OutsideCheck(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
