@@ -162,6 +162,11 @@ class Workflow(unittest.TestCase):
             with self.subTest(image=image):
                 self.assertRegex(setups[image], r"(install|add)( -\S+| --\S+)* python3( > /dev/null)?$")
         self.assertEqual(len(setups), 4)
+        # an unrelated apt source failing must not stop the container setup; the install stays a hard failure
+        for image, pkgs in (("debian:stable-slim", "python3 git"), ("ubuntu:24.04", "python3")):
+            with self.subTest(image=image, what="apt update tolerated"):
+                self.assertRegex(setups[image], r'^apt-get update -qq \|\| apt-get update -qq \|\| echo "[^"]*"; '
+                                 r"apt-get install -y -qq " + pkgs + r" > /dev/null$")
         script = (CI.parents[2] / "tools" / "ci_userspace.sh").read_text(encoding="utf-8")
         self.assertIn("os.setuid(65534)", script)
         self.assertIn('shutil.which("git")', script)  # the log says whether this container had git
