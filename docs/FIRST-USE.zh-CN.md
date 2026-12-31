@@ -128,6 +128,16 @@ pai 要在一个 Git checkout 里运行，而且它的 `origin` 上要有基准�
 
 - **一个有文件、但还不是 Git 仓库的文件夹**（静态网站、Go 或 JavaScript 项目、一些脚本）：先自己 `git init`，先写好 `.gitignore`（`.env` 这类密钥、`node_modules/`、构建产物），看一眼 `git status`，只 `git add` 你要保留的文件，再 `git commit`。如果让 `pai init` 来建仓库，它的第一次提交只包含它自己的起始文件（`AGENTS.md`、`CLAUDE.md`、`.env.example`、`.gitignore`），而 agent 的 worktree 是从这次提交建出来的，里面就没有你的文件。你的项目不需要是 Python，也不需要有测试。
 
+  然后，在 `pai init`（第 5 步）之后、第一个 round 之前：提交它写的文件，再把你的分支推到它建的本地 remote。文件夹里已经有提交时，`pai init` 让这个 remote 保持空的，第一次 `pai round new` 会停下，报 `cannot read origin/main with git ls-remote: the remote has no branch main`。
+
+  ```sh
+  git add AGENTS.md CLAUDE.md .env.example .gitignore
+  git commit -m "pai init"
+  git push -u origin main
+  ```
+
+  （前两行 `pai init` 会打印出来。分支不叫 main 的话，推你的分支名。）
+
 在新机器上，先确认 git 知道你的名字，不然 `pai init` 会在第一次提交之前停下，并打印下面这两行。每一行要么显示你已经设好的值，要么设一个（换成你自己的）：
 
 ```sh

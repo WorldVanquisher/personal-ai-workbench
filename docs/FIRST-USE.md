@@ -170,6 +170,19 @@ missing.
   that commit, so it would not contain your files. pai needs neither Python nor tests in your
   project.
 
+  Then, after `pai init` (step 5) and before the first round: commit the files it wrote and give
+  the local remote it made your branch. In a folder that already has commits, `pai init` leaves
+  that remote empty, and the first `pai round new` stops with
+  `cannot read origin/main with git ls-remote: the remote has no branch main`.
+
+  ```sh
+  git add AGENTS.md CLAUDE.md .env.example .gitignore
+  git commit -m "pai init"
+  git push -u origin main
+  ```
+
+  (`pai init` prints the first two lines. If your branch has another name, push that name.)
+
 On a new machine, make sure git knows your name, or `pai init` stops before the first commit and
 prints these two lines. Each line prints the value you already have, or sets one (use your own):
 
