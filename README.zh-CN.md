@@ -48,8 +48,8 @@ pai-workbench-1.1.0/bin/pai install                  # 校验后复制到 ~/.loc
 pai doctor               # 工具、agent 登录、远程访问；不做任何改动
 pai init                 # 问几个问题；直接回车即采用建议的默认值
 pai task new "Add a --json flag to export" --body "Done when: make test passes" --write
-pai run --dry-run        # 只显示将要做什么；不做任何改动
-pai run                  # 启动 agent，每个一个 tmux 窗口
+pai run --workers 1 --dry-run   # 只显示将要做什么；不做任何改动（不加 --workers 1 会规划两条 lane，第二条空闲）
+pai run --workers 1             # 启动 agent，一个 tmux 窗口
 pai status               # 每条 lane：进程、信任提示、输入框、任务派发、Remote Control
 pai web                  # 在浏览器里查看同一次运行（Ctrl-C 停止）
 ```

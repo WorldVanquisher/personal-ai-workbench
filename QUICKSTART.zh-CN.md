@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | 简体中文
 
-**你需要：** Linux、macOS 或 WSL；Python 3.11+、`git`、`tmux` 和 [uv](https://docs.astral.sh/uv/)；已安装并登录的 Claude Code 或 Codex；一个有远程仓库的 Git checkout（例如从 GitHub 克隆的仓库）。在原生 Windows 上只有 `pai edit`（第 5 节）和 PAI 的上下文命令能运行；其余功能请在 WSL（Ubuntu）里使用，并把文件放在 Linux 文件系统下。
+**你需要：** Linux、macOS 或 WSL；Python 3.11+、`git`、`tmux`，以及（一行命令安装时需要的）[uv](https://docs.astral.sh/uv/)，或者用第 1 节的压缩包；已安装并登录的 Claude Code 或 Codex（`pai guide` 不需要）；一个有远程仓库的 Git checkout（例如从 GitHub 克隆的仓库），或者一个用来练习的空文件夹（`pai init` 会替你建好仓库和一个本地远程）。在原生 Windows 上只有 `pai edit`（第 5 节）和 PAI 的上下文命令能运行；其余功能请在 WSL（Ubuntu）里使用，并把文件放在 Linux 文件系统下。
 
 ## 1. 安装
 
@@ -10,33 +10,45 @@
 uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
 ```
 
-如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`（或它打印的那行 `export PATH=…`），然后**打开一个新终端**。之后 `pai --version` 会显示 `pai 1.1.0`。没有 uv？[发布页](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0) 上有同样的 pai，分别打包成 `.tar.gz` 和 `.zip`，各带一个 `.sha256`；[INSTALL.md](INSTALL.md) 里有校验并安装的三行命令（不需要 sudo，也不需要把脚本管道给 shell）。
+如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`（或它打印的那行 `export PATH=…`），然后**打开一个新终端**。之后 `pai --version` 会显示 `pai 1.1.0`。没有 uv？[发布页](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0) 上有同样的 pai，分别打包成 `.tar.gz` 和 `.zip`，各带一个 `.sha256`；校验并安装 `.tar.gz`（不需要 sudo，也不需要把脚本管道给 shell；只要有 Python 3.11+）：
+
+```sh
+sha256sum -c pai-workbench-1.1.0.tar.gz.sha256     # macOS：shasum -a 256 -c …；必须显示 OK
+tar -xzf pai-workbench-1.1.0.tar.gz
+pai-workbench-1.1.0/bin/pai install                # 复制到 ~/.local/share/pai-workbench
+export PATH="$HOME/.local/bin:$PATH"               # 仅当 install 说 ~/.local/bin 不在 PATH 里时
+pai --version                                      # pai 1.1.0
+```
+
+细节见 [INSTALL.md](INSTALL.md)。
 
 **先离线体验完整流程：** `pai guide` 会创建一个可随时删除的演示文件夹，里面有一个合成项目、一条任务笔记和一个假的 worker（不需要账号、凭据或网络），并用正常的 `pai` 命令依次走完计划、派发、状态和 handoff。它会打印每样东西的位置；`pai guide --cleanup DIR` 删除该文件夹。需要 git 和 tmux。
 
 ## 2. 检查你的机器
 
 ```sh
-cd ~/code/myapp      # 你的 Git checkout
+cd ~/code/myapp      # 你的 Git checkout；或者练习用：mkdir -p ~/code/myapp && cd ~/code/myapp
 pai doctor           # 不做任何改动；每个问题都附带修复它的命令
 ```
 
-在 `pai init` 之前，它会报告这个 checkout 还没有设置：这就是下一步。缺少 `git`、`tmux` 或 `gh`？`pai setup --install-missing` 会用系统的包管理器安装。agent 的登录由你自己完成（`claude` 后输入 `/login`，或 `codex login`）。
+在 `pai init` 之前，它会报告这个文件夹还没有设置：这就是下一步。缺少 `claude`（或 `codex`）会列在 `FOR YOUR FIRST RUN` 下：在 `pai run` 之前安装并登录。在空文件夹里，`pai init` 会替你建好仓库和本地远程。新机器上 git 必须知道你是谁，否则 `pai init` 会在第一次提交前停下，并打印要运行的 `git config --global user.name` / `user.email` 两行。缺少 `git`、`tmux` 或 `gh`？`pai setup --install-missing` 会用系统的包管理器安装。agent 的登录由你自己完成（`claude` 后输入 `/login`，或 `codex login`）。
 
 ## 3. 第一个任务
 
 ```sh
 pai init             # 回车保留每个建议值；问到 agent 时输入 claude 或 codex
 pai task new "Add a contributing note" --body "Create CONTRIBUTING.md with three lines on how to run the tests." --write
-pai run --dry-run    # 显示将会发生什么；不做任何改动
-pai run --workers 1 --yes   # 为这个任务开一个 worktree、一个分支、一个 agent 窗口
+pai run --workers 1 --dry-run   # 显示将会发生什么；不做任何改动
+pai run --workers 1 --yes       # 为这个任务开一个 worktree、一个分支、一个 agent 窗口
 pai status
 ```
+
+不加 `--workers 1`，pai 会规划两条 lane，第二条没有任务。没有终端时（脚本里）`pai init` 没法提问：用 `pai init --yes --new --default-agent claude --check 'test=test -f CONTRIBUTING.md'`。练习文件夹里，`pai init` 问审阅检查时填 `test -f CONTRIBUTING.md`。做完后停掉这次运行：`pai cleanup --apply --stop-running`。
 
 `pai init` 写之前先列出每个文件：配置、简短的 `AGENTS.md`，缺少时的 `CLAUDE.md`、`.env.example`、`.gitignore`，以及不提交的
 `CLAUDE.local.md`（mastermind 手册）。它从不覆盖你已有的文件。
 
-有 lane 在等你、还没拿到任务，或者 agent 已经退出（干完活的 worker 也是这样）时，`pai status` 以 1 退出；每个 agent 都在运行、都拿到了任务时以 0 退出。如果它显示 **waiting for folder trust**，说明 agent 在问是否信任它的文件夹：阅读问题后由你自己回答（`pai trust` 会在这个终端里打开它，也可以在下面的 `pai web` 里直接输入）；之后 pai 才会发送任务。agent 完成后，`pai pr plan a` 显示将要发布的内容和还缺什么（它需要一个审阅检查，`pai init` 会问你）；只有你运行 `pai pr open a` 时才会 push。
+有 lane 在等你、还没拿到任务，或者 agent 已经退出（干完活的 worker 也是这样）时，`pai status` 以 1 退出；每个 agent 都在运行、都拿到了任务时以 0 退出。如果它显示 **waiting for folder trust**，说明 agent 在问是否信任它的文件夹：阅读问题后由你自己回答（`pai trust` 会在这个终端里打开它，也可以在下面的 `pai web` 里直接输入）；之后 pai 才会发送任务。agent 完成后，`pai pr plan a` 显示将要发布的内容和还缺什么（它需要一个审阅检查，`pai init` 会问你）；只有你运行 `pai pr open a` 时才会 push。lane 还没有提交时，`pai pr plan` 末尾会有 BLOCKED 行；在练习文件夹里（它的远程只是本机上的一个文件夹）总是如此：pai 在那里没法开 GitHub PR，这是预期的。
 
 ## 4. 在浏览器里查看 agent 并和它们交互
 

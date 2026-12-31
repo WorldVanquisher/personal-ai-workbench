@@ -78,8 +78,8 @@ Then, inside your Git checkout:
 pai doctor               # tools, agent logins, remote access; changes nothing
 pai init                 # asks a few questions; Enter keeps each suggested default
 pai task new "Add a --json flag to export" --body "Done when: make test passes" --write
-pai run --dry-run        # what would happen; changes nothing
-pai run                  # starts the agents, one tmux window each
+pai run --workers 1 --dry-run   # what would happen; changes nothing (without --workers 1: two lanes, the second idle)
+pai run --workers 1             # starts the agent, one tmux window
 pai status               # per lane: process, trust prompt, input, task dispatch, Remote Control
 pai web                  # the same run in your browser (Ctrl-C stops it)
 ```
