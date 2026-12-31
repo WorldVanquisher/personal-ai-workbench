@@ -299,7 +299,7 @@ pai status
 
 每条命令会显示什么：
 
-- `task new … --write`：先显示笔记内容，然后是 `saved. Next: pai run --dry-run`。不加 `--write` 只是预览；已经存在的笔记永远不会被覆盖。
+- `task new … --write`：先显示笔记内容，然后是 `saved. Next: pai run --dry-run --workers 1   (then pai run --workers 1)`（只有一条 todo 笔记时；有两条或更多 todo 笔记时建议的是不带 `--workers 1` 的 `pai run --dry-run`）。不加 `--write` 只是预览；已经存在的笔记永远不会被覆盖。
 - `run --dry-run`：显示 `lane a  claude (rc)  worktree …/practice-pai-lanes/a (new directory: the agent will ask for folder trust)` 和 `DRY RUN: nothing was fetched, created, written or started`。它打印的 run ID 不会沿用，正式运行时会换一个新的。
 - `run --workers 1 --yes`：`--yes` 表示直接接受 dry run 显示的那个计划，不再问你确认；它永远不会替你回答 agent 的文件夹信任提示。先显示 `started a …`，然后每条 lane 是下面两种情况之一：
   - `task: delivered`：worker 已经收到任务，去第 7 步。

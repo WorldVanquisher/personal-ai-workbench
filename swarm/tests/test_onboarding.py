@@ -180,6 +180,20 @@ class Tasks(WB):
             self.assertEqual(f.read(), g.read(), "a complete note is imported unchanged")
         self.assertIn("The queue is empty", self.assert_ok(self.pai("task", "list")))
 
+    def test_the_next_step_names_one_worker_while_one_note_is_todo(self):
+        # without --workers 1 the dry run plans two lanes and the second one reports NO TASK
+        out = self.assert_ok(self.new("First job", "--write"))
+        self.assertIn("Next: pai run --dry-run --workers 1   (then pai run --workers 1)", out)
+        self.assertNotIn("Next: pai run --dry-run   (then pai run)", out)
+        self.assertIn("Next: pai run --dry-run --workers 1", self.assert_ok(self.pai("task", "list")))
+        out = self.assert_ok(self.new("Second job", "--write"))
+        self.assertIn("Next: pai run --dry-run   (then pai run)", out)
+        self.assertNotIn("--workers 1", self.assert_ok(self.pai("task", "list")).split("Next:")[-1])
+
+    def test_init_next_steps_name_one_worker_before_a_note_exists(self):
+        out = self.assert_ok(self.pai("init", "--update", "--no-input", "--default-agent", "claude"))
+        self.assertIn("  pai run --dry-run --workers 1\n  pai run --workers 1\n", out)
+
     def test_refusals_change_nothing_and_say_what_to_do(self):
         self.assert_ok(self.new("Add a flag", "--write"))
         p = self.new("Add a flag", "--body", "other", "--write")

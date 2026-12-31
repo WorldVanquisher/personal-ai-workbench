@@ -382,7 +382,7 @@ pai status
 
 What each one shows:
 
-- `task new … --write`: the note, then `saved. Next: pai run --dry-run`. Without `--write` it is
+- `task new … --write`: the note, then `saved. Next: pai run --dry-run --workers 1   (then pai run --workers 1)` while one note is todo (with two or more todo notes it suggests plain `pai run --dry-run`). Without `--write` it is
   only a preview. It never overwrites an existing note.
 - `run --dry-run`: `lane a  claude (rc)  worktree …/practice-pai-lanes/a (new directory: the agent
   will ask for folder trust)` and `DRY RUN: nothing was fetched, created, written or started`. The run ID

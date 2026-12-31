@@ -392,6 +392,14 @@ def cmd_init(a):
     return 0
 
 
+def run_hint(todo):
+    """The `pai run` commands to suggest for `todo` todo notes (0: the one the user is about to write).
+    A run plans one lane per worker (2 after `pai init`), and a lane without a note reports NO TASK; so
+    with at most one note the first command names one worker, as QUICKSTART does."""
+    w = " --workers 1" if todo <= 1 else ""
+    return "pai run --dry-run%s" % w, "pai run%s" % w
+
+
 def next_steps(name, data):
     """What to run after `pai init`, for the setup just saved."""
     cfg = wbconfig.flat(data)
@@ -403,8 +411,9 @@ def next_steps(name, data):
         todo = [t for t in notes.load_tasks(tasks) if t.status == "todo"] if os.path.isdir(tasks) else []
         if not todo:
             lines.append('  pai task new "What the agent should do" --body "How to check it" --write')
-    lines.append("  pai run --dry-run%s" % ("" if agent else " --agent claude   (no default agent: name one per run)"))
-    lines.append("  pai run%s" % ("" if agent else " --agent claude"))
+    dry, real = run_hint(len(todo) if tasks else 0)
+    lines.append("  %s%s" % (dry, "" if agent else " --agent claude   (no default agent: name one per run)"))
+    lines.append("  %s%s" % (real, "" if agent else " --agent claude"))
     lines.append("(pai config edit changes any default; project %s)" % name)
     return lines
 
@@ -1051,7 +1060,7 @@ def cmd_task(a):
         if not todo:
             log('\nThe queue is empty: `pai run` takes notes with status todo. Add one: pai task new "TITLE" --write')
         else:
-            log("\n`pai run` gives lanes the todo notes in this order. Next: pai run --dry-run")
+            log("\n`pai run` gives lanes the todo notes in this order. Next: %s" % run_hint(len(todo))[0])
         return 0
     if a.task_cmd == "done":
         return task_done(folder, a.name)
@@ -1083,7 +1092,9 @@ def cmd_task(a):
         raise Stop("pai task new: %s appeared meanwhile; nothing was written" % path, 1)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text if text.endswith("\n") else text + "\n")
-    log("\nsaved. Next: pai run --dry-run   (then pai run)")
+    todo = [t for t in notes.load_tasks(folder) if t.status == "todo"]
+    dry, real = run_hint(len(todo))
+    log("\nsaved. Next: %s   (then %s)" % (dry, real))
     return 0
 
 
