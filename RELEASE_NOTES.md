@@ -2,35 +2,31 @@
 
 ## Unreleased
 
-Fewer refusals of ordinary lane work by the guard, and more holes closed. Only two kinds of command that 1.1.1
-refused are allowed now; everything else 1.1.1 refused is still refused.
+The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands that bash would run
+dangerously. It does not refuse less: replayed through the guard with each lane's own settings, 232 commands that the
+guard refused in real lanes are refused 194 times by 1.1.1 and 195 times by this version, and each of the 194 is
+refused here with 1.1.1's reason. The one more is a write after `. $W/env.sh` (see below).
 
-- Newly allowed: a typed command with no quotes, backslashes, substitutions, here-documents, brackets, braces or `!`
-  (for example `make test # then git push`) is read without its comments, because bash does not run a comment. Any
-  other command, and every script, is still read whole, comment included.
-- Newly allowed: `git tag`, `git branch`, `git stash list`/`show` and `git remote`/`-v`/`get-url` in their list forms,
-  only when the whole command has no `$`, no backquote and no `<(`/`>(`, sets no `GIT_*` variable, git is the first
-  word of its command, and its output goes nowhere but a file or `head`, `tail`, `grep`, `sort`, `uniq`, `wc`, `cut`,
-  `tr`, `column`, `nl` or `cat` (for example `git tag | tail -3`); `sort` only with options that neither write a file
-  nor run a program (not `-o`, `-T`, `-S` or `--compress-program`), `uniq` with no file named. Any other git command is
-  judged as in 1.1.1.
-- Unchanged from 1.1.1: a delete or kill target must be a literal path; a variable is not read for it
-  (`W=/path/to/work; rm -rf $W/orig` is still refused). A write through a relative value (`F=src/x.py; echo > $F`)
-  is judged as in 1.1.1.
+- How: the hook first runs all the checks of 1.1.1 exactly as 1.1.1 runs them; only when they allow are the checks
+  run once more with the readings added since, which can then only add a refusal.
 - Closed (only more refusals): lines after a `<<` that bash does not read as a here-document are now checked: in
   arithmetic (`x=$((1<<y))`, nested ones too), in an array subscript (`a[1<<y]=2`), inside quotes, after a backslash
   or in a comment. So are pkill, `tmux kill-server` and `kill $PID` after a here-document with a delimiter such as
   `E-1`; scripts run as `timeout 5 bash f.sh`, `nice -n 10 bash f.sh`, `time -p bash f.sh`, `if bash f.sh; then`,
   `{ bash f.sh; }` or `! bash f.sh`; and, with task paths set, a write after `. file`, `source file` or `eval`, which
   can change a variable (it is checked once more as if the variables were unknown).
+- Unchanged from 1.1.1: a delete or kill target must be a literal path; a variable is not read for it
+  (`W=/path/to/work; rm -rf $W/orig` is still refused). A write through a relative value (`F=src/x.py; echo > $F`)
+  is judged as in 1.1.1. The words of a comment are read, as in 1.1.1.
 - `pai run --dry-run` next to a task note that is not UTF-8 now names that note ("cannot be read: fix or move it")
   instead of stopping with a traceback.
 
-Known limits (allowed, as in 1.1.1): a write through a variable whose value the guard cannot see (`echo x > $W/f`)
-when no task paths are set, also after `. file`; `git log --format=... | sh` and `$(git log ...)`, whose output bash
-runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what `python3 x.py`, `node x.js`, make or any
-other program that is not a shell does; a script the same command writes before it runs it
-(`... > f.sh; bash f.sh`), and one run through `coproc`, `exec -a`, `env -u`, `setsid`, `stdbuf` or `ionice`.
+Known limits (allowed, as in 1.1.0 and 1.1.1): a write through a variable whose value the guard cannot see
+(`echo x > $W/f`) when no task paths are set, also after `. file`; under `pai run`, `git log --format=... | sh` and
+`$(git log ...)`, whose output bash runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what
+`python3 x.py`, `node x.js`, make or any other program that is not a shell does; when no task paths are set, a script
+that the same command writes and then runs (`printf pkill > o; sh o`); and a script started through `coproc`,
+`exec -a x`, `env -u X`, `setsid`, `stdbuf` or `ionice`.
 
 ## 1.1.1 (released 2026-12-31; tag v1.1.1)
 
