@@ -1,6 +1,6 @@
 # pai release notes
 
-## 1.1.1 (released 2027-01-01; tag v1.1.1)
+## 1.1.1 (released 2026-12-31; tag v1.1.1)
 
 Fixes and a smoother first run after 1.1.0: the QUICKSTART shows the archive install inline, the first-run hints suggest
 one worker, the guard reads scripts with the rules of typed commands, and a lane that is `DONE` with queue items still
@@ -76,11 +76,14 @@ the 1.1.1 checks only after those allowed, so they can only refuse more.
 - In a round where a lane ran headless, `pai round pause`, `resume`, `status --json` (`resume_plan`) and `brief` print
   `pai round launch LANE --headless --detach --write` for a lane that never started, not the window launch with
   `--paste-prompt`.
-- The guard refuses three kinds of command that 1.1.0 let through although bash runs the refused part: a comment that
+- The guard refuses two kinds of command that 1.1.0 let through although bash runs the refused part: a comment that
   ends in a backslash (`echo ok # note \` then `pkill -f claude`: the backslash in a comment does not join the next
-  line), a comment line whose apostrophe made the guard read the following lines as quoted (`V=$(cat VERSION)`,
-  `# it's the tag`, `git push`, `# won't retry`), and a here-document delimiter with more after the word
-  (`cat <<E-1`, which 1.1.0 read as `<<E` and so skipped the lines after the real end). These are extra checks that run
+  line), and a comment line whose apostrophe made the guard read the following lines as quoted (`V=$(cat VERSION)`,
+  `# it's the tag`, `git push`, `# won't retry`). After a here-document delimiter with more after the word
+  (`cat <<E-1`, which 1.1.0 read as `<<E` and so skipped the lines after the real end), a write outside the allowed
+  folders and `rm` in the lines after the real end are now refused too. **Known limit:** other commands there are still
+  allowed, as in 1.1.0: after `cat <<E-1`, `x`, `E-1`, a line `pkill -f claude`, `tmux kill-server` or `kill $PID` is
+  allowed, typed and in a script. These are extra checks that run
   after those of 1.1.0; a test keeps a table of commands and scripts with the verdict 1.1.0's guard gave each one, and
   another compares this guard with 1.1.0's on a few thousand seeded random commands and scripts: nothing 1.1.0 refused
   is allowed.

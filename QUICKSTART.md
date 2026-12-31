@@ -72,9 +72,10 @@ exits 0 when the work is fine: `pai init --update --check 'test=make build'` (or
 not as a shell line: a `&&` or a pipe must be wrapped in `sh -c '...'`. If your folder already holds
 files but is not a Git repository, run `git init`, write a `.gitignore` (secrets, `node_modules/`, build output) and commit your files first: the first commit that
 `pai init` makes holds only its own starting files, so the agent's worktree would not have yours. After `pai init`, commit the files
-it wrote and push your branch to the local remote it made (`git add AGENTS.md CLAUDE.md .env.example .gitignore`,
-`git commit -m "pai init"`, `git push -u origin main`); otherwise the first round stops with
-"the remote has no branch main" (docs/FIRST-USE.md, step 2a).
+it wrote (`git add AGENTS.md CLAUDE.md .env.example .gitignore`, `git commit -m "pai init"`). Only if it printed
+`created local remote … as origin` (check with `git remote -v`), also push your branch there (`git push -u origin main`,
+or your branch's name); otherwise the first round stops with "the remote has no branch main". If `origin` is your own
+remote, skip that push: pai never pushes for you, and whether to push is your decision (docs/FIRST-USE.md, step 2a).
 
 `pai init` lists every file before it writes it: the configuration, a short `AGENTS.md`, `CLAUDE.md`, `.env.example` and
 `.gitignore` where missing, and the untracked `CLAUDE.local.md` (the mastermind manual). It never overwrites a file of yours.
