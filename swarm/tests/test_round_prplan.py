@@ -1,6 +1,7 @@
 """pai round prplan: NEXT-PR.md -> a wtpr preview plan with the round's fields; reads only."""
 import json
 import os
+import shutil
 import sys
 import unittest
 
@@ -81,6 +82,19 @@ class Plan(RoundFixture):
         code, _, err = self.run_round("prplan", "alpha", "--round-file", self.path, "--offline", "--out", out)
         self.assertEqual(code, 2)
         self.assertIn("never overwritten", err)
+
+    def test_a_headless_lane_hands_in_next_pr_beside_done_not_in_a_checkpoint(self):
+        # P33B: a headless lane has no cp-* folder: its handoff is DONE, patches/ and NEXT-PR.md in the lane's handoff folder
+        # (what `pai round wait` and `close` read); prplan said "no NEXT-PR.md in its newest checkpoint" and wanted --next-pr
+        shutil.rmtree(os.path.join(self.ln["handoff_dir"], "cp-A"))
+        with self.assertRaises(rnd.RoundError) as c:
+            pp.plan(self.r, self.ln, 1, offline=True)
+        self.assertIn("--next-pr", str(c.exception))  # whatever it cannot find, it says how to name the file
+        root = os.path.join(self.ln["handoff_dir"], "NEXT-PR.md")
+        with open(root, "w", encoding="utf-8") as f:
+            f.write(NEXT_PR)
+        pv = pp.plan(self.r, self.ln, 1, offline=True)
+        self.assertEqual((pv["task"], pv["commits"], pv["next_pr"]["path"]), ("R9-TEST/alpha#1", 2, root))
 
     def test_wrong_branch_and_bad_commit(self):
         other = os.path.join(self.tmp, "np.md")
