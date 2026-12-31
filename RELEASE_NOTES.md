@@ -68,8 +68,10 @@ not read as shell: it gets only the git rules, as in 1.1.0.
   `# cmake .. \` followed by `git push origin main` is still refused (the push runs). A `#` inside a word after a
   continued line (`echo a\` then `#x; pkill y`) is not a comment. Where the guard cannot be sure what the shell treats as
   a comment, it cuts nothing from there on and reads the rest with its comments, as 1.1.0 did: a `${...}`, `$(...)` or
-  backquote that is not a plain word (`echo ${x:- # }`, `"${x:-"a # b"}"`), `$'...'`, a here-document delimiter that is
-  not a plain word (`<<'END-X'`), `((...))`, or a `#` after `<` or `>`. A test keeps a table of commands and scripts
+  backquote that is not a plain word (`echo ${x:- # }`, `"${x:-"a # b"}"`), a here-document delimiter that is not a
+  plain word (`<<'END-X'`), `((...))`, a `#` after `<` or `>`, or a `#` after a `[` that no `]` has closed yet
+  (`a[ k # ]=1`, one word when `a` is an associative array). `$'...'` is read as a quote, with its `\'` escapes. A
+  test keeps a table of commands and scripts
   with the verdict 1.1.0's guard gave each one, runs them through this guard and through bash with harmless stand-ins for
   `git`, `pkill` and the write: what 1.1.0 refused is still refused unless bash shows that the part cut is a comment.
 - `pai task list` names a note it cannot read (for example one that is not UTF-8, or a folder named `x.md`) and lists the
