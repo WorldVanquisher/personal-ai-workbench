@@ -742,11 +742,12 @@ def _whole_word_delimiters():
     """Inside: a here-document delimiter is a whole word (`<<E-1` has no plain delimiter, so no body is skipped). 1.1.0 read
     `<<E-1` as `<<E`, and the body it skipped went on to the end (`cat <<E-1`, `E-1`, then `pkill x` was not read). The
     1.1.0 checks keep 1.1.0's reading; hook_main runs them once more inside this, only to refuse more (PAIR39)."""
+    before = _HEREDOC_START[0]  # it may be entered again for a script on disk (check_existing_scripts) inside hook_main's pass
     _HEREDOC_START[0] = HEREDOC_START_WORD
     try:
         yield
     finally:
-        _HEREDOC_START[0] = HEREDOC_START_V110
+        _HEREDOC_START[0] = before
 
 
 def _odd_delimiter(command):
@@ -1259,6 +1260,10 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None,
                       or _whole_git_rules(text, whole, via, scratch)
                       or extra(text, whole) or check_written_scripts_extra(text, extra, via + 1)
                       or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, extra))
+            if not reason and "<<" in whole and _odd_delimiter(whole):
+                with _whole_word_delimiters():  # `<<E-1` in the script, not in the typed command: once more, as hook_main does
+                    reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
+                              or _whole_git_rules(text, whole, via, scratch) or extra(text, whole))
         if reason:
             return _script_reason(word, text, reason, "already on disk and run by this command", extra)
     return None
