@@ -7,17 +7,17 @@
 ## 1. 安装
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 ```
 
-如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`（或它打印的那行 `export PATH=…`），然后**打开一个新终端**。之后 `pai --version` 会显示 `pai 1.1.0`。没有 uv？[发布页](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0) 上有同样的 pai，分别打包成 `.tar.gz` 和 `.zip`，各带一个 `.sha256`；校验并安装 `.tar.gz`（不需要 sudo，也不需要把脚本管道给 shell；只要有 Python 3.11+）：
+如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`（或它打印的那行 `export PATH=…`），然后**打开一个新终端**。之后 `pai --version` 会显示 `pai 1.1.1`。没有 uv？[发布页](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.1) 上有同样的 pai，分别打包成 `.tar.gz` 和 `.zip`，各带一个 `.sha256`；校验并安装 `.tar.gz`（不需要 sudo，也不需要把脚本管道给 shell；只要有 Python 3.11+）：
 
 ```sh
-sha256sum -c pai-workbench-1.1.0.tar.gz.sha256     # macOS：shasum -a 256 -c …；必须显示 OK
-tar -xzf pai-workbench-1.1.0.tar.gz
-pai-workbench-1.1.0/bin/pai install                # 复制到 ~/.local/share/pai-workbench
+sha256sum -c pai-workbench-1.1.1.tar.gz.sha256     # macOS：shasum -a 256 -c …；必须显示 OK
+tar -xzf pai-workbench-1.1.1.tar.gz
+pai-workbench-1.1.1/bin/pai install                # 复制到 ~/.local/share/pai-workbench
 export PATH="$HOME/.local/bin:$PATH"               # 仅当 install 说 ~/.local/bin 不在 PATH 里时
-pai --version                                      # pai 1.1.0
+pai --version                                      # pai 1.1.1
 ```
 
 细节见 [INSTALL.md](INSTALL.md)。
