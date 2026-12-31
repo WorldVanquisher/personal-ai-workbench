@@ -175,6 +175,13 @@ class Review(L2Fixture):
         self.assertFalse(os.path.lexists(self.input))
         self.assertEqual(self.calls(), 0)
 
+    def test_the_relaunch_hint_of_a_lane_without_done_names_the_budget(self):
+        # P33B: `pai round launch LANE --headless --write` alone exits 2 ("a headless run needs a budget"), so the hint must not stop at it
+        code, out, err = self.review()
+        hint = [l for l in out.splitlines() if "to go on:" in l]
+        self.assertEqual(len(hint), 1, out)
+        self.assertIn("--max-budget-usd N", hint[0])
+
     def test_a_patch_that_does_not_apply_stops_before_the_launch(self):
         self.finish_alpha(PATCH.replace("new file mode 100644\n", "").replace("--- /dev/null", "--- a/nothing.txt"))
         code, out, err = self.review()

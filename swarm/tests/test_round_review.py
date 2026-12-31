@@ -216,6 +216,15 @@ class ReviewInput(RoundFixture):
         self.r["prompt"] = {}
         self.refused("--spec")
 
+    def test_no_prompt_note_names_the_lanes_own_prompt_file(self):
+        # P33B: a round made from LANES.toml has no prompt note; the lane's rendered prompt is the file to give as --spec
+        self.r["prompt"] = {}
+        pf = os.path.join(self.tmp, "alpha-prompt.txt")
+        with open(pf, "w") as f:
+            f.write("alpha prompt\n")
+        rnd.lane(self.r, "alpha")["prompt_file"] = pf
+        self.refused("--spec", pf)
+
     def test_no_done(self):
         os.remove(os.path.join(self.h, "DONE"))
         self.refused("no DONE")

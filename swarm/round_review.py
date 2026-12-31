@@ -395,8 +395,10 @@ def review_input(r, lane_name, rev_name, write=False, spec_file=None, log=print)
     else:
         spec, spec_src = spec_block(r, ln), "the lane's block of the round prompt note"
         if spec is None:
-            raise refuse("cannot find the lane's block in the round prompt note (%s); give --spec FILE" % (
-                (r.get("prompt") or {}).get("file") or "the round has none"))
+            own = ln.get("prompt_file")
+            raise refuse("cannot find the lane's block in the round prompt note (%s); give --spec FILE%s" % (
+                (r.get("prompt") or {}).get("file") or "the round has none",
+                " (the lane's own worker prompt is %s)" % own if own and os.path.isfile(own) else ""))
     parent = rev["work_dir"] if os.path.isdir(rev["work_dir"]) else r["work_root"]
     if write:
         os.makedirs(rev["work_dir"], exist_ok=True)
@@ -640,7 +642,7 @@ def review_main(a, cfg, out):
                 step(1, "lane %s has no DONE and no run going: --write stops here until it is finished" % lane_name)
                 return 0
             return stop(1, "lane %s has no DONE in %s (%s)" % (lane_name, ln["handoff_dir"], round_wait.hl_text(
-                lane_name, round_wait.hl_state(ln))), "finish or relaunch lane %s (pai round launch %s --headless --write)" % (
+                lane_name, round_wait.hl_state(ln))), "finish or relaunch lane %s (pai round launch %s --headless --max-budget-usd N --write)" % (
                     lane_name, lane_name))
         step(1, "lane %s has DONE" % lane_name)
         running = round_wait.going(rv)
