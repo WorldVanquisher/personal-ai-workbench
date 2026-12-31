@@ -190,6 +190,23 @@ class Tasks(WB):
         self.assertIn("Next: pai run --dry-run   (then pai run)", out)
         self.assertNotIn("--workers 1", self.assert_ok(self.pai("task", "list")).split("Next:")[-1])
 
+    def test_an_unreadable_sibling_note_does_not_fail_a_saved_note(self):
+        with open(os.path.join(self.tasks, "legacy.md"), "wb") as f:
+            f.write(b"\xff\xfe not utf-8")
+        os.mkdir(os.path.join(self.tasks, "folder.md"))
+        p = self.new("First job", "--write")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("Next: pai run --dry-run --workers 1", p.stdout)
+
+    def test_a_note_that_is_not_todo_does_not_suggest_a_run(self):
+        src = os.path.join(self.tmp, "n.md")
+        with open(src, "w") as f:
+            f.write("---\nstatus: inbox\n---\n# Tidy the docs\n\nShorter README.\n")
+        out = self.assert_ok(self.new("--from", src, "--write"))
+        self.assertNotIn("Next: pai run", out)
+        self.assertIn("No note is todo yet", out)
+
     def test_init_next_steps_name_one_worker_before_a_note_exists(self):
         out = self.assert_ok(self.pai("init", "--update", "--no-input", "--default-agent", "claude"))
         self.assertIn("  pai run --dry-run --workers 1\n  pai run --workers 1\n", out)

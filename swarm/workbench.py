@@ -1092,9 +1092,18 @@ def cmd_task(a):
         raise Stop("pai task new: %s appeared meanwhile; nothing was written" % path, 1)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text if text.endswith("\n") else text + "\n")
-    todo = [t for t in notes.load_tasks(folder) if t.status == "todo"]
-    dry, real = run_hint(len(todo))
-    log("\nsaved. Next: %s   (then %s)" % (dry, real))
+    todo = 0
+    for fn in sorted(os.listdir(folder)):  # the note is saved: a sibling that cannot be read must not turn that into a traceback
+        if fn.endswith(".md") and not fn.startswith(("_", ".")):
+            try:
+                todo += notes.Task(os.path.join(folder, fn)).status == "todo"
+            except (OSError, ValueError):
+                pass
+    if todo:
+        dry, real = run_hint(todo)
+        log("\nsaved. Next: %s   (then %s)" % (dry, real))
+    else:
+        log("\nsaved. No note is todo yet, so there is nothing for `pai run` to take.")
     return 0
 
 
