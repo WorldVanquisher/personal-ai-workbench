@@ -2,7 +2,12 @@
 `git stash show`, `git remote` / `git remote -v` / `git remote get-url`. The recount of the sprint's refusals found 8 of
 them refused as "changes the repository" (`git tag | tail -3`, `git tag --contains C`, `git stash list`, `git -C wt
 branch -a`, `git remote -v`). Every form that creates, deletes, moves or sets something is still refused, and so is any
-option the guard does not know; `--output` (writes a file) and `--ext-diff` (runs a program) as for `git log`."""
+option the guard does not know; `--output` (writes a file) and `--ext-diff` (runs a program) as for `git log`.
+
+PAIR42 (outside check): `S='refname -D victim'; git branch --sort=$S` deleted a branch, `git tag --format=$(cat o)` made a
+tag, `$(git tag --format='git push')` ran a push. The list forms are now read-only only when the command has no `$` and
+no backquote anywhere, no `<(`/`>(`, git is the first word of its command (not an argument of xargs, env...) and no
+GIT_* variable is set; every other git command is judged as in 1.1.1."""
 import json
 import os
 import subprocess
@@ -36,12 +41,14 @@ class GitLists(unittest.TestCase):
     def test_list_forms_are_read_only(self):
         for a in LISTS:
             with self.subTest(a):
-                self.assertIsNone(guard.check_git_args(a.split()))
+                self.assertIsNone(guard.check_git_args(a.split(), lists_ok=True))
+                # PAIR42: only for words that are the words git gets (_git_lists_ok); else as in 1.1.1
+                self.assertIsNotNone(guard.check_git_args(a.split()))
 
     def test_every_other_form_is_still_refused(self):
         for a in WRITES:
             with self.subTest(a):
-                self.assertIsNotNone(guard.check_git_args(a.split()))
+                self.assertIsNotNone(guard.check_git_args(a.split(), lists_ok=True))
 
     def test_in_the_hook(self):
         with tempfile.TemporaryDirectory() as t:
@@ -49,7 +56,14 @@ class GitLists(unittest.TestCase):
             for cmd, rc in (("git tag | tail -3", 0), ("git stash list >/dev/null; git diff --stat | tail -1", 0),
                             ("git -C %s branch -a | head" % t, 0), ("git remote -v; git log --oneline | head -3", 0),
                             ("git tag --contains 46f7526 | head", 0), ("git tag v9", 2), ("git stash; git stash pop", 2),
-                            ("git branch -D main", 2), ("git remote add o /opt/x", 2)):
+                            ("git branch -D main", 2), ("git remote add o /opt/x", 2),
+                            # PAIR42: a `$`, a backquote or a substitution anywhere, git not at the start of its command,
+                            # or a GIT_* variable: refused as in 1.1.1
+                            ("S=x; git branch --sort=$S", 2), ("git tag --format=$(cat o)", 2), ("git tag `ls`", 2),
+                            ("$(git tag --format='git push')", 2), ("echo `git tag`", 2), ("cat <(git tag)", 2),
+                            ("git tag -l # $x", 2), ("echo -D x | xargs git branch", 2), ("env git tag", 2),
+                            ("GIT_DIR=/opt/x git tag", 2), ("LC_ALL=C git tag", 2), ("git tag; echo $HOME", 2),
+                            ("sh -c 'git tag'", 2), ("(git tag)", 0), ("ls && git branch -a", 0)):
                 with self.subTest(cmd):
                     p = subprocess.run([sys.executable, "-B", guard.__file__, "bash", "--root", t],
                                        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t}),

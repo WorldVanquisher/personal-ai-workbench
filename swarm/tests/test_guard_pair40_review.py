@@ -95,7 +95,7 @@ class Pair40Review(unittest.TestCase):
             with self.subTest(t):
                 self.assertIn("rm -rf %s/x" % self.out, self.bash_marks(t))
                 self.assertEqual(self.verdict(t), "refuse")
-        self.assertEqual(self.verdict("W=%s; rm -rf $W/x" % self.work), "allow")
+        self.assertEqual(self.verdict("W=%s; rm -rf $W/x" % self.work), "refuse")  # PAIR42: deletes read no variable (1.1.1)
 
     def test_the_view(self):
         v = guard._bash_view

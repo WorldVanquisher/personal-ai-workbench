@@ -218,6 +218,7 @@ class Variables(Lane):
                 ("the value is a backtick substitution", "W=`pwd`; echo > $W/f"),
                 ("a glob in the value", "W=%s/*; echo > $W/f" % D),
                 ("a brace in the value", "W=%s/{a,b}; echo > $W/f" % D),
+                ("a relative value", "W=docs; echo > $W/f"),
                 ("the value has a parent segment from a variable", "W=%s/$X; echo > $W/f" % D),
                 ("an env prefix is not an assignment of the shell", "W=%s true; echo > $W/f" % D),
                 ("the assignment is the start of a command: `W=%s cp a $W/x` reads the old W" % D, "W=%s cp a $W/x" % D),
@@ -256,15 +257,11 @@ class Variables(Lane):
         self.blocked("echo x > @OUT@/f")
 
     def test_the_delete_rules_still_want_literal_paths(self):
-        for cmd in ("W=@C@; rm -rf $PWD/x", "W=@C@; kill $W", "P=123; kill $P"):
+        for cmd in ("W=@WT@/docs; rm -f $W/x", "W=@C@; rm -rf $W/x", 'W=@C@; rm -f "$W/x"', "W=@C@; rm -rf $PWD/x",
+                    "W=@C@; kill $W", "P=123; kill $P"):
             with self.subTest(cmd):
                 self.blocked(cmd)
         self.allowed("rm -f @C@/x")
-        # PAIR40: a variable the write check is certain of is read by the delete rules too (the target is still checked
-        # as a literal path inside the lane), and a relative value is read like the path written out
-        for cmd in ("W=@WT@/docs; rm -f $W/x", "W=@C@; rm -rf $W/x", 'W=@C@; rm -f "$W/x"', "W=docs; echo > $W/f"):
-            with self.subTest(cmd):
-                self.allowed(cmd)
 
 
 class GitReadOnly(Lane):

@@ -48,8 +48,9 @@ and a script with a `#` line kept after a backslash, and a backslash after a com
 once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). PAIR40: a typed command that is provably simple
 (provably_simple: no quotes, backslashes, substitutions, here-documents, brackets, braces, `!`, case) is read without its
 comments (cut_simple_comments), any other is read whole; the command is read once more as bash reads its here-documents
-(_bash_view: `<<` in arithmetic is a shift, a delimiter is a whole word), which only refuses more; deletes are read with
-the variables that are certain (check_destructive), and no variable is certain after `.`, `source` or `eval`. Still
+(_bash_view: `<<` in arithmetic is a shift, a delimiter is a whole word), which only refuses more; a write after `.`,
+`source` or `eval` is checked once more without the variables (only refuses more). PAIR42: deletes read no variable, as in
+1.1.1, and the list forms of git tag/branch/stash/remote are read-only only in a command with no `$` or backquote. Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
@@ -103,9 +104,11 @@ def block(reason):
 
 # ---------------------------------------------------------------- git argument check
 
-def check_git_args(args, env_assigned=False):
+def check_git_args(args, env_assigned=False, lists_ok=False):
     """Return None if `git ARGS` is read-only, else a reason string. ENV_ASSIGNED: the command that holds this git assigns
-    a GIT_* variable (see _check_archive)."""
+    a GIT_* variable (see _check_archive). LISTS_OK: ARGS are the words git gets (no `$`, backquote or substitution in the
+    command, git at the start of its command, no GIT_* variable set: _git_lists_ok), so the list forms of tag, branch, stash
+    and remote (_lists) are read-only too; otherwise they are refused as in 1.1.1."""
     i = 0
     while i < len(args):
         a = args[i]
@@ -135,7 +138,7 @@ def check_git_args(args, env_assigned=False):
         return None
     if sub == "worktree" and _worktree_lists(args[i + 1:]):
         return None
-    if sub in ("tag", "branch", "stash", "remote") and _lists(sub, args[i + 1:]):
+    if lists_ok and sub in ("tag", "branch", "stash", "remote") and _lists(sub, args[i + 1:]):
         return None
     if sub in READ_ONLY_GIT:
         rest = args[i + 1:]
@@ -182,6 +185,9 @@ def _worktree_lists(rest):
 
 
 # PAIR40: the list forms of `git tag`, `git branch`, `git stash` and `git remote` (swarm/tests/test_guard_git_lists.py).
+# PAIR42: only when the words the guard reads are the words git gets (check_git_args(lists_ok=True), _git_lists_ok): an
+# unquoted `$S` (`S='refname -D victim'; git branch --sort=$S`), a `$(...)` or backquote in an argument, or git inside a
+# substitution (`$(git tag --format='git push')`, whose output bash runs) make them refused again, as in 1.1.1.
 # Only the options named here; a word that is not an option is a pattern only after -l/--list (else it names a tag or a
 # branch to make). The options in *_VALUE take the next word as their value when it is not an option.
 TAG_LIST_FLAGS = {"-l", "--list", "-i", "--ignore-case", "--column", "--no-column", "--no-color", "--omit-empty"}
@@ -225,6 +231,52 @@ def _lists(sub, rest):
             return len(names) == 1 and not names[0].startswith("-")
         return all(a in REMOTE_LIST_FLAGS for a in rest)
     return False
+
+
+# PAIR42: what may come right before a `git` whose list forms are read-only: the start of a command, not an argument of
+# xargs, env, find -exec, time... (`echo -D x | xargs git branch` deletes x).
+_GIT_LIST_BEFORE = {";", "&", "&&", "|", "||", "|&", "(", "\n"}
+_GIT_LISTS_TYPED = [True]  # hook_main: False when the typed command, comments and all, has `$`, a backquote or `<(`/`>(`
+
+
+# PAIR42: what the output of a list may be piped into: programs that only print part of what they read. Not a shell,
+# xargs, tee, sed or awk (`git tag --format=pkill | sh` runs pkill).
+_GIT_LIST_PIPE_TO = {"head", "tail", "grep", "egrep", "fgrep", "sort", "uniq", "wc", "cut", "tr", "column", "nl", "cat"}
+
+
+def _git_words_after(toks, k):
+    """PAIR42: the words of git's simple command after toks[K], where a redirection stopped the words the guard took for
+    its arguments: bash gives git the words after a redirection's target too (`git tag > f newb` makes the tag newb, as
+    does `git tag &> f newb`). None when the command's output is piped into anything but _GIT_LIST_PIPE_TO, or it has a
+    here-document or `(`."""
+    extra, own = [], True
+    while k < len(toks):
+        t = toks[k]
+        if t in ("|", "|&"):
+            if k + 1 >= len(toks) or toks[k + 1] not in _GIT_LIST_PIPE_TO:
+                return None
+            own, k = False, k + 2
+            continue
+        if t == "&" and k + 1 < len(toks) and toks[k + 1].startswith(">"):
+            k += 1
+            continue
+        if t in (";", "&", "&&", "||", "\n", ")"):
+            return extra
+        if t.startswith("<<") or t.startswith("("):
+            return None
+        if _is_op(t) and set(t) & set("<>"):
+            k += 2  # the redirection and its target
+            continue
+        if own:
+            extra.append(t)
+        k += 1
+    return extra
+
+
+def _git_lists_text(text):
+    """PAIR42: True when TEXT has no `$`, backquote, `<(` or `>(` anywhere (so bash expands nothing in it and runs no
+    substitution) and the typed command did not either (_GIT_LISTS_TYPED)."""
+    return _GIT_LISTS_TYPED[0] and not re.search(r"[$`]|[<>]\(", text)
 
 
 def _long_prefix(arg, names, least=3):
@@ -932,6 +984,7 @@ def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False, v
 def _check_command(command, depth, git_env, apply_ok, pager):
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
+    lists_text = depth == 0 and _git_lists_text(command)  # PAIR42: before here-document bodies are dropped
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
         command = _strip_data_heredocs(_join_continuations(command))
         bare = re.sub(r"[\\'\"]", "", command)  # `sou''rce f`, `B"ASH_ENV=f"`: the keywords hide behind quotes too
@@ -970,7 +1023,12 @@ def _check_command(command, depth, git_env, apply_ok, pager):
                 if _is_op(nxt):
                     break
                 args.append(_clean(nxt) if nxt.startswith("`") else nxt.rstrip("`"))
-            reason = check_git_args(args, git_env)
+            lists_ok = (lists_text and not git_env and not pager and not dashed and raw == "git" and not subst_depth
+                        and not backticks and (idx == 0 or toks[idx - 1] in _GIT_LIST_BEFORE)
+                        and _git_words_after(toks, idx + 1 + len(args)) is not None)
+            if lists_ok:  # with the words after a redirection: they are git's too (only more refusals for other forms)
+                args = args + _git_words_after(toks, idx + 1 + len(args))
+            reason = check_git_args(args, git_env, lists_ok)
             if not reason and pager:
                 reason = ("this command sets GIT_PAGER or PAGER: git runs that program, so no git command is read-only here "
                           "(GIT_PAGER=cat, or --no-pager, is fine)")
@@ -1020,6 +1078,7 @@ SCRIPT_MAX_LINES = 300  # check_command is quadratic in the lines of a text (800
 SCRIPT_DEPTH = 3
 _RUN_PREFIX = {"exec", "command", "time", "nohup", "builtin", "env", "nice"}
 _SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
+_STILL_START = {"if", "then", "else", "elif", "while", "until", "do", "{", "!"}
 
 
 def _runs_of_scripts(command):
@@ -1050,6 +1109,12 @@ def _runs_of_scripts(command):
                 k += 1
             continue
         if VAR_ASSIGN_RE.match(raw) or os.path.basename(raw) in _RUN_PREFIX:
+            k += 1
+            # PAIR42: and their options (`time -p bash f`, `command -p sh f`, `env -i bash f`), which only reads more
+            while os.path.basename(raw) in _RUN_PREFIX and k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
+                k += 1
+            continue
+        if raw in _STILL_START:  # PAIR42: `if bash f; then`, `{ bash f; }`, `! bash f`: the next word is a command too
             k += 1
             continue
         start = False
@@ -1197,14 +1262,24 @@ def cut_simple_comments(text):
 _HEREDOC_OPEN_BASH = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\])+)")
 
 
+_SUBSCRIPT_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\[")
+
+
 def _mask_arith(text):
-    """TEXT with each `<<` inside `$((...))`, `((...))` or `$[...]` (matched by depth, so nesting is fine) made `*`."""
+    """TEXT with each `<<` inside `$((...))`, `((...))`, `$[...]` or an array subscript `a[...]` (PAIR42: `a[1<<y]=2`)
+    (matched by depth, so nesting is fine) made `*`."""
     out, i, n = [], 0, len(text)
     while i < n:
-        sq = text.startswith("$[", i)
+        sub = _SUBSCRIPT_RE.match(text, i)
+        if sub and "]" not in text[sub.end():].split("\n", 1)[0]:
+            sub = None  # no `]` on its line: not a subscript this reading is sure of
+        if sub:  # the name and its `[`: the subscript is read like `$[`
+            out.append(text[i:sub.end() - 1])
+            i = sub.end() - 1
+        sq = text.startswith("$[", i) or bool(sub)
         if sq or text.startswith("$((", i) or (text.startswith("((", i) and not (
                 i and (text[i - 1] == "$" or text[i - 1].isalnum() or text[i - 1] == "_"))):
-            j = i + (2 if sq or text[i] == "(" else 3)
+            j = i + (1 if sub else 2 if sq or text[i] == "(" else 3)
             o, c, depth = ("[", "]", 1) if sq else ("(", ")", 2)
             out.append(text[i:j])
             while j < n and depth:
@@ -1898,15 +1973,7 @@ def _tracked_cwd(items, k, text, cwd):
     return here
 
 
-# PAIR40: a relative path as a value (`F=internal/x.go`, `W=..`): letters, digits and `_./+,:@%=-`, not starting with `-` or
-# `=`, not a reserved word. Read only by the write and delete checks (resolve_variables(relative=True)), like the same
-# literal path written where the variable is used.
-REL_VALUE_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./+,:@%=-]*")
-SHELL_RESERVED = {"if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in",
-                  "function", "time", "coproc"}
-
-
-def _assigned_values(scan, text, cwd=None, relative=False):
+def _assigned_values(scan, text, cwd=None):
     """{NAME: (offset after the assignment, value, link, end)} for the variables that are certain, by the rules above. END: the
     offset where an assignment made in an `&&` chain stops holding (None: to the end of the command)."""
     items, depth, parens, cmd_pos, out = scan.items, 0, 0, True, {}
@@ -1949,8 +2016,6 @@ def _assigned_values(scan, text, cwd=None, relative=False):
                 chain = VAR_CHAIN_RE.match(val)
                 if val.startswith("/") and not set(val) & VAR_VALUE_BAD:
                     out[m.group(1)] = (en, val, None, end, pwd)
-                elif relative and not pwd and REL_VALUE_RE.fullmatch(val) and val not in SHELL_RESERVED:
-                    out[m.group(1)] = (en, val, None, end, False)
                 elif chain and not set(chain.group(3)) & VAR_VALUE_BAD:
                     base = chain.group(1) or chain.group(2)
                     if base != m.group(1) and base in out:
@@ -1962,7 +2027,7 @@ def _assigned_values(scan, text, cwd=None, relative=False):
 # PAIR40 (H5, 1.1.0 too): a file read in with `.`/`source`, or text run by `eval`, can set any variable again
 # (`W=/lane; . ./env.sh; echo x > $W/f` with `W=/etc` in env.sh). resolve_variables still replaces the variables (so what
 # they name is refused as before), but a command that may_reset_variables is also checked without them: a resolved
-# variable may then only refuse more (check_write_targets, check_destructive, scratch_applies).
+# variable may then only refuse more (check_write_targets, scratch_applies). PAIR42: deletes read no variable at all.
 SOURCES_RE = re.compile(r"(?:^|[;&|(\n{`]|\$\(|\b(?:then|do|else|elif|if|while|until)\b)\s*(?:!\s*)?"
                         r"(?:(?:builtin|command|exec|time|nice|nohup)(?:\s+-\S+)*\s+)*(?:source|eval|\.)(?=\s|$)")
 
@@ -1974,7 +2039,7 @@ def may_reset_variables(command):
 IFS_SET_RE = re.compile(r"(?<![\w$-])IFS(?![A-Za-z0-9_])|\b(?:declare|typeset|local|export|readonly)\s+(?:-\w+\s+)*\$|\bprintf\s+-v\s+\$")
 
 
-def resolve_variables(command, cwd=None, relative=False):
+def resolve_variables(command, cwd=None):
     """The command with the variables that are certain (see above) replaced by what they hold. The command itself when
     there is nothing to replace; the here-document bodies are gone from a changed one (they are data)."""
     text = _strip_data_heredocs_for_writes(command)
@@ -1983,7 +2048,7 @@ def resolve_variables(command, cwd=None, relative=False):
     if "$" not in text or any(IFS_SET_RE.search(t) for t in (text, re.sub(r"[\\'\"]", "", text))):
         return command
     scan = _VarScan(text)
-    values = _assigned_values(scan, text, cwd, relative)
+    values = _assigned_values(scan, text, cwd)
     reads = [r for r in scan.refs]
     names = {r[2] for r in reads}
     bare = {}
@@ -2300,7 +2365,7 @@ def check_write_targets(command, root, allowed, cwd):
     """None if every write the command makes stays inside the repository (and the task's paths
     when given; temporary folders are always fine), else a reason."""
     command = _join_continuations(command)
-    resolved = resolve_variables(command, cwd or root, relative=True)
+    resolved = resolve_variables(command, cwd or root)
     reason = _check_write_targets(command, resolved, root, allowed, cwd)
     if not reason and resolved is not command and may_reset_variables(command):
         reason = _check_write_targets(command, command, root, allowed, cwd)  # PAIR40 H5: the values may not hold
@@ -2770,21 +2835,9 @@ def check_destructive(command, root, lane_dirs, cwd, tmpdir=None):
     priv = private_tmp(None, tops) if tmpdir is None else (private_tmp({"TMPDIR": tmpdir}, tops) if tmpdir else None)
     if priv:
         dirs.append(priv)
-    reason = check_destructive_lane(command, _Lane(root, dirs, cwd))
-    if reason and (VARIABLE_TARGET in reason or reason.startswith(UNKNOWN_CWD)):
-        # PAIR40: refused only for a variable or an unknown working directory: read once more with the variables that are
-        # certain replaced by their values (resolve_variables, as the write check reads them); every delete and kill of
-        # that text is checked again, so a target must still be a literal path inside the lane. Not with a here-document:
-        # resolve_variables drops the bodies of data here-documents and keeps their `<<E`, so what follows would be read
-        # as a body (`python3 - <<'E'` ... `E` then `rm -rf $W/*` would go unread)
-        resolved = resolve_variables(command, cwd or root, relative=True) if "<<" not in command else command
-        if resolved != command and not may_reset_variables(command):
-            return check_destructive_lane(resolved, _Lane(root, dirs, cwd))
-    return reason
-
-
-VARIABLE_TARGET = "a pattern, brace, variable or command substitution can reach files you did not create"
-UNKNOWN_CWD = "cannot tell where the working directory is for"
+    # PAIR42: as in 1.1.1, a delete or kill target must be a literal path; no variable is read for it (the PAIR40 reading
+    # of "certain" variables took values bash does not hold: after `&&` at a line end, in a comment, after `. file`).
+    return check_destructive_lane(command, _Lane(root, dirs, cwd))
 
 
 # ---------------------------------------------------------------- entry points
@@ -2899,6 +2952,7 @@ def hook_main(mode, argv):
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
         raw = tin.get("command", "")
+        _GIT_LISTS_TYPED[0] = not re.search(r"[$`]|[<>]\(", raw)  # PAIR42: the list forms of git only for such text
         # PAIR40: a provably simple command (no quotes, backslashes, substitutions, here-documents...: provably_simple) is
         # read without its comments, which bash does not run; any other command is read whole, as 1.1.0 read it.
         raw = cut_simple_comments(raw) or raw
@@ -2938,7 +2992,8 @@ def shim_main(argv):
     name, args = argv[0], argv[1:]
     if name in GH_NAMES:
         block("`%s` is disabled for pai-swarm workers" % name)
-    reason = check_git_args(args)
+    # PAIR42: the shim gets the words git gets (no shell between), so the list forms are read-only unless GIT_* is set
+    reason = check_git_args(args, lists_ok=not any(k.startswith("GIT_") for k in os.environ))
     if reason:
         block(reason)
     real = os.environ.get("PAI_REAL_GIT") or _find_real("git")
