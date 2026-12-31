@@ -9,6 +9,7 @@ Claude Code 2.1.332: a 30 s sleep and a crash both let `touch` run without onFai
 Every claude here is a stand-in script; the real one is never started."""
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -90,7 +91,7 @@ exit 99
 class ClaudeVersion(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.n = 0
 
     def claude(self, body):
@@ -144,6 +145,77 @@ class ClaudeVersion(unittest.TestCase):
         self.assertEqual(pai_swarm.parse_claude_version("  2.1.295\n"), (2, 1, 295))
         self.assertIsNone(pai_swarm.parse_claude_version("Claude Code 2.1.332"))
         self.assertIsNone(pai_swarm.parse_claude_version(""))
+
+    def test_parse_a_wrapper_that_prints_lines_of_its_own(self):  # PAIR48 P48A-003: a wrapper or a login shell talks first
+        self.assertEqual(pai_swarm.parse_claude_version("using node 22\n2.1.332 (Claude Code)\n"), (2, 1, 332))
+        self.assertEqual(pai_swarm.parse_claude_version("\n2.1.332 (Claude Code)\n"), (2, 1, 332))
+        self.assertEqual(pai_swarm.parse_claude_version("Welcome\n\n2.1.294 (Claude Code)\nbye\n"), (2, 1, 294))
+        self.assertIsNone(pai_swarm.parse_claude_version("using node 22\n2.1.332\n"))  # a bare number is believed only first
+        # PAIR48 review: a bare number is believed only as the whole answer; with other lines it may be a profile's own
+        self.assertIsNone(pai_swarm.parse_claude_version("5.2.1\n2.1.294\n"))
+        self.assertIsNone(pai_swarm.parse_claude_version("3.0.0\nbye\n"))
+        self.assertEqual(pai_swarm.parse_claude_version("5.2.1\n2.1.294 (Claude Code)\n"), (2, 1, 294))
+
+    def test_a_wrapper_that_prints_a_line_first(self):  # P48A-003
+        self.assertIsNone(pai_swarm.claude_version_problem(self.claude("echo 'using node 22'; echo '2.1.332 (Claude Code)'; exit 0")))
+        why = pai_swarm.claude_version_problem(self.claude("echo 'using node 22'; echo '2.1.294 (Claude Code)'; exit 0"))
+        self.assertIn("Claude Code 2.1.294 is too old", why)
+
+
+class AskThroughTheLoginShell(unittest.TestCase):
+    """PAIR48 P48A-001: the window starts `claude` from a login shell, whose PATH may name another claude than this
+    process's PATH, or the only one. With shell=..., the version is asked through `SHELL -lc` the same way."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pvs")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bash = shutil.which("bash")
+        if not self.bash:
+            self.skipTest("needs bash")
+        # this process's PATH without any folder that has a claude, so the machine's own claude is never asked
+        self.clean = ":".join(x for x in os.environ.get("PATH", "").split(":") if x and not os.path.exists(os.path.join(x, "claude")))
+
+    def put(self, name, out):
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d)
+        p = os.path.join(d, "claude")
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n%s\nexit 0\n" % out)
+        os.chmod(p, 0o755)
+        return d
+
+    def ask(self, path_dir, login_dir):
+        with open(os.path.join(self.tmp, ".bash_profile"), "w") as f:  # sets PATH whole: /etc/profile adds nothing of its own
+            f.write("export PATH=%s\n" % ":".join(x for x in (login_dir, self.clean) if x))
+        env = dict(os.environ, HOME=self.tmp, PATH=":".join(x for x in (path_dir, self.clean) if x))
+        return pai_swarm.claude_version_problem("claude", env=env, shell=self.bash)
+
+    def test_the_login_shell_decides(self):
+        new, old = self.put("new", "echo '2.1.332 (Claude Code)'"), self.put("old", "echo '2.1.294 (Claude Code)'")
+        self.assertIn("Claude Code 2.1.294 is too old", self.ask(new, old))
+        self.assertIsNone(self.ask(None, new))
+        self.assertIsNone(self.ask(old, new))
+
+    def test_no_claude_anywhere(self):
+        why = self.ask(None, None)
+        self.assertIn("could not tell", why)
+        self.assertIn("not found by the login shell", why)
+        self.assertIn("nothing was started", why)
+
+    def test_a_profile_that_prints_a_line(self):
+        new = self.put("new", "echo 'using node 22'; echo '2.1.332 (Claude Code)'")
+        with open(os.path.join(self.tmp, ".bash_profile"), "w") as f:
+            f.write("echo 'Welcome to the NAS'\nexport PATH=%s:%s\n" % (new, self.clean))
+        self.assertIsNone(pai_swarm.claude_version_problem("claude", env=dict(os.environ, HOME=self.tmp, PATH=self.clean),
+                                                           shell=self.bash))
+
+    def test_a_profile_that_prints_a_bare_number_before_an_old_claude(self):  # PAIR48 review: not read as the version
+        old = self.put("old", "echo '2.1.294'")
+        with open(os.path.join(self.tmp, ".bash_profile"), "w") as f:
+            f.write("echo '5.2.1'\nexport PATH=%s:%s\n" % (old, self.clean))
+        why = pai_swarm.claude_version_problem("claude", env=dict(os.environ, HOME=self.tmp, PATH=self.clean), shell=self.bash)
+        self.assertIsNotNone(why, "the profile's 5.2.1 must not pass for the version of the old claude")
+        self.assertIn("could not tell", why)
 
 
 if __name__ == "__main__":

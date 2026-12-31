@@ -86,13 +86,20 @@ def write_settings(r, ln, python=None):
 
 
 def guard_state(ln, agent_argv):
-    """For `pai round status`: on | off | - from the running claude's own command line (`--settings <this lane's file>`)."""
+    """For `pai round status`: on | old | off | - from the running claude's own command line (`--settings <this lane's file>`).
+    old (PAIR48 P48A-004): the file's guard hooks lack "onFailure": "block" (written by pai 1.1.2 or older), so a hook that
+    times out or crashes lets the call run; a new launch of the lane writes them anew. An unreadable file stays on."""
     if agent_argv is None:
         return "-"
     path = settings_path(ln)
     for i, a in enumerate(agent_argv):
         if a == "--settings" and i + 1 < len(agent_argv) and path and os.path.realpath(agent_argv[i + 1]) == os.path.realpath(path):
-            return "on"
+            try:
+                with open(path, encoding="utf-8") as f:
+                    hooks = [h for g in json.load(f)["hooks"]["PreToolUse"] for h in g["hooks"]]
+            except (OSError, ValueError, KeyError, TypeError):
+                return "on"
+            return "on" if all(isinstance(h, dict) and h.get("onFailure") == "block" for h in hooks) else "old"
     return "off"
 
 

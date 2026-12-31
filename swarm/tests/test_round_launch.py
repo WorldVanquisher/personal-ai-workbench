@@ -313,6 +313,69 @@ class Launch(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.fake, "starts.jsonl")))
         self.assertFalse(os.path.exists(os.path.join(self.ln["work_dir"], "guard-settings.json")))
 
+    def login_claudes(self, path_dir, login_dir):
+        """PAIR48 P48A-001: `claude` found by name. PATH_DIR on this process's PATH, LOGIN_DIR on the login shell's (its
+        ~/.bash_profile sets PATH whole); None: no claude there. No folder of the machine's own PATH that has a claude."""
+        os.environ.pop("PAI_ROUND_CLAUDE", None)  # setUp's cleanup puts it back
+        path0 = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path0)
+        clean = ":".join(x for x in path0.split(":") if x and not os.path.exists(os.path.join(x, "claude")))
+        os.environ["PATH"] = ":".join(x for x in (path_dir, clean) if x)
+        with open(os.path.join(self.tmp, ".bash_profile"), "w") as f:
+            f.write("export PATH=%s\n" % shlex.quote(":".join(x for x in (login_dir, clean) if x)))
+
+    def stand_in(self, name, version, first=""):
+        """A claude in its own folder: `--version` prints FIRST (a wrapper's own line) and VERSION; else it writes its
+        name to <tmp>/which and runs the fake claude."""
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d)
+        p = os.path.join(d, "claude")
+        with open(p, "w") as f:
+            f.write("#!/bin/bash\nif [ \"$1\" = --version ]; then %secho '%s (Claude Code)'; exit 0; fi\n"
+                    "echo %s >> %s\nexec %s %s \"$@\"\n" % (first, version, name, shlex.quote(os.path.join(self.tmp, "which")),
+                                                        shlex.quote(sys.executable), shlex.quote(self.claude)))
+        os.chmod(p, 0o755)
+        return d
+
+    def started(self):
+        try:
+            with open(os.path.join(self.tmp, "which")) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_the_claude_of_the_login_shell_is_asked_not_this_one(self):
+        """P48A-001: an old claude in the login shell and a new one on this PATH: the window would start the old one."""
+        self.login_claudes(self.stand_in("new", "2.1.332"), self.stand_in("old", "2.1.294"))
+        for write in (False, True):
+            self.lines = []
+            self.assertEqual(self.launch(write=write, wait=1.0), 1, self.lines)
+            self.assertIn("REFUSED: Claude Code 2.1.294 is too old", "\n".join(self.lines))
+        self.assertEqual(self.started(), [])
+        self.assertFalse(self.tmux.has_session("r9"))
+
+    def test_no_claude_on_this_path_but_in_the_login_shell(self):
+        """P48A-001: `ssh host` gives PAI a PATH without claude; the login shell of the window has a new one: it starts."""
+        self.login_claudes(None, self.stand_in("new", "2.1.332"))
+        self.assertEqual(self.launch(wait=4.0), 0, self.lines)
+        self.assertIn("claude   Claude Code 2.1.295 or newer", "\n".join(self.lines))
+        self.assertTrue(self.wait_until(lambda: self.started() == ["new"]), self.started())
+
+    def test_no_claude_anywhere(self):
+        self.login_claudes(None, None)
+        self.assertEqual(self.launch(wait=1.0), 1, self.lines)
+        text = "\n".join(self.lines)
+        self.assertIn("REFUSED: could not tell which Claude Code this is: `claude` not found by the login shell", text)
+        self.assertIn("install it", text)
+        self.assertEqual(self.started(), [])
+        self.assertFalse(self.tmux.has_session("r9"))
+
+    def test_a_wrapper_that_prints_a_line_before_the_version(self):
+        """P48A-003: a wrapper (nvm, a version manager) prints a line of its own before claude's answer."""
+        self.login_claudes(None, self.stand_in("wrapper", "2.1.332", first="echo 'using node 22'; "))
+        self.assertEqual(self.launch(wait=4.0), 0, self.lines)
+        self.assertTrue(self.wait_until(lambda: self.started() == ["wrapper"]), self.started())
+
     def test_a_claude_that_exits_at_once_is_not_reported_as_started(self):
         """P29B-007: `launch --write` used to end with exit code 0 and "state exited" when claude died right after the
         start (not signed in, wrong command): the caller's `&&` went on as if the lane were up."""

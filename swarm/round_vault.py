@@ -221,6 +221,9 @@ def lane_facts(row, col, hl=None):
         why.append("%d owner-only item(s)" % q["owner-only"])
     if row.get("guard") == "off":  # R7-RUL-034
         why.append("the worker runs without the guard hooks (started with --no-guard, or by hand)")
+    if row.get("guard") == "old":  # PAIR48 P48A-004
+        why.append("the worker's guard hooks were written by pai 1.1.2 or older (a hook that times out or crashes lets the "
+                   "call run): stop it, then pai round launch %s --write" % row["lane"])
     if row.get("l2") in ("missing", "dirty", "stale", "error"):  # R7-RUL-012
         why.append("L2 %s: pai round l2 %s --write" % (row["l2"], row["lane"]))
     if hl and hl["state"] == "login":  # only the owner can sign in again

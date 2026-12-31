@@ -967,6 +967,26 @@ def cmd_plan(m, a):
     return 1 if blocked else 0
 
 
+def start_refusals(m, tmux, ws):
+    """{lane: why} for the guarded lanes among WS that a start would (re)start, no window or its claude exited, while
+    `claude --version` names one older than 2.1.295 or cannot be told (pai_swarm.claude_version_problem); asked once per
+    program. `pai next` asks this before it switches a branch or marks a note, so a refused lane keeps all of them."""
+    out, asked = {}, {}
+    if not any(m.guarded(w) for w in ws):
+        return out
+    wins, table, own = tmux.windows(m.session), process_table(), load_own(m)
+    for w in ws:
+        if not m.guarded(w) or lane_process(m, tmux, w, wins, table, own)["state"] not in ("no-window", "exited"):
+            continue
+        prog = tuple(m.program(w))
+        if prog not in asked:
+            import pai_swarm
+            asked[prog] = pai_swarm.claude_version_problem(list(prog))
+        if asked[prog]:
+            out[w.lane] = asked[prog]
+    return out
+
+
 def ensure_workers(m, tmux, lanes):
     """Start what is missing; keep what runs. `lanes` is [(worker, record, lane record)].
     Returns the number of lanes that could not be started."""
@@ -1723,7 +1743,12 @@ def cmd_next(m, a, input_fn=input):
         queue.remove(note)
         taken.add(branch)
         chosen.append((w, rec, rl, pr, note, stem, branch))
-    for w, rec, rl, pr, note, stem, branch in chosen:
+    refused = start_refusals(m, tmux, [x[0] for x in chosen])  # PAIR48 P48A-002: asked before anything is switched or marked
+    for w, rec, rl, pr, note, stem, branch in [x for x in chosen if x[0].lane in refused]:
+        log("%-14s NOT ROLLED OVER (PR %s is merged): %s" % (w.lane, pr["url"], refused[w.lane]))
+        log("%-14s the worktree, its branch %s and the task notes are unchanged" % ("", rl["branch"]))
+        code = 1
+    for w, rec, rl, pr, note, stem, branch in [x for x in chosen if x[0].lane not in refused]:
         gen = (rec.get("meta") or {}).get("gen", 1) + 1
         spec = gitprep.Spec("%s.%s.%d" % (m.run_id, w.lane, gen), mode="rc", repo=m.repo, remote=m.remote,
                             base_branch=m.base_branch, github=m.github, url=m.url, worktree_root=m.root,

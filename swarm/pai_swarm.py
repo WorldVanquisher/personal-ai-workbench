@@ -190,21 +190,30 @@ def guard_hook(command):
 
 
 def parse_claude_version(text):
-    """(major, minor, patch) from the first line of `claude --version` ("2.1.332 (Claude Code)"), else None."""
-    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)(?![\w.])", (text or "").splitlines()[0] if (text or "").strip() else "")
-    return tuple(int(x) for x in m.groups()) if m else None
+    """(major, minor, patch) from `claude --version`: the line "2.1.332 (Claude Code)" wherever it stands (a wrapper or a
+    login shell may print lines of its own), else an answer of one line that starts with a version, else None. A bare
+    number among other lines may be a profile's or a wrapper's own (`5.2.1` before an old claude's `2.1.294`): not believed."""
+    lines = [x for x in (text or "").splitlines() if x.strip()]
+    for tail, among in ((r"\s+\(Claude Code\)", lines), (r"(?![\w.])", lines if len(lines) == 1 else [])):
+        for line in among:
+            m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)" + tail, line)
+            if m:
+                return tuple(int(x) for x in m.groups())
+    return None
 
 
-def claude_version_problem(bin_, env=None, timeout=CLAUDE_VERSION_TIMEOUT):
+def claude_version_problem(bin_, env=None, timeout=CLAUDE_VERSION_TIMEOUT, shell=None):
     """None when `bin_ --version` names Claude Code MIN_CLAUDE or newer; else one sentence that says why nothing may start
     (too old, or the version could not be told: not found, a timeout, an exit other than 0, an answer that is no version).
-    Never repeats claude's own output beyond the version number."""
+    Never repeats claude's own output beyond the version number. SHELL: ask through `SHELL -lc`, for a claude that a login
+    shell will start (its PATH may name another claude than this process's PATH, or the only one)."""
     need = "the guard needs Claude Code %s or newer (a guard hook that times out or crashes must block the call, " \
            "and older versions let it run)" % MIN_CLAUDE_TEXT
     argv = list(bin_) if isinstance(bin_, (list, tuple)) else [bin_]  # a program given as several words: all of them
     bin_ = argv[0]
+    argv = [shell, "-lc", " ".join(shlex.quote(x) for x in argv + ["--version"])] if shell else argv + ["--version"]
     try:
-        p = subprocess.Popen(argv + ["--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              env=env, start_new_session=True)
     except OSError as e:
         why = "not found" if isinstance(e, FileNotFoundError) else "could not be started (%s)" % e.strerror
@@ -221,6 +230,9 @@ def claude_version_problem(bin_, env=None, timeout=CLAUDE_VERSION_TIMEOUT):
         p.wait()
         return "could not tell which Claude Code this is: `claude --version` timed out after %g s; %s; %s" % (
             timeout, need, CLAUDE_UPGRADE)
+    if shell and p.returncode == 127:
+        return "could not tell which Claude Code this is: `%s` not found by the login shell %s that starts it; %s; install it, " \
+               "then start again; nothing was started" % (os.path.basename(str(bin_)), shell, need)
     ver = parse_claude_version(out.decode("utf-8", errors="replace")) if p.returncode == 0 else None
     if ver is None:
         return "could not tell which Claude Code this is: `claude --version` gave no version (exit %s); %s; %s" % (

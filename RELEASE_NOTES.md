@@ -6,7 +6,8 @@ A guard hook that times out or crashes now refuses the call; before, Claude Code
 allowed it. Each guard hook has `"onFailure": "block"` and `"timeout": 120` (seconds). This needs Claude Code 2.1.295 or
 newer: `pai round launch` (with or without `--headless`, the preview too), `pai run`, `pai next` and `pai recover
 --apply` ask `claude --version` first and start nothing when it is older or cannot be told (`claude update` upgrades
-it).
+it). A lane launched by 1.1.2 keeps its old hooks (no `onFailure`; `pai round status` shows `guard old`) until it is
+stopped and launched again with `pai round launch LANE --write`.
 
 ## 1.1.2 (released 2027-01-01; tag v1.1.2)
 
