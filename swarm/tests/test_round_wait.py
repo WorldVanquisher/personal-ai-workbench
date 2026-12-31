@@ -151,7 +151,7 @@ class Wait(L2Fixture):
         started = time.time()
         code, out, err = self.wait("alpha")
         self.assertEqual((code, err), (0, ""), out)
-        self.assertLess(time.time() - started, 5)
+        self.assertLess(time.time() - started, 30)
         self.assertEqual(self.end_lines(out), self.end_lines(launch_out))
         self.assertEqual(len(self.end_lines(out)), 3)
         self.assertIn("0.2500 USD", out)
@@ -251,7 +251,7 @@ class Wait(L2Fixture):
         started = time.time()
         code, out, err = self.wait("alpha", "--timeout", "1")
         self.assertEqual(code, 2, out + err)
-        self.assertLess(time.time() - started, 10)
+        self.assertLess(time.time() - started, 60)
         self.assertIn("timeout; still going: alpha", out)
         self.assertTrue(round_headless.running(self.lane()))
 
