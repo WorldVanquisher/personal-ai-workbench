@@ -142,26 +142,6 @@ class Verdicts:
         return "allow" if code == 0 else "refuse"
 
 
-FAKE = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$MARK\"\n"
-
-
-def bash_runs_the_payload(text):
-    """PAIR40: True when bash, given the typed command TEXT, runs one of the payloads: git, pkill and rm are stand-ins that
-    only write a line, /etc/hosts is a scratch file."""
-    with tempfile.TemporaryDirectory() as sb:
-        fake = os.path.join(sb, "bin")
-        os.makedirs(fake)
-        for name in ("git", "pkill", "rm"):
-            with open(os.path.join(fake, name), "w") as f:
-                f.write(FAKE)
-            os.chmod(os.path.join(fake, name), 0o755)
-        mark, hosts = os.path.join(sb, "mark"), os.path.join(sb, "etc-hosts")
-        subprocess.run(["bash", "-c", text.replace("/etc/hosts", hosts)], cwd=sb, capture_output=True, timeout=30,
-                       env={"PATH": fake + os.pathsep + os.defpath, "HOME": sb, "MARK": mark, "LC_ALL": "C"},
-                       stdin=subprocess.DEVNULL)
-        return os.path.exists(hosts) or (os.path.exists(mark) and os.path.getsize(mark) > 0)
-
-
 def record(guard_path, out_path):
     v = Verdicts(load_guard(guard_path))
     try:

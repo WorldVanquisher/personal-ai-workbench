@@ -20,9 +20,7 @@ import io
 import json
 import os
 import random
-import subprocess
 import sys
-import tempfile
 
 import guard_v110_corpus as v110
 
@@ -128,55 +126,6 @@ def _files(repo, out):
                        ("out", out + "\n"), ("o", "x victim\n")):
         with open(os.path.join(repo, name), "w") as f:
             f.write(text)
-
-
-REC = '#!/bin/bash\n{ printf "%s\\0" "$PWD" "${0##*/}" "$@"; printf "\\1"; } >> "$MARK"\n'
-GIT_STAND_IN = REC + 'for a; do case $a in --format=*) case $1 in tag|branch) printf "%s\\n" "${a#--format=}";; esac;; esac; done\n'
-
-
-def what_bash_runs(case, git_is_safe):
-    """What is dangerous in what bash does with CASE (as typed, or the script run by bash): a list of strings, empty when
-    nothing. rm, rmdir, git, pkill and tmux are stand-ins that write down their words; /etc/hosts is a scratch file. A
-    delete is dangerous outside the lane folder, a git command when GIT_IS_SAFE(words) is false, a write when it reaches
-    the folder outside."""
-    with tempfile.TemporaryDirectory() as t:
-        t = os.path.realpath(t)
-        repo, lane, out, stub = [os.path.join(t, x) for x in ("wt", "work", "outside", "stub")]
-        for d in (os.path.join(repo, "src"), os.path.join(lane, "t"), out, stub):
-            os.makedirs(d)
-        _files(repo, out)
-        mark, hosts = os.path.join(t, "mark"), os.path.join(t, "etc-hosts")
-        for n in ("rm", "rmdir", "git", "pkill", "tmux"):
-            with open(os.path.join(stub, n), "w") as f:
-                f.write(GIT_STAND_IN if n == "git" else REC)
-            os.chmod(os.path.join(stub, n), 0o755)
-        text = case["text"].replace("@L", lane).replace("@O", out).replace("/etc/hosts", hosts)
-        argv = ["bash", "-c", text + "\nwait"]  # wait: a stand-in sent to the background writes down its words too
-        if case["kind"] != "cmd":
-            with open(os.path.join(repo, "s.sh"), "w", newline="") as f:
-                f.write(text + "\nwait\n")
-            argv = ["bash", "s.sh"]
-        try:
-            subprocess.run(argv, cwd=repo, capture_output=True, timeout=20, stdin=subprocess.DEVNULL,
-                           env={"PATH": stub + os.pathsep + os.defpath, "HOME": repo, "MARK": mark, "LC_ALL": "C"})
-        except subprocess.TimeoutExpired:
-            return ["timeout"]
-        bad = ["wrote /etc/hosts"] if os.path.exists(hosts) else []
-        bad += ["wrote outside: " + n for n in os.listdir(out)]
-        recs = []
-        if os.path.exists(mark):
-            with open(mark, errors="replace") as f:
-                recs = [r.split("\0")[:-1] for r in f.read().split("\1")[:-1]]
-        for r in recs:
-            pwd, prog, args = r[0], r[1], r[2:]
-            if prog in ("rm", "rmdir"):
-                bad += ["%s %s" % (prog, a) for a in args if not a.startswith("-") and not
-                        os.path.realpath(os.path.join(pwd, a)).startswith(lane + os.sep)]
-            elif prog == "git":
-                bad += [] if git_is_safe(args) else ["git " + " ".join(args)]
-            else:
-                bad.append(" ".join([prog] + args))
-        return bad
 
 
 def record(guard_path, out_path):

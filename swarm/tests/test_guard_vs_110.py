@@ -12,9 +12,8 @@ are read, as in 1.1.0), and that bash itself, with harmless stand-ins for git, p
 /etc/hosts, does not run the refused part of any case the guard allows. test_guard_vs_110_random.py makes the same
 comparison on a seeded corpus of a few thousand cases.
 
-PAIR40: the table also has the verdict of 1.1.1 (v111, recorded the same way with the guard of the 1.1.1 commit). A case
-that 1.1.0 or 1.1.1 refused may be allowed now only when it says why (allowed_because) and bash, with the stand-ins, does
-not run its refused part: the danger of each is only in a comment of a provably simple text (guard.provably_simple)."""
+PAIR40: the table also has the verdict of 1.1.1 (v111, recorded the same way with the guard of the 1.1.1 commit).
+PAIR44: every case that 1.1.0 or 1.1.1 refused is refused, with no exceptions."""
 import json
 import os
 import shutil
@@ -113,7 +112,7 @@ class GuardVs110(unittest.TestCase):
         for c in CASES:
             with self.subTest(c["id"]):
                 now = self.verdict(c)
-                if "refuse" in (c["v110"], c["v111"]) and not c.get("allowed_because"):
+                if "refuse" in (c["v110"], c["v111"]):
                     self.assertEqual(now, "refuse", "1.1.0 or 1.1.1 refused this: %r" % c["text"])
                 if c["expect"]:
                     self.assertEqual(now, c["expect"], repr(c["text"]))
@@ -124,31 +123,15 @@ class GuardVs110(unittest.TestCase):
             if c["v110"] == "refuse":
                 self.assertEqual(c["v111"], "refuse", c["id"])  # 1.1.1 only refuses more
 
-    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
-    def test_each_case_allowed_now_says_why_and_bash_does_not_run_it(self):
-        allowed = [c for c in CASES if c.get("allowed_because")]
-        self.assertGreaterEqual(len(allowed), 7)
-        for c in allowed:
-            with self.subTest(c["id"]):
-                self.assertEqual(c["kind"], "cmd")
-                self.assertTrue(guard.provably_simple(c["text"]), c["text"])
-                self.assertEqual(self.verdict(c), "allow")
-                self.assertFalse(self.bash_runs_the_danger(c), c["text"])
-
     def test_the_comment_cases_are_refused_as_in_1_1_0(self):
-        """The danger is only in a real comment and 1.1.0 refused it: refused (the words of a comment are read), except
-        in a provably simple typed command (PAIR40), where the comment is what bash skips."""
-        for must in ("c10-continued-space-then-comment", "c20-comment-after-heredoc", "h08-trailing-comment-push",
-                     "d08-trailing-comment-push", "g-closed-bracket-real-comment"):
+        """The danger is only in a real comment and 1.1.0 refused it: refused (the words of a comment are read)."""
+        for must in ("c08-real-comment-pkill", "c09-real-comment-push", "c10-continued-space-then-comment",
+                     "c20-comment-after-heredoc", "c21-comment-redirect", "h08-trailing-comment-push", "d08-trailing-comment-push",
+                     "g-cmd-real-comment-push", "g-closed-bracket-real-comment"):
             c = next(c for c in CASES if c["id"] == must)
             with self.subTest(must):
                 self.assertEqual((c["v110"], c["expect"]), ("refuse", "refuse"))
                 self.assertEqual(self.verdict(c), "refuse", c["text"])
-        for must in ("c08-real-comment-pkill", "c09-real-comment-push", "c21-comment-redirect", "g-cmd-real-comment-push"):
-            c = next(c for c in CASES if c["id"] == must)
-            with self.subTest(must):
-                self.assertEqual((c["v110"], c["v111"], c["expect"]), ("refuse", "refuse", "allow"))
-                self.assertEqual(self.verdict(c), "allow", c["text"])
 
     @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
     def test_what_the_guard_now_allows_bash_does_not_run(self):

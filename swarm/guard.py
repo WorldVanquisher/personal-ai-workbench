@@ -45,12 +45,11 @@ script does is followed inside the script only. A file run as `./F` whose `#!` l
 and the 1.1.1 checks only when those allow, so 1.1.1 refuses everything 1.1.0 refused (swarm/tests/test_guard_vs_110.py and
 test_guard_vs_110_random.py check it against 1.1.0's verdicts). The 1.1.1 checks also read the command without its `#` lines
 and a script with a `#` line kept after a backslash, and a backslash after a comment not joining (_script_text_v111), and
-once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). PAIR40: a typed command that is provably simple
-(provably_simple: no quotes, backslashes, substitutions, here-documents, brackets, braces, `!`, case) is read without its
-comments (cut_simple_comments), any other is read whole; the command is read once more as bash reads its here-documents
-(_bash_view: `<<` in arithmetic is a shift, a delimiter is a whole word), which only refuses more; a write after `.`,
-`source` or `eval` is checked once more without the variables (only refuses more). PAIR42: deletes read no variable, as in
-1.1.1, and the list forms of git tag/branch/stash/remote are read-only only in a command with no `$` or backquote. Still
+once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). PAIR44: nothing is cut from a typed command
+(its comments are read, as in 1.1.0 and 1.1.1) and no list form of git tag/branch/stash/remote is read-only. The command
+is read once more as bash reads its here-documents (_bash_view: `<<` in arithmetic is a shift, a delimiter is a whole
+word), which only refuses more; a write after `.`, `source` or `eval` is checked once more without the variables (only
+refuses more); deletes read no variable, as in 1.1.1. Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
@@ -104,11 +103,9 @@ def block(reason):
 
 # ---------------------------------------------------------------- git argument check
 
-def check_git_args(args, env_assigned=False, lists_ok=False):
+def check_git_args(args, env_assigned=False):
     """Return None if `git ARGS` is read-only, else a reason string. ENV_ASSIGNED: the command that holds this git assigns
-    a GIT_* variable (see _check_archive). LISTS_OK: ARGS are the words git gets (no `$`, backquote or substitution in the
-    command, git at the start of its command, no GIT_* variable set: _git_lists_ok), so the list forms of tag, branch, stash
-    and remote (_lists) are read-only too; otherwise they are refused as in 1.1.1."""
+    a GIT_* variable (see _check_archive)."""
     i = 0
     while i < len(args):
         a = args[i]
@@ -137,8 +134,6 @@ def check_git_args(args, env_assigned=False, lists_ok=False):
     if sub == "config" and _config_reads(args[i + 1:]):
         return None
     if sub == "worktree" and _worktree_lists(args[i + 1:]):
-        return None
-    if lists_ok and sub in ("tag", "branch", "stash", "remote") and _lists(sub, args[i + 1:]):
         return None
     if sub in READ_ONLY_GIT:
         rest = args[i + 1:]
@@ -182,129 +177,6 @@ def _config_reads(rest):
 
 def _worktree_lists(rest):
     return rest[:1] == ["list"] and all(a in WORKTREE_LIST_OPTS for a in rest[1:])
-
-
-# PAIR40: the list forms of `git tag`, `git branch`, `git stash` and `git remote` (swarm/tests/test_guard_git_lists.py).
-# PAIR42: only when the words the guard reads are the words git gets (check_git_args(lists_ok=True), _git_lists_ok): an
-# unquoted `$S` (`S='refname -D victim'; git branch --sort=$S`), a `$(...)` or backquote in an argument, or git inside a
-# substitution (`$(git tag --format='git push')`, whose output bash runs) make them refused again, as in 1.1.1.
-# Only the options named here; a word that is not an option is a pattern only after -l/--list (else it names a tag or a
-# branch to make). The options in *_VALUE take the next word as their value when it is not an option.
-TAG_LIST_FLAGS = {"-l", "--list", "-i", "--ignore-case", "--column", "--no-column", "--no-color", "--omit-empty"}
-TAG_LIST_VALUE = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
-TAG_LIST_PREFIX = ("--sort=", "--format=", "--color=", "--column=", "-n")
-BRANCH_LIST_FLAGS = {"-a", "--all", "-r", "--remotes", "-l", "--list", "-v", "-vv", "--verbose", "--show-current", "-i",
-                     "--ignore-case", "--column", "--no-column", "--no-color", "--no-abbrev", "--omit-empty", "--color"}
-BRANCH_LIST_VALUE = TAG_LIST_VALUE
-BRANCH_LIST_PREFIX = ("--sort=", "--format=", "--color=", "--column=", "--abbrev=")
-STASH_LIST_SAFE = re.compile(r"-[pu]|--patch|--stat|--oneline|--name-only|--name-status|--no-color|--include-untracked"
-                             r"|-n\d*|--max-count=\d+|\d+|stash@\{\d+\}|--(?:format|pretty|date)=[^\s]*")
-REMOTE_LIST_FLAGS = {"-v", "--verbose"}
-
-
-def _lists(sub, rest):
-    if sub in ("tag", "branch"):
-        flags, value, prefix = ((TAG_LIST_FLAGS, TAG_LIST_VALUE, TAG_LIST_PREFIX) if sub == "tag" else
-                                (BRANCH_LIST_FLAGS, BRANCH_LIST_VALUE, BRANCH_LIST_PREFIX))
-        words, i = [], 0
-        while i < len(rest):
-            a = rest[i]
-            if a in value:
-                i += 2 if i + 1 < len(rest) and not rest[i + 1].startswith("-") else 1
-                continue
-            if a.split("=", 1)[0] in value:
-                i += 1
-                continue
-            if a in flags or (a.startswith(prefix) and (sub != "tag" or not a.startswith("-n") or a[2:] == "" or a[2:].isdigit())):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False
-            words.append(a)
-            i += 1
-        return not words or bool({"-l", "--list"} & set(rest))
-    if sub == "stash":
-        return rest[:1] in (["list"], ["show"]) and all(STASH_LIST_SAFE.fullmatch(a) for a in rest[1:])
-    if sub == "remote":
-        if rest[:1] == ["get-url"]:
-            names = [a for a in rest[1:] if a not in ("--push", "--all")]
-            return len(names) == 1 and not names[0].startswith("-")
-        return all(a in REMOTE_LIST_FLAGS for a in rest)
-    return False
-
-
-# PAIR42: what may come right before a `git` whose list forms are read-only: the start of a command, not an argument of
-# xargs, env, find -exec, time... (`echo -D x | xargs git branch` deletes x).
-_GIT_LIST_BEFORE = {";", "&", "&&", "|", "||", "|&", "(", "\n"}
-_GIT_LISTS_TYPED = [True]  # hook_main: False when the typed command, comments and all, has `$`, a backquote or `<(`/`>(`
-
-
-# PAIR42: what the output of a list may be piped into: programs that only print part of what they read. Not a shell,
-# xargs, tee, sed or awk (`git tag --format=pkill | sh` runs pkill).
-_GIT_LIST_PIPE_TO = {"head", "tail", "grep", "egrep", "fgrep", "sort", "uniq", "wc", "cut", "tr", "column", "nl", "cat"}
-
-
-# PAIR42 review: sort and uniq also write and run: `sort -o F`/`--output=F` and `uniq IN OUT` write a file outside the
-# check of writes, `sort --compress-program=P` runs P when its input is large (`git stash show -p | sort -S 1b
-# --compress-program=pkill` runs pkill). After them only these options; uniq names no file, sort only files it reads.
-_SORT_SHORT_RE = re.compile(r"-[bdfghiMnRrsuVz]+|-[kt].*")
-_SORT_LONG = {"--ignore-leading-blanks", "--dictionary-order", "--ignore-case", "--general-numeric-sort",
-              "--human-numeric-sort", "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--random-sort",
-              "--reverse", "--version-sort", "--stable", "--unique", "--zero-terminated"}
-_UNIQ_WORD_RE = re.compile(r"-[cdDiuz]+|-[fsw]\d*|--(?:count|repeated|unique|ignore-case|zero-terminated"
-                           r"|(?:skip-fields|skip-chars|check-chars)=\d+)")
-
-
-def _git_pipe_words_ok(toks, k):
-    """PAIR42 review: False when TOKS[K], a program the output of a git list is piped into, is sort or uniq with a word
-    that may write a file or run a program (_SORT_SHORT_RE, _SORT_LONG, _UNIQ_WORD_RE); the others take no such word."""
-    prog, words = toks[k], []
-    for t in toks[k + 1:]:
-        if _is_op(t):
-            break
-        words.append(re.sub(r"[\\'\"]", "", t))  # as bash gives it: `sort '-o' f` is `sort -o f`
-    if prog == "sort":
-        return all(w in _SORT_LONG or w.startswith("--key=") or w.startswith("--field-separator=")
-                   or _SORT_SHORT_RE.fullmatch(w) or not w.startswith("-") for w in words)
-    if prog == "uniq":  # a number only as the value of -f, -s or -w (`uniq 5 6` writes the file 6)
-        return all(_UNIQ_WORD_RE.fullmatch(w) or (w.isdigit() and i and words[i - 1] in ("-f", "-s", "-w"))
-                   for i, w in enumerate(words))
-    return True
-
-
-def _git_words_after(toks, k):
-    """PAIR42: the words of git's simple command after toks[K], where a redirection stopped the words the guard took for
-    its arguments: bash gives git the words after a redirection's target too (`git tag > f newb` makes the tag newb, as
-    does `git tag &> f newb`). None when the command's output is piped into anything but _GIT_LIST_PIPE_TO, or it has a
-    here-document or `(`."""
-    extra, own = [], True
-    while k < len(toks):
-        t = toks[k]
-        if t in ("|", "|&"):
-            if k + 1 >= len(toks) or toks[k + 1] not in _GIT_LIST_PIPE_TO or not _git_pipe_words_ok(toks, k + 1):
-                return None
-            own, k = False, k + 2
-            continue
-        if t == "&" and k + 1 < len(toks) and toks[k + 1].startswith(">"):
-            k += 1
-            continue
-        if t in (";", "&", "&&", "||", "\n", ")"):
-            return extra
-        if t.startswith("<<") or t.startswith("("):
-            return None
-        if _is_op(t) and set(t) & set("<>"):
-            k += 2  # the redirection and its target
-            continue
-        if own:
-            extra.append(t)
-        k += 1
-    return extra
-
-
-def _git_lists_text(text):
-    """PAIR42: True when TEXT has no `$`, backquote, `<(` or `>(` anywhere (so bash expands nothing in it and runs no
-    substitution) and the typed command did not either (_GIT_LISTS_TYPED)."""
-    return _GIT_LISTS_TYPED[0] and not re.search(r"[$`]|[<>]\(", text)
 
 
 def _long_prefix(arg, names, least=3):
@@ -533,7 +405,8 @@ def scratch_applies(command, root, allowed, cwd):
     """The set of `git apply` argument tuples (the words after `git`) that the command runs only in a scratch copy: see above."""
     if "`" in command or GIT_ASSIGN_RE.search(command) or any(k in os.environ for k in GIT_REPO_ENV):
         return set()
-    resolved = command if may_reset_variables(command) else resolve_variables(command, cwd or root)  # PAIR40 H5
+    resolved = (command if may_reset_variables(command) and not _EXACT_V111[0]  # PAIR40 H5
+                else resolve_variables(command, cwd or root))
     text = _strip_heredocs(resolved) if resolved is command else resolved
     lex = shlex.shlex(FD_REDIRECT_RE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -882,6 +755,26 @@ def _whole_word_delimiters():
         _HEREDOC_START[0] = before
 
 
+# PAIR44: hook_main runs the checks of 1.1.1 first exactly as 1.1.1 ran them, inside _as_in_1_1_1(): the readings added
+# since (PAIR40 H4, H5, H1/H3 and PAIR42: more scripts found after timeout, nice, time -p, env -i, if, {, !; writes after
+# `.`/`source`/`eval` read once more without the variables; here-documents read once more as bash reads them) are off in
+# there, so what 1.1.1 refused is refused with 1.1.1's reason, and no reading added since can use up a limit (the files
+# read per command, SCRIPT_FILES_MAX) or change a value (the `git apply` runs trusted to a scratch copy) that 1.1.1's
+# checks rely on. Only when those allow are the checks run again with the added readings on (the default), which can
+# then only refuse more.
+_EXACT_V111 = [False]
+
+
+@contextlib.contextmanager
+def _as_in_1_1_1():
+    before = _EXACT_V111[0]
+    _EXACT_V111[0] = True
+    try:
+        yield
+    finally:
+        _EXACT_V111[0] = before
+
+
 def _odd_delimiter(command):
     """True when a here-document delimiter is read differently by the two: a word goes on after it (`<<E-1`)."""
     return any(HEREDOC_START_V110.match(command, m.start()) and not HEREDOC_START_WORD.match(command, m.start())
@@ -1012,7 +905,6 @@ def check_command(command, depth=0, git_env=False, apply_ok=None, pager=False, v
 def _check_command(command, depth, git_env, apply_ok, pager):
     if depth > TEXT_LIMIT_DEPTH:
         return "command nesting too deep to check"
-    lists_text = depth == 0 and _git_lists_text(command)  # PAIR42: before here-document bodies are dropped
     if depth == 0:  # a nested string (sh -c "...") has lost the words around it that say who reads its here-documents
         command = _strip_data_heredocs(_join_continuations(command))
         bare = re.sub(r"[\\'\"]", "", command)  # `sou''rce f`, `B"ASH_ENV=f"`: the keywords hide behind quotes too
@@ -1051,12 +943,7 @@ def _check_command(command, depth, git_env, apply_ok, pager):
                 if _is_op(nxt):
                     break
                 args.append(_clean(nxt) if nxt.startswith("`") else nxt.rstrip("`"))
-            lists_ok = (lists_text and not git_env and not pager and not dashed and raw == "git" and not subst_depth
-                        and not backticks and (idx == 0 or toks[idx - 1] in _GIT_LIST_BEFORE)
-                        and _git_words_after(toks, idx + 1 + len(args)) is not None)
-            if lists_ok:  # with the words after a redirection: they are git's too (only more refusals for other forms)
-                args = args + _git_words_after(toks, idx + 1 + len(args))
-            reason = check_git_args(args, git_env, lists_ok)
+            reason = check_git_args(args, git_env)
             if not reason and pager:
                 reason = ("this command sets GIT_PAGER or PAGER: git runs that program, so no git command is read-only here "
                           "(GIT_PAGER=cat, or --no-pager, is fine)")
@@ -1129,7 +1016,9 @@ def _runs_of_scripts(command):
         if not start:
             k += 1
             continue
-        if os.path.basename(raw) in ("timeout", "nice"):  # PAIR40 H4: their options and timeout's duration
+        if _EXACT_V111[0]:  # PAIR44: as 1.1.1 found them
+            pass
+        elif os.path.basename(raw) in ("timeout", "nice"):  # PAIR40 H4: their options and timeout's duration
             k += 1
             while k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
                 k += 2 if toks[k] in ("-n", "--adjustment", "-s", "--signal", "-k", "--kill-after") else 1
@@ -1139,10 +1028,10 @@ def _runs_of_scripts(command):
         if VAR_ASSIGN_RE.match(raw) or os.path.basename(raw) in _RUN_PREFIX:
             k += 1
             # PAIR42: and their options (`time -p bash f`, `command -p sh f`, `env -i bash f`), which only reads more
-            while os.path.basename(raw) in _RUN_PREFIX and k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
+            while not _EXACT_V111[0] and os.path.basename(raw) in _RUN_PREFIX and k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
                 k += 1
             continue
-        if raw in _STILL_START:  # PAIR42: `if bash f; then`, `{ bash f; }`, `! bash f`: the next word is a command too
+        if raw in _STILL_START and not _EXACT_V111[0]:  # PAIR42: `if bash f; then`, `{ bash f; }`, `! bash f`: the next word is a command too
             k += 1
             continue
         start = False
@@ -1253,31 +1142,6 @@ def _script_text_v111(body):
         else:
             joined = False
     return "\n".join(out)
-
-
-# PAIR40: what makes a text not provably simple (provably_simple): a quote of any kind, a backslash, a backquote, `[`/`]`,
-# `{`/`}`, `!`, `<<`, `((`, a `(` right after anything but a blank or `;&|(` (`$(`, `<(`, `>(`, `@(`, `f()`, `a=(`), `case`.
-_NOT_SIMPLE = re.compile(r"['\"`\\\[\]{}!]|<<|\(\(|[^ \t\n;&|(]\(|\b(?:case|esac)\b")
-# In a simple text bash starts a comment at a `#` at the start of a line or right after a blank or one of `;&|()<>`, and
-# nowhere else (`a#b`, `$#`, `x=#c` are words), and it runs to the end of the line.
-_SIMPLE_COMMENT = re.compile(r"(?:^|(?<=[ \t;&|()<>]))#[^\n]*", re.M)
-
-
-def provably_simple(text):
-    """PAIR40: True when bash reads every `#` of TEXT that starts a word as a comment to the end of its line, and no other
-    `#` as one: no quoting, no line continuation, no substitution, here-document, arithmetic, test, brace, extglob,
-    history expansion, array or case pattern, in any of which a `#` can mean something else or a line may not end where
-    it seems to. Conservative: False for much text that is in fact simple (swarm/tests/test_guard_simple_comments.py)."""
-    return not _NOT_SIMPLE.search(text)
-
-
-def cut_simple_comments(text):
-    """PAIR40: TEXT without its comments when it is provably simple and has one; None otherwise (it is read whole, as in
-    1.1.0). What is left is what bash runs: a comment is the `#` and the rest of its line, the newline stays."""
-    if "#" not in text or not provably_simple(text):
-        return None
-    cut = _SIMPLE_COMMENT.sub("", text)
-    return cut if cut != text else None
 
 
 # PAIR40 (H1, H3): the text as bash reads its here-documents, for one more reading that only adds refusals. `<<` inside
@@ -2395,7 +2259,7 @@ def check_write_targets(command, root, allowed, cwd):
     command = _join_continuations(command)
     resolved = resolve_variables(command, cwd or root)
     reason = _check_write_targets(command, resolved, root, allowed, cwd)
-    if not reason and resolved is not command and may_reset_variables(command):
+    if not reason and resolved is not command and may_reset_variables(command) and not _EXACT_V111[0]:
         reason = _check_write_targets(command, command, root, allowed, cwd)  # PAIR40 H5: the values may not hold
     return reason
 
@@ -2899,8 +2763,8 @@ class _BashContext:
     def write_kill_rules(self, text):
         reason = check_write_targets(text, self.root, self.allowed, self.cwd) or (
             check_destructive(text, self.root, self.lane_dirs, self.cwd) if self.strict else None)
-        if not reason and "<<" in text:  # PAIR40 H1, H3: once more as bash reads its here-documents (only refuses more)
-            view = _bash_view(text)
+        if not reason and "<<" in text and not _EXACT_V111[0]:  # PAIR40 H1, H3: once more as bash reads its
+            view = _bash_view(text)  # here-documents (only refuses more)
             if view != text:
                 reason = check_write_targets(view, self.root, self.allowed, self.cwd) or (
                     check_destructive(view, self.root, self.lane_dirs, self.cwd) if self.strict else None)
@@ -2980,16 +2844,20 @@ def hook_main(mode, argv):
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
         raw = tin.get("command", "")
-        _GIT_LISTS_TYPED[0] = not re.search(r"[$`]|[<>]\(", raw)  # PAIR42: the list forms of git only for such text
-        # PAIR40: a provably simple command (no quotes, backslashes, substitutions, here-documents...: provably_simple) is
-        # read without its comments, which bash does not run; any other command is read whole, as 1.1.0 read it.
-        raw = cut_simple_comments(raw) or raw
         lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
         ctx = _BashContext(root, allowed, cwd, lane_dirs, "--strict-destructive" in argv)
         command = _join_continuations(raw)  # what the shell reads: every check sees the joined lines
         # PAIR39: the checks of 1.1.0, on the text 1.1.0 read; what they refuse is refused. Nothing is cut from the command.
-        # The checks 1.1.1 adds run only when those allow, so they can only refuse more.
-        reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+        # The checks 1.1.1 adds run only when those allow, so they can only refuse more. PAIR44: all of it first exactly as
+        # in 1.1.1 (_as_in_1_1_1), then, only when 1.1.1 allows, once more with the readings added since.
+        with _as_in_1_1_1():
+            reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+            if not reason and "<<" in raw and _odd_delimiter(raw):
+                with _whole_word_delimiters():  # as in 1.1.1: `<<E-1` once more, with E-1 as the delimiter
+                    whole = _join_continuations(raw)
+                    reason = _checks_v110(whole, ctx) or _checks_v111(raw, whole, ctx)
+        if not reason:
+            reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
         if not reason and "<<" in raw:  # PAIR40 H1, H3: once more as bash reads its here-documents (only refuses more)
             view = _join_continuations(_bash_view(raw))
             if view != command:
@@ -3020,8 +2888,7 @@ def shim_main(argv):
     name, args = argv[0], argv[1:]
     if name in GH_NAMES:
         block("`%s` is disabled for pai-swarm workers" % name)
-    # PAIR42: the shim gets the words git gets (no shell between), so the list forms are read-only unless GIT_* is set
-    reason = check_git_args(args, lists_ok=not any(k.startswith("GIT_") for k in os.environ))
+    reason = check_git_args(args)
     if reason:
         block(reason)
     real = os.environ.get("PAI_REAL_GIT") or _find_real("git")

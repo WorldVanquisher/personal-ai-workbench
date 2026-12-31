@@ -4,9 +4,8 @@ The cases (guard_v110_corpus.cases(): ordinary script lines with comments and ap
 outside review found in the comment cutting that 1.1.1 had for a while, each with a refused payload, as a typed command,
 as a script written by a here-document and as a script on disk) are made from a fixed seed; the verdicts of `git archive
 v1.1.0`'s swarm/guard.py on them are recorded in fixtures/guard_vs_110_random.json (see guard_v110_corpus for how to record
-them again). This guard runs in-process on every case; the run takes a few seconds. PAIR40: a case 1.1.0 refused may be allowed now
-only as a typed command that is provably simple (guard.provably_simple) and in which bash, with stand-ins, does not run
-the payload (it is in a comment)."""
+them again). This guard runs in-process on every case; the run takes a few seconds. PAIR44: no exceptions, every case 1.1.0
+refused is refused."""
 import json
 import os
 import shutil
@@ -34,16 +33,10 @@ class RandomVs110(unittest.TestCase):
         guard = corpus.load_guard(os.path.join(HERE, "..", "guard.py"))
         v = corpus.Verdicts(guard)
         self.addCleanup(v.close)
-        holes, allowed = [], 0
+        holes = []
         for kind, allow, text, v110 in FIXTURE["cases"]:
             if v110 == "refuse" and v.verdict({"kind": kind, "allow": allow, "text": text}) == "allow":
-                # PAIR40: only a typed command that is provably simple, whose payload is only in a comment, which bash
-                # (with stand-ins) does not run
-                if kind == "cmd" and guard.provably_simple(text) and shutil.which("bash") \
-                        and not corpus.bash_runs_the_payload(text):
-                    allowed += 1
-                else:
-                    holes.append((kind, allow, text))
+                holes.append((kind, allow, text))
         self.assertEqual(holes, [], "%d case(s) that 1.1.0 refused are allowed now, first: %r" % (len(holes), holes[:5]))
 
 

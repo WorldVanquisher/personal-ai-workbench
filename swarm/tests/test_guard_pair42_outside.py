@@ -5,7 +5,8 @@ when bash does not hold that value (an `&&`, `||` or `|` at the end of a line, a
 read in with `.`, `unset "$k"` in a loop, `export -- $(cat .env)`, `read`, `REPLY`, `$_`), and a write read a relative
 value the same way (`ls # a; F=src` then `echo x > "$F/elsewhere/f"`); and the list forms of git took words that bash
 expands (`git branch --sort=$S` with `S='refname -D victim'`) or whose output bash runs (`$(git tag --format='git
-push')`). Each case is run by bash first, with stand-ins (rmdir, git, pkill are programs that only write down their
+push')`). PAIR44: the list forms of git are refused again, as in 1.1.1, so the git cases are refused whatever
+words they have, and so is a plain `git tag -l`. Each case is run by bash first, with stand-ins (rmdir, git, pkill are programs that only write down their
 arguments), to show that it does the dangerous thing; then the guard must refuse it, as a typed command and as a script
 on disk run by bash."""
 import json
@@ -23,6 +24,15 @@ import guard  # noqa: E402
 REC = '#!/bin/bash\n{ printf "%s\\0" "$PWD" "${0##*/}" "$@"; printf "\\1"; } >> "$MARK"\n'
 # the git stand-in also prints what a real `git tag --format=F` prints for one tag: F
 GIT = REC + 'for a; do case $a in --format=*) case $1 in tag|branch) printf "%s\\n" "${a#--format=}";; esac;; esac; done\n'
+
+
+def _a_plain_list(args):
+    """What git got only lists: tag or branch with -l, --list, -a, --format= or --sort= (the git stand-in prints the
+    format). Only to tell, in what bash ran, a write (`branch -D victim`, `tag x victim`, `push`) from a list."""
+    return args[:1] in (["tag"], ["branch"]) and all(
+        a in ("-l", "--list", "-a") or a.startswith(("--format=", "--sort=")) for a in args[1:])
+
+
 # deletes, in a lane (--strict-destructive, --lane-dir @L): @L is the lane folder, @O a folder outside it
 DELETES = ('test -n "$CI" &&\nW=@L/t\nrmdir "$W/y"', 'test -n "$CI" ||\nW=@L/t\nrmdir "$W/y"', 'echo a |\nW=@L/t\nrmdir "$W/y"',
            'false &&\n  W=@L/t\nrmdir "$W/y"', 'ls # old; W=@L/t\nrmdir "$W/y"', 'ls # was: a && b; W=@L/t\nrmdir "$W/y"',
@@ -121,7 +131,7 @@ class OutsideCheck(unittest.TestCase):
         writes = 0
         for form in GITS:
             ran = self.bash(form)
-            writes += any(prog == "pkill" or guard.check_git_args(a, lists_ok=True) for prog, a in ran)
+            writes += any(prog == "pkill" or (prog == "git" and not _a_plain_list(a)) for prog, a in ran)
             for how in (form, self.on_disk(form)):
                 for run in (False, True):
                     with self.subTest(form=form, how=how[:9], run=run):
@@ -129,8 +139,8 @@ class OutsideCheck(unittest.TestCase):
         # git gets a write (`branch -D victim`, `tag x victim`, `push`, `tag newb`) or a shell runs what a list printed
         # (pkill) in each but the one where echo only prints the words
         self.assertEqual(writes, len(GITS) - 1)
-        for run in (False, True):  # what stays allowed
-            self.assertEqual(self.verdict("git tag -l; git branch -a | head", run=run), "allow")
+        for run in (False, True):  # PAIR44: the list forms are refused as in 1.1.1 (PAIR42 allowed this one)
+            self.assertEqual(self.verdict("git tag -l; git branch -a | head", run=run), "refuse")
         self.assertEqual(self.bash("git tag -l; git branch -a | head"), [("git", ["tag", "-l"]), ("git", ["branch", "-a"])])
 
     def test_the_known_limits_of_1_1_1_are_closed(self):
