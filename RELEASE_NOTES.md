@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Fewer refusals of ordinary lane work by the guard, and four holes closed. Nothing the guard refused before is allowed
-unless bash would not run it.
+Fewer refusals of ordinary lane work by the guard, and four holes closed. A command the guard refused before is
+allowed only when bash does not run its refused part (a comment), or when that part is now known to be harmless (a
+delete inside the lane's folders, a git command that only lists).
 
 - A typed command with no quotes, backslashes, substitutions, here-documents, brackets or braces (for example
   `make test # then git push`) is now read without its comment, because bash does not run a comment. Any other command
@@ -15,7 +16,8 @@ unless bash would not run it.
 - Closed: lines after a `<<` inside arithmetic (`x=$((1<<y))`) are now checked. So are pkill, `tmux kill-server` and
   `kill $PID` after a here-document with a delimiter such as `E-1`, and scripts run as `timeout 5 bash f.sh` or
   `nice -n 10 bash f.sh`. A variable is no longer taken as known after `. file`, `source file` or `eval`, which can
-  change it.
+  change it; this is for deletes only: a write through a variable whose value the guard cannot see
+  (`echo x > $W/f`) is still not refused, as before.
 - `pai run --dry-run` next to a task note that is not UTF-8 now names that note ("cannot be read: fix or move it")
   instead of stopping with a traceback.
 
