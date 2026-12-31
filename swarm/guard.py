@@ -1188,17 +1188,95 @@ def cut_simple_comments(text):
 
 
 # PAIR40 (H1, H3): the text as bash reads its here-documents, for one more reading that only adds refusals. `<<` inside
-# arithmetic (`$((1<<y))`, `(( a << b ))`, `$[1<<y]`) is a shift, not a here-document; a here-document's delimiter is its
-# whole word (`<<E-1` ends at the line `E-1`, quotes and backslashes removed; `<<-` also strips leading tabs). Each body is
-# dropped and its `<<WORD` becomes `</dev/null`. A `<<` inside quotes is taken as a here-document too: that drops lines
-# from this extra reading only, never from the others.
-_ARITH_RE = re.compile(r"\$\(\((?:[^()]|\([^()]*\))*\)\)|(?<![$\w])\(\((?:[^()]|\([^()]*\))*\)\)|\$\[[^\]]*\]")
+# arithmetic (`$((1<<y))`, `(( a << b ))`, `$[1<<y]`, nested `$(( ((1)) << y ))`) is a shift, not a here-document; a
+# here-document's delimiter is its whole word (`<<E-1` ends at the line `E-1`, quotes and backslashes removed; `<<-` also
+# strips leading tabs). Each body is dropped and its `<<WORD` becomes `</dev/null`. PAIR40 review: a `<` inside quotes
+# (`let 'x=1<<y'`, `echo "a<<y"`, ANSI-C quotes), after a backslash (`a\<<y`) or in a comment (`ls # <<y`) does not open a
+# here-document either (_mask_quoted); bash runs the lines after it, which 1.1.0 and 1.1.1 did not read. Both maskings
+# only ever let fewer `<<` open a here-document, so this reading can only see more lines than the others, never fewer.
 _HEREDOC_OPEN_BASH = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\])+)")
 
 
+def _mask_arith(text):
+    """TEXT with each `<<` inside `$((...))`, `((...))` or `$[...]` (matched by depth, so nesting is fine) made `*`."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        sq = text.startswith("$[", i)
+        if sq or text.startswith("$((", i) or (text.startswith("((", i) and not (
+                i and (text[i - 1] == "$" or text[i - 1].isalnum() or text[i - 1] == "_"))):
+            j = i + (2 if sq or text[i] == "(" else 3)
+            o, c, depth = ("[", "]", 1) if sq else ("(", ")", 2)
+            out.append(text[i:j])
+            while j < n and depth:
+                if text.startswith("<<", j):
+                    out.append("*")
+                    j += 2
+                    continue
+                depth += (text[j] == o) - (text[j] == c)
+                out.append(text[j])
+                j += 1
+            i = j
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _mask_quoted(ln, stack):
+    """LN with each `<` that bash reads as a plain character made `_`: inside single, ANSI-C or double quotes (but not
+    inside a `$(...)` or backquotes within the double quotes, where a here-document is real), after a backslash, or in a
+    comment. STACK is the quoting still open from the lines before (changed in place). Unsure cases mask more: safe here."""
+    out, i, n = list(ln), 0, len(ln)
+    while i < n:
+        top, ch = (stack[-1] if stack else None), ln[i]
+        if top in (None, "(", "`"):
+            if ch == "\\":
+                if i + 1 < n and ln[i + 1] == "<":
+                    out[i + 1] = "_"
+                i += 2
+                continue
+            if ch == "'":
+                stack.append("c'" if i and ln[i - 1] == "$" else "'")
+            elif ch == '"':
+                stack.append('"')
+            elif ch == "#" and (i == 0 or ln[i - 1] in " \t;&|()<>"):
+                out[i:] = [("_" if x == "<" else x) for x in ln[i:]]
+                break
+            elif top == "(" and ch in "()":
+                if ch == "(":
+                    stack.append("(")
+                else:
+                    stack.pop()
+            elif top == "`" and ch == "`":
+                stack.pop()
+        elif top == "'":
+            if ch == "'":
+                stack.pop()
+            elif ch == "<":
+                out[i] = "_"
+        else:  # '"' or ANSI-C ("c'"): a backslash takes the next character
+            if ch == "\\":
+                if i + 1 < n and ln[i + 1] == "<":
+                    out[i + 1] = "_"
+                i += 2
+                continue
+            if ch == ("'" if top == "c'" else '"'):
+                stack.pop()
+            elif top == '"' and ln.startswith("$(", i):
+                stack.append("(")
+                i += 2
+                continue
+            elif top == '"' and ch == "`":
+                stack.append("`")
+            elif ch == "<":
+                out[i] = "_"
+        i += 1
+    return "".join(out)
+
+
 def _bash_view(text):
-    text = _ARITH_RE.sub(lambda m: m.group(0).replace("<<", "*"), text)
-    out, pending = [], []
+    text = _mask_arith(text)
+    out, pending, stack = [], [], []
     for ln in text.split("\n"):
         if pending:
             strip, word = pending[0]
@@ -1209,7 +1287,7 @@ def _bash_view(text):
         def opener(m):
             pending.append((m.group(1) == "-", re.sub(r"['\"\\]", "", m.group(2))))
             return "</dev/null"
-        out.append(_HEREDOC_OPEN_BASH.sub(opener, ln))
+        out.append(_HEREDOC_OPEN_BASH.sub(opener, _mask_quoted(ln, stack)))
     return "\n".join(out)
 
 
