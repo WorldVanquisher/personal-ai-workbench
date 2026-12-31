@@ -286,6 +286,14 @@ class Wired(L2Fixture):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(self.calls(), 1)
 
+    def test_a_percent_sign_is_accepted_as_the_output_prints_it(self):
+        # P33B: the quota line says `--stop-at-5h 92%: usage unknown`; typing `92%` back was a usage error ("invalid float value")
+        self.seed(e=event(0.93, 0.2, r5=int(time.time()) + 3600, rw=int(time.time()) + 86400))
+        code, out, err = self.go("--stop-at-5h", "92%")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("REFUSED", out)
+        self.assertEqual(self.go("--stop-at-week", "95%")[0], 0)
+
     def test_stop_at_week_and_both_options(self):
         self.seed(e=event(0.1, 0.8, r5=int(time.time()) + 3600, rw=int(time.time()) + 86400))
         self.assertEqual(self.go("--stop-at-week", "80", "--write")[0], 1)

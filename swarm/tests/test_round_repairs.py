@@ -767,8 +767,24 @@ class NewRepairs(_tn.RoundFixture):
         os.environ["PAI_CONFIG"] = unfit
         code, out, err = self.core_new()
         self.assertNotEqual(code, 0)
-        self.assertIn("pai init widget", out + err)
+        self.assertIn(" init widget ", out + err)
         self.assertFalse(os.path.isdir(os.path.join(self.tmp, "workers", "R9-TEST", "alpha")))  # refused before any worktree
+
+    def test_the_command_it_names_is_one_pai_accepts_and_a_shell_reads_whole(self):
+        # P33B: it printed `pai init KEY ... --memory Agent Inbox/R --config PATH --write`: --config is an option of `pai` itself (before
+        # `init`; `pai init --config` is a usage error) and a path with a space was not quoted, so the shell broke it in two
+        import shlex
+        unfit = os.path.join(self.tmp, "cfg-bad.toml")
+        with open(unfit, "w") as f:
+            f.write("[projects\n")
+        os.environ["PAI_CONFIG"] = unfit
+        code, out, err = self.core_new()
+        line = [l for l in (out + err).splitlines() if "pai " in l and " init " in l and "--write" in l][0]
+        argv = shlex.split(line[line.index("pai "):])
+        self.assertEqual(argv[:4], ["pai", "--config", unfit, "init"], line)
+        self.assertEqual(argv[argv.index("--memory") + 1], "Agent Inbox/R9-TEST", line)
+        self.assertEqual(argv[argv.index("--inbox") + 1], "Agent Inbox", line)
+        self.assertEqual(argv[-1], "--write")
 
     def test_an_unknown_placeholder_still_refuses(self):
         with open(self.prompt, "w", encoding="utf-8") as f:
