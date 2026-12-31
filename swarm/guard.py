@@ -1090,10 +1090,12 @@ def _strip_comments(text):
     is, so its words are still read. That happens at a `$(...)`, backtick or `${...}` that is not a plain word (a quote, a
     blank, a `#` or a nested substitution in it, or no end on the same line), a here-document whose delimiter is not a plain
     word (`<<'END-X'`, `<<"$x"`), a `#` right after `<` or `>`, and a `#` that could start a comment on a line with `$((` or
-    `((` in front of it. Then the text is read with its comments, as 1.1.0 read it."""
+    `((` in front of it, and a `#` after a `[` that no `]` has closed yet (an associative array's `a[ k # ]=1` is one word,
+    in which bash cuts nothing). Then the text is read with its comments, as 1.1.0 read it."""
     lines = text.split("\n")
     out, ends, pending, q = [], [], [], ""
     cont, cont_ws, cont_no_cut = False, False, False
+    br = 0  # `[` not yet closed by `]`, outside quotes: `a[ k # ]=1` is one word when `a` is an associative array
     for li, line in enumerate(lines):
         if ends:
             out.append(line)
@@ -1153,12 +1155,16 @@ def _strip_comments(text):
                 pending.append((m.group(1), m.group(3)))
                 i, ws = m.end() - 1, False
             elif c == "#" and (ws or after_redir):
-                if no_cut or after_redir:
+                if no_cut or after_redir or br:
                     unsure = True  # the shell may read the rest as a comment, this scan cannot tell: keep it all
                     break
                 line = line[:i]
                 break
             else:
+                if c == "[":
+                    br += 1
+                elif c == "]" and br:
+                    br -= 1
                 ws = c in " \t;|&()"
                 after_redir = c in "<>"
                 i += 1

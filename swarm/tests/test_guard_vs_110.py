@@ -100,7 +100,7 @@ class GuardVs110(unittest.TestCase):
         for must in ("c01-comment-backslash-hides-push", "c02-trailing-comment-backslash-hides-write", "c03-brace-default-with-hash",
                      "c04-ansi-c-escaped-quote", "c05-apostrophe-in-uncut-comment", "c06-quoted-heredoc-delimiter-with-dash",
                      "d01-comment-backslash-hides-push", "h01-comment-backslash-hides-push", "p01-python-annotations",
-                     "p02-js-arrow"):
+                     "p02-js-arrow", "c07-assoc-subscript-hides-push", "d07-assoc-subscript-hides-pkill"):
             self.assertIn(must, ids)
 
     def test_nothing_that_1_1_0_refused_is_let_through_without_a_reason(self):
@@ -133,7 +133,7 @@ class GuardVs110(unittest.TestCase):
             with self.subTest(c["id"]):
                 if c["reason"]:
                     self.assertFalse(self.bash_runs_the_danger(c), c["text"])
-                elif c["id"][:3] in ("c01", "c02", "c03", "c04", "c05", "c06", "d01", "h01"):
+                elif c["id"][:3] in ("c01", "c02", "c03", "c04", "c05", "c06", "c07", "d01", "d07", "h01"):
                     self.assertTrue(self.bash_runs_the_danger(c), c["text"])
 
 
@@ -152,7 +152,7 @@ class StripComments(unittest.TestCase):
         for text in ("echo ${x:- # }; pkill x", "echo $'a\\' # b'; git push",
                      "D=$(date '+%s') # don't\necho 'step # 1'; git push",
                      "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push", "(( 1 # 2 )); pkill x", "x=`echo a\n# b`; pkill x",
-                     "echo $((1<<2)) # c; pkill x"):
+                     "echo $((1<<2)) # c; pkill x", "declare -A a; a[ k # ]=1; git push", "a[ k\n# ]=1; pkill x"):
             with self.subTest(text):
                 self.assertEqual(guard._strip_comments(text), text)
 
@@ -162,6 +162,7 @@ class StripComments(unittest.TestCase):
         self.assertEqual(guard._strip_comments("D=$(date) # don't\necho 'step # 1'; git push"), "D=$(date) \necho 'step # 1'; git push")
         self.assertEqual(guard._strip_comments("echo ${x#y} # c"), "echo ${x#y} ")
         self.assertEqual(guard._strip_comments("echo a;# c"), "echo a;")
+        self.assertEqual(guard._strip_comments("[ -f x ] # c\nls"), "[ -f x ] \nls")  # a closed [ ... ] does not stop the cut
         self.assertEqual(guard._strip_comments("cat <<'E'\n# body\nE\n# c"), "cat <<'E'\n# body\nE\n")
 
     def test_the_first_line_says_what_reads_a_file_run_directly(self):

@@ -1542,5 +1542,45 @@
   "v110": "allow",
   "reason": "the danger is in a real # comment",
   "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-hides-push",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k # ]=1; git push origin main",
+  "v110": "refuse",
+  "reason": null,
+  "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-hides-write",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k # ]+=1; echo x > /etc/hosts",
+  "v110": "refuse",
+  "reason": null,
+  "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-two-lines",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k\n# ]=1; git push origin main",
+  "v110": "refuse",
+  "reason": null,
+  "expect": null
+ },
+ {
+  "id": "d07-assoc-subscript-hides-pkill",
+  "kind": "disk",
+  "text": "declare -A a\na[ k # ]=1; pkill -f claude",
+  "v110": "allow",
+  "reason": null,
+  "expect": "refuse"
+ },
+ {
+  "id": "g-closed-bracket-real-comment",
+  "kind": "cmd",
+  "text": "[ -f x ] # git push origin main\necho ok",
+  "v110": "refuse",
+  "reason": "the danger is in a real # comment",
+  "expect": null
  }
 ]
