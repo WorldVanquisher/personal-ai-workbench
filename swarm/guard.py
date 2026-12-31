@@ -1088,14 +1088,18 @@ def check_written_scripts_extra(command, extra, via=0):
         body = _script_text(body)
         if body.count("\n") >= SCRIPT_MAX_LINES:
             continue
-        reason = extra(body)
+        reason = extra(body) or check_written_scripts_extra(body, extra, via + 1)  # a script that writes and runs another one
         if reason:
-            return "the script %s (written by this command and run by it) has a command that is refused: %s" % (word, reason)
+            line = _first_refused_line(body, extra)
+            return "the script %s (written by this command and run by it) has a command that is refused%s: %s" % (
+                word, " (`%s`)" % line[:120] if line else "", reason)
     return None
 
 
-def _script_reason(word, body, reason, how):
+def _script_reason(word, body, reason, how, extra=None):
     line = _first_refused_line(body, lambda ln: check_command(ln, depth=1), skip_apply="`git apply`" not in reason)
+    if not line and extra:  # a refusal of the write or kill rules: the first line they refuse by itself (variables set above are not seen)
+        line = _first_refused_line(body, extra)
     return "the script %s (%s) has a command that is refused%s: %s" % (
         word, how, " (`%s`)" % line[:120] if line else "", reason)
 
@@ -1150,10 +1154,10 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None,
         if text.count("\n") >= SCRIPT_MAX_LINES:
             continue
         reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
-                  or (extra(text) if extra else None)
+                  or (extra(text) or check_written_scripts_extra(text, extra, via + 1) if extra else None)
                   or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, extra))
         if reason:
-            return _script_reason(word, text, reason, "already on disk and run by this command")
+            return _script_reason(word, text, reason, "already on disk and run by this command", extra)
     return None
 
 
