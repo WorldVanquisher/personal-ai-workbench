@@ -162,6 +162,13 @@ missing.
   mkdir -p ~/code/practice && cd ~/code/practice
   ```
 
+- **A folder of files that is not a Git repository yet** (a static site, a Go or JavaScript
+  project, scripts): run `git init`, then `git add -A` and `git commit` yourself first. If you let
+  `pai init` create the repository instead, its first commit holds only its own starting files
+  (`AGENTS.md`, `CLAUDE.md`, `.env.example`, `.gitignore`), and the agent's worktree is made from
+  that commit, so it would not contain your files. pai needs neither Python nor tests in your
+  project.
+
 On a new machine, make sure git knows your name, or `pai init` stops before the first commit and
 prints these two lines. Each line prints the value you already have, or sets one (use your own):
 
@@ -298,6 +305,17 @@ added later only applies to the **next** `pai run`. Name it `test` (step 7 expec
 The practice repository has no tests, so `test=test -f CONTRIBUTING.md` checks only that the
 worker created the file step 6 asks for. In your own project, use the command that runs its tests
 (`make test`, `npm test`, `pytest`, …).
+
+**No tests in your project?** The check does not have to be a test: it is any command you approve
+that exits 0 when the worker's change is acceptable. Keep the name `test` and give it the
+strictest command your project has, for example `test=make build`, `test=npm run build`,
+`test=go build ./...`, or `test=sh -n scripts/deploy.sh` (a syntax check of one script). pai runs
+the words you give as a program with arguments, **not** as a shell line: `pai init` accepts
+`test=make build && sh -n x.sh` without a warning, but stores `&&` as one more argument of `make`.
+For two commands or a pipe, wrap them: `--check "test=sh -c 'make build && sh -n scripts/deploy.sh'"`.
+`--check -` (none) leaves `pai pr` BLOCKED. The `Tests:` line that `pai init` writes into
+`AGENTS.md` and the sentence under it ("A change is done when its tests pass") then say "tests"
+for a check that is not one: edit that line to name your command; `AGENTS.md` is yours.
 
 Expected end:
 

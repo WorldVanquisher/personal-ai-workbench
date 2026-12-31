@@ -45,6 +45,8 @@ pai status
 
 不加 `--workers 1`，pai 会规划两条 lane，第二条没有任务。没有终端时（脚本里）`pai init` 没法提问：用 `pai init --yes --new --default-agent claude --check 'test=test -f CONTRIBUTING.md'`。练习文件夹里，`pai init` 问审阅检查时填 `test -f CONTRIBUTING.md`。做完后停掉这次运行：`pai cleanup --apply --stop-running`。
 
+**没有测试，或者不是 Python？** pai 两者都不需要。审阅检查是你批准的任意一条命令，工作没问题时它以 0 退出：`pai init --update --check 'test=make build'`（也可以是 `npm run build`、`go build ./...`、`sh -n scripts/deploy.sh`）。名字保持 `test`。pai 把这几个词当作一个程序和它的参数来运行，不是一行 shell：需要 `&&` 或管道时，用 `sh -c '...'` 包起来。如果文件夹里已经有文件、但还不是 Git 仓库，请先自己 `git init` 并提交这些文件：`pai init` 自己做的第一次提交只包含它的起始文件，agent 的 worktree 里就不会有你的文件。
+
 `pai init` 写之前先列出每个文件：配置、简短的 `AGENTS.md`，缺少时的 `CLAUDE.md`、`.env.example`、`.gitignore`，以及不提交的
 `CLAUDE.local.md`（mastermind 手册）。它从不覆盖你已有的文件。
 

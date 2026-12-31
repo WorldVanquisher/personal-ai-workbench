@@ -126,6 +126,8 @@ pai 要在一个 Git checkout 里运行，而且它的 `origin` 上要有基准�
   mkdir -p ~/code/practice && cd ~/code/practice
   ```
 
+- **一个有文件、但还不是 Git 仓库的文件夹**（静态网站、Go 或 JavaScript 项目、一些脚本）：先自己 `git init`，再 `git add -A` 和 `git commit`。如果让 `pai init` 来建仓库，它的第一次提交只包含它自己的起始文件（`AGENTS.md`、`CLAUDE.md`、`.env.example`、`.gitignore`），而 agent 的 worktree 是从这次提交建出来的，里面就没有你的文件。你的项目不需要是 Python，也不需要有测试。
+
 在新机器上，先确认 git 知道你的名字，不然 `pai init` 会在第一次提交之前停下，并打印下面这两行。每一行要么显示你已经设好的值，要么设一个（换成你自己的）：
 
 ```sh
@@ -238,6 +240,8 @@ vault  ~/.local/share/pai/vault   (pai's own folder)
 - 用你自己的 Obsidian vault 时，pai 只在其中的 `PAI/` 下面写文件，写之前还会再问一次。
 
 **现在就设一个检查。** 没有检查时，`pai pr` 什么都不会发布，会报 `BLOCKED no approved check is configured`。检查是在每次 `pai run` 开始时复制进去的，所以之后再加的检查，要到**下一次** `pai run` 才生效。检查的名字用 `test`（第 7 步的预期输出用的就是这个名字）。练习仓库里没有测试，所以 `test=test -f CONTRIBUTING.md` 只检查 worker 有没有建出第 6 步要的那个文件；你自己的项目里，填跑测试的那条命令（`make test`、`npm test`、`pytest` 等）。
+
+**项目里没有测试？** 检查不一定是测试：它是你批准的任意一条命令，worker 的改动可以接受时它以 0 退出。名字保持 `test`，命令用你的项目里最严的那一条，例如 `test=make build`、`test=npm run build`、`test=go build ./...`，或者 `test=sh -n scripts/deploy.sh`（只检查一个脚本的语法）。pai 把你写的这几个词当作一个程序和它的参数来运行，**不是**一行 shell：`pai init` 接受 `test=make build && sh -n x.sh` 而不报警告，但会把 `&&` 当成 `make` 的又一个参数存起来。要跑两条命令或用管道，请包一层：`--check "test=sh -c 'make build && sh -n scripts/deploy.sh'"`。`--check -`（不设）会让 `pai pr` 一直 BLOCKED。`pai init` 写进 `AGENTS.md` 的 `Tests:` 一行和它下面的"测试通过才算完成"这句话，对不是测试的检查就不准了：把那一行改成你的命令；`AGENTS.md` 是你的文件。
 
 预期的结尾：
 

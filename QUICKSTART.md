@@ -66,6 +66,13 @@ Without `--workers 1` pai plans two lanes, and the second one has no task. Witho
 'test=test -f CONTRIBUTING.md'`. For the practice folder, use `test -f CONTRIBUTING.md` as the review
 check when `pai init` asks. To stop the run when you are done: `pai cleanup --apply --stop-running`.
 
+**No tests, or not Python?** pai needs neither. The review check is any command you approve that
+exits 0 when the work is fine: `pai init --update --check 'test=make build'` (or `npm run build`,
+`go build ./...`, `sh -n scripts/deploy.sh`). Keep the name `test`. pai runs the words as a program,
+not as a shell line: a `&&` or a pipe must be wrapped in `sh -c '...'`. If your folder already holds
+files but is not a Git repository, run `git init` and commit your files first: the first commit that
+`pai init` makes holds only its own starting files, so the agent's worktree would not have yours.
+
 `pai init` lists every file before it writes it: the configuration, a short `AGENTS.md`, `CLAUDE.md`, `.env.example` and
 `.gitignore` where missing, and the untracked `CLAUDE.local.md` (the mastermind manual). It never overwrites a file of yours.
 
