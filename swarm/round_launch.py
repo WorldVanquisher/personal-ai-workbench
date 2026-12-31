@@ -470,8 +470,9 @@ def latest_restart(ln):
 def next_message(r, ln):
     path, cp = latest_restart(ln)
     if not path:
-        raise rnd.RoundError("lane %s has no RESTART.md (looked in the newest cp-* of %s and in %s)" % (
-            ln["name"], ln.get("handoff_dir"), ln.get("work_dir")))
+        raise rnd.RoundError("lane %s has no RESTART.md (looked in the newest cp-* of %s and in %s); a lane that has not started or "
+                             "sealed nothing has nothing to resume from: pai round status shows where it is, pai round launch %s starts it" % (
+                                 ln["name"], ln.get("handoff_dir"), ln.get("work_dir"), ln["name"]))
     with open(path, "rb") as f:
         data = f.read()
     text = data.decode("utf-8", "replace")
