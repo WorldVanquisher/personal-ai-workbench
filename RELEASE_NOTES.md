@@ -1,5 +1,47 @@
 # pai release notes
 
+## 1.1.1 (unreleased; the tag v1.1.1 is the owner's)
+
+Fixes and a smoother first run after 1.1.0: the QUICKSTART shows the archive install inline, the first-run hints suggest
+one worker, the guard reads scripts with the rules of typed commands, and a lane that is `DONE` with queue items still
+`doing` is no longer counted as finished. There are no new commands and nothing to migrate.
+
+### Changed
+
+- **First-run hint.** `pai task new … --write`, `pai task list` and `pai init` suggest `pai run --dry-run --workers 1`
+  (then `pai run --workers 1`) while at most one note is todo. Before, they suggested a bare `pai run --dry-run`, which
+  plans two lanes and reports `NO TASK` for the second. With two or more todo notes the hint is unchanged. When no note is
+  todo after `pai task new --write`, it says there is nothing for `pai run` to take. README, FIRST-USE (English and
+  Chinese) and the two-lane example transcript say the same.
+- **Guard: scripts get the rules of typed commands.** A script that the same command writes with a here-document and runs,
+  and an existing script in the worktree or the lane's folders that a command runs, used to get only the git rules. Now
+  they are also checked for where they write (`echo x > /etc/hosts`, `sed -i`, `cp` outside the task's paths) and, with
+  `--strict-destructive`, for what they delete and kill (`pkill`, `tmux kill-server`, `rm` outside the lane). The refusal
+  names the script and, when it can tell, the line. A script that only writes inside the worktree or the lane folders is
+  still allowed. Relative paths are read from the hook's working folder; a `cd` inside a script is followed inside that
+  script only.
+- **QUICKSTART (English and Chinese).** The install section shows the archive install inline (sha256 check, unpack,
+  `bin/pai install`), says an empty folder is enough for a first try, that git needs a name and email, that `pai doctor`
+  lists a missing `claude` under ESSENTIAL after `pai init`, and that `pai pr plan` is expected to end with BLOCKED lines
+  in a practice folder. The first `pai run` examples use `--workers 1`. A test keeps the two QUICKSTART files in step,
+  including the `pai` commands written inline.
+
+### Fixed
+
+- A headless lane that has `DONE` but whose queue still has an item `doing` is no longer counted as finished:
+  `pai round pause`, `wait`, `report`, `brief` and `night` say "DONE is there, but N item(s) in its queue are still marked
+  doing".
+- In a round where a lane ran headless, `pai round pause`, `resume`, `status --json` (`resume_plan`) and `brief` print
+  `pai round launch LANE --headless --detach --write` for a lane that never started, not the window launch with
+  `--paste-prompt`.
+
+### Tests and CI
+
+- CI: an unrelated apt source failing (for example a 403 from a third-party repository) no longer fails the tmux install
+  step. `.github/workflows/ci.yml`, `swarm/examples/ci-swarm-tests.yml` and `swarm/tests/container_check.sh` retry
+  `apt-get update` once and carry on if it fails again; the install itself and `tmux -V` still fail the step. The tests
+  pin the order and form of the `apt-get` lines.
+
 ## 1.1.0 (released 2026-12-13; tag v1.1.0)
 
 Pausing a round, headless lanes that run in the background and can be waited for, a review in one command, claude's
