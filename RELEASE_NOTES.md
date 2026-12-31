@@ -1,6 +1,6 @@
 # pai release notes
 
-## 1.1.1 (unreleased; the tag v1.1.1 is the owner's)
+## 1.1.1 (unreleased)
 
 Fixes and a smoother first run after 1.1.0: the QUICKSTART shows the archive install inline, the first-run hints suggest
 one worker, the guard reads scripts with the rules of typed commands, and a lane that is `DONE` with queue items still
@@ -19,7 +19,8 @@ one worker, the guard reads scripts with the rules of typed commands, and a lane
   `--strict-destructive`, for what they delete and kill (`pkill`, `tmux kill-server`, `rm` outside the lane). The refusal
   names the script and, when it can tell, the line. A script that only writes inside the worktree or the lane folders is
   still allowed. Relative paths are read from the hook's working folder; a `cd` inside a script is followed inside that
-  script only.
+  script only. Not read: a script tracked by git, a link, one over 16 KiB or 300 lines, one outside the worktree and the
+  lane's folders, and what `python3 x.py`, `node x.js` or make does.
 - **QUICKSTART (English and Chinese).** The install section shows the archive install inline (sha256 check, unpack,
   `bin/pai install`), says an empty folder is enough for a first try, that git needs a name and email, that `pai doctor`
   lists a missing `claude` under ESSENTIAL after `pai init`, and that `pai pr plan` is expected to end with BLOCKED lines

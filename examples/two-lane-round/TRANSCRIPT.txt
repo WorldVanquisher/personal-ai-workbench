@@ -9,14 +9,14 @@ test_shop.py
 
 $ pai init --default-agent claude --base main --check "test=python3 test_shop.py" --workers 2 --no-input | tail -4
   pai task new "What the agent should do" --body "How to check it" --write
-  pai run --dry-run
-  pai run
+  pai run --dry-run --workers 1
+  pai run --workers 1
 (pai config edit changes any default; project shop)
 
 # 3. Two task notes: one per lane
 
 $ pai task new "Add a discount" --body "Add discount(prices, pct) to shop.py and a test for it in test_shop.py." --write | tail -1
-saved. Next: pai run --dry-run   (then pai run)
+saved. Next: pai run --dry-run --workers 1   (then pai run --workers 1)
 
 $ pai task new "Write a README" --body "Create README.md: what shop.py does, and how to run the test." --write | tail -1
 saved. Next: pai run --dry-run   (then pai run)
