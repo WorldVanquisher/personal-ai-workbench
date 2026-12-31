@@ -14,6 +14,7 @@ import guard  # noqa: E402
 needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
 
 
+@unittest.skipUnless(shutil.which("git"), "git is not installed")  # setUp makes a repository
 class NestedScripts(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

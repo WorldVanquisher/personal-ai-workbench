@@ -4,6 +4,7 @@ or as a `bash` that reads its program from stdin (`#!/bin/bash` as the first lin
 refused: a `#` inside quotes, in the middle of a word (`a#b`, `$#`, `${x#y}`), after a backslash, or in a here-document body."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,7 @@ STILL_REFUSED = (
 )
 
 
+@unittest.skipUnless(shutil.which("git"), "git is not installed")  # setUp makes a repository
 class Comments(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

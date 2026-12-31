@@ -21,6 +21,7 @@ GOOD = ("echo hi > out.txt", "python3 -m unittest discover -s tests", "mkdir -p 
         "tests/run.sh --quick 2>&1 | tail -5", "cd . && echo x > r.txt")
 
 
+@unittest.skipUnless(shutil.which("git"), "git is not installed")  # setUp makes a repository
 class ScriptRules(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
