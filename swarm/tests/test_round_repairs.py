@@ -514,6 +514,25 @@ class GuardHook(unittest.TestCase):  # F5: the hook itself, as Claude Code runs 
         self.assertEqual(rg.guard_state(self.ln, ["claude", "--settings", "/other.json"]), "off")
         self.assertEqual(rg.guard_state(self.ln, ["claude"]), "off")
 
+    def test_guard_state_of_hooks_written_by_1_1_2(self):  # PAIR48 P48A-004: no onFailure in the file: "old", not "on"
+        path = rg.settings_path(self.ln)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        s = rg.build_settings({}, self.ln)
+        with open(path, "w") as f:
+            json.dump(s, f)
+        self.assertEqual(rg.guard_state(self.ln, ["claude", "--settings", path]), "on")
+        for g in s["hooks"]["PreToolUse"]:
+            for h in g["hooks"]:
+                h.pop("onFailure", None)
+                h.pop("timeout", None)
+        with open(path, "w") as f:
+            json.dump(s, f)
+        self.assertEqual(rg.guard_state(self.ln, ["claude", "--settings", path]), "old")
+        import round_vault
+        row = {"lane": "alpha", "state": "running", "guard": "old"}
+        why = round_vault.lane_facts(row, None)["needs_owner_why"]
+        self.assertTrue(any("1.1.2 or older" in x and "pai round launch alpha --write" in x for x in why), why)
+
 
 @_tl.needs_tmux
 class GuardLaunch(unittest.TestCase):  # F5 with the fake claude

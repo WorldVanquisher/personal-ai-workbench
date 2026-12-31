@@ -391,6 +391,56 @@ class RunFlow(WB):
         self.assertEqual(d["lanes"][0]["guard"]["state"], "on")
         self.assertIn("guard     on:", self.pai("status").stdout)
 
+    def test_an_old_claude_is_not_started_under_the_guard(self):  # PAIR47 P46CA-002
+        p = self.start(env={"FAKE_CLAUDE_VERSION": "2.1.294 (Claude Code)"})
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Claude Code 2.1.294 is too old", p.stdout + p.stderr)
+        self.assertIn("2.1.295 or newer", p.stdout + p.stderr)
+        self.assertEqual(self.starts(), [])
+
+    def test_an_old_claude_is_not_started_by_a_rollover(self):  # PAIR47 review of P46CA-002: `pai next` starts lanes too
+        self.note("task-b", priority=1)
+        self.start(behavior={"exit_once": {"a": 0}})  # the first claude ends at once: the rollover has to start one
+        self.assertEqual(len(self.starts(wait_for=1)), 1)
+        run_id = json.loads(self.pai("status", "--json").stdout)["run_id"]
+        branch = "pai/%s/a" % run_id
+        commit(os.path.join(self.root, "a"), "x.txt", "x\n", "feat: x")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge a", branch)
+        p = self.pai("next", "a", "--confirm-merged", "--wait", "4", env={"FAKE_CLAUDE_VERSION": "2.1.294 (Claude Code)"})
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Claude Code 2.1.294 is too old", p.stdout + p.stderr)
+        self.assertIn("2.1.295 or newer", p.stdout + p.stderr)
+        time.sleep(1.0)
+        self.assertEqual(len(self.starts()), 1, "the old claude must not be started for the next task")
+
+    def test_a_rollover_refused_for_an_old_claude_changes_nothing(self):  # PAIR48 P48A-002: ask first, then switch and mark
+        self.note("task-b", priority=1)
+        self.start(behavior={"exit_once": {"a": 0}})
+        self.assertEqual(len(self.starts(wait_for=1)), 1)
+        run_id = json.loads(self.pai("status", "--json").stdout)["run_id"]
+        commit(os.path.join(self.root, "a"), "x.txt", "x\n", "feat: x")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge a", "pai/%s/a" % run_id)
+
+        def state():
+            notes = {}
+            for name in sorted(os.listdir(self.tasks)):
+                with open(os.path.join(self.tasks, name), encoding="utf-8") as f:
+                    notes[name] = f.read()
+            return (git(os.path.join(self.root, "a"), "symbolic-ref", "--short", "HEAD"),
+                    git(self.repo, "for-each-ref", "--format=%(refname)", "refs/heads"), notes)
+        before = state()
+        old = {"FAKE_CLAUDE_VERSION": "2.1.294 (Claude Code)"}
+        for extra in (("--dry-run",), ("--wait", "3")):
+            p = self.pai("next", "a", "--confirm-merged", *extra, env=old)
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("Claude Code 2.1.294 is too old", p.stdout + p.stderr)
+            self.assertIn("NOT ROLLED OVER", p.stdout + p.stderr)
+            self.assertEqual(state(), before, "a refused rollover must leave the branch, the branches and the notes as they were")
+        self.assertEqual(len(self.starts()), 1)
+        p = self.pai("next", "a", "--confirm-merged", "--wait", "3")  # after the update it rolls over as usual
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotEqual(state(), before)
+
     def test_the_hook_a_remote_control_lane_was_started_with_blocks_a_git_commit(self):  # PN-004 (F5)
         self.assertEqual(self.start().returncode, 0)
         (settings,) = self.values(self.argv(), "--settings")

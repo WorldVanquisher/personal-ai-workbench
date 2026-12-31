@@ -1,5 +1,22 @@
 # pai release notes
 
+## 1.1.3 (released 2027-01-01; tag v1.1.3)
+
+A guard hook that times out or crashes now refuses the call; before, Claude Code ran the command as if the hook had
+allowed it. Each guard hook has `"onFailure": "block"` and `"timeout": 120` (seconds). This needs Claude Code 2.1.295 or
+newer: `pai round launch` (with or without `--headless`, the preview too), `pai run`, `pai next` and `pai recover
+--apply` ask `claude --version` first and start nothing when it is older or cannot be told (`claude update` upgrades
+it). A lane launched by 1.1.2 keeps its old hooks (no `onFailure`; `pai round status` shows `guard old`) until it is
+stopped and launched again with `pai round launch LANE --write`.
+
+What counts as a refusal is unchanged: the guard's own checks are those of 1.1.2.
+
+Known limits: a guard that ends normally but prints something Claude Code cannot read still lets the command run. The
+version is asked from PAI's folder, not the lane's worktree, so a login shell whose profile picks another `claude` by
+folder can start a version that was not checked. `pai round launch` refuses to start a window when the login shell's
+profile prints text without a line end or leaves a background program writing to its output ("could not tell which
+Claude Code this is"). A lane started by `pai run` before this version keeps its old hooks and still shows `guard on`.
+
 ## 1.1.2 (released 2027-01-01; tag v1.1.2)
 
 The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands. It does not refuse

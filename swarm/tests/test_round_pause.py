@@ -77,8 +77,12 @@ class Files(unittest.TestCase):
         server = rc.Tmux(os.path.join(self.tmp, "s"))
         if server.bin:  # a regressed refusal of an interactive launch would leave this test's tmux server behind
             self.addCleanup(lambda: subprocess.run(server.base + ["kill-server"], capture_output=True))
+        no_claude = os.path.join(self.tmp, "no-claude")  # answers the version check before a launch, starts nothing (exit 1)
+        with open(no_claude, "w") as f:
+            f.write("#!/bin/sh\n[ \"$1\" = --version ] && { echo '2.1.332 (Claude Code)'; exit 0; }\nexit 1\n")
+        os.chmod(no_claude, 0o755)
         clear_env(self, HOME=self.tmp, PAI_ROUND_TMUX_SOCKET=os.path.join(self.tmp, "s"),
-                  PAI_ROUND_CLAUDE=os.path.join(self.tmp, "no-claude"))  # a regressed refusal must not start a real one
+                  PAI_ROUND_CLAUDE=no_claude)  # a regressed refusal must not start a real one
         vault = os.path.join(self.tmp, "vault")
         state = os.path.join(vault, "Agent Inbox", "R9")
         os.makedirs(state)

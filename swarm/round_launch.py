@@ -14,7 +14,8 @@ launch LANE [--write] [--paste-prompt]
   Guard (R7-RUL-034): claude gets `--settings <work_dir>/guard-settings.json`, PreToolUse hooks (swarm/guard.py via
   swarm/round_guard.py) that block git/gh writes, writes outside the worktree (the lane's handoff and work folders and /tmp
   are allowed) and, when LANES.toml gives the lane a scope, writes outside it. `--no-guard` starts without. `pai round
-  status` shows `guard on|off` from the running process.
+  status` shows `guard on|off` from the running process (`old`: its settings file has hooks without onFailure block).
+  The Claude Code version is asked through the same login shell (`SHELL -lc 'claude --version'`).
   Folder trust: when the dialog shows, launch reports it and stops. It never answers it.
 
   --paste-prompt (off by default) pastes the lane's rendered prompt once Claude's input box is
@@ -53,6 +54,20 @@ ID_RE = re.compile(r"\b(R\d+[A-Za-z0-9]*-[A-Z]{2,5}-\d{3})\b")
 
 def claude_program():
     return os.environ.get("PAI_ROUND_CLAUDE") or "claude"
+
+
+def claude_version_gate(log, environ=None, shell=None):
+    """True when `claude --version` names Claude Code 2.1.295 or newer (the guard hooks' onFailure block needs it; an older
+    claude ignores it and runs a command whose hook timed out or crashed). Else logs `REFUSED: ...` and returns False:
+    too old, or the version cannot be told. Asked in a preview as well, before anything is started. SHELL: the login shell
+    that starts claude in a window (window_command), so the claude that is asked is the one that will run."""
+    import pai_swarm
+    why = pai_swarm.claude_version_problem(claude_program(), env=dict(os.environ if environ is None else environ), shell=shell)
+    if why:
+        log("  REFUSED: %s" % why)
+        return False
+    log("  claude   Claude Code %s or newer (`claude --version`)" % pai_swarm.MIN_CLAUDE_TEXT)
+    return True
 
 
 def login_shell():
@@ -392,6 +407,8 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         return 0
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
+        return 1
+    if guard and not claude_version_gate(log, shell=login_shell()):
         return 1
     action = "respawn the shell-only window" if w else ("new window" if tmux.has_session(sess) else "new session")
     log("  action   %s" % action)

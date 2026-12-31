@@ -1082,6 +1082,17 @@ def signin_gate(r, a, log):
     return True
 
 
+def version_gate(a, log):
+    """True when the claude a run would start is Claude Code 2.1.295 or newer (round_launch.claude_version_gate: the guard's
+    onFailure block). Asked once per command: a batch asks before its first lane and its lanes reuse the answer; the
+    background run of a batch (--signin-checked: the batch asked its preflight questions) does not ask again."""
+    if getattr(a, "signin_checked", False):
+        return True
+    if getattr(a, "claude_ok", None) is None:
+        a.claude_ok = rl.claude_version_gate(log, worker_env(os.environ))
+    return a.claude_ok
+
+
 def check_timing(a):
     """--timeout above 0 and --grace 0 or more, both finite numbers (None: the default): a RoundError, before anything is
     started, for a value that would end the run at once or never (--timeout -1, --timeout 0, --grace -5, nan, inf)."""
@@ -1165,6 +1176,8 @@ def launch(r, ln, a, cfg, log):
     if quota_refused(r, a, log):
         return 1
     if not signin_gate(r, a, log):
+        return 1
+    if not version_gate(a, log):
         return 1
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
@@ -1472,6 +1485,9 @@ def batch(r, names, a, cfg, log):
     a.signin = signin_state(os.environ)  # one question for all lanes; each lane's own check below reuses the answer
     if a.signin[0] == "no":
         signin_gate(r, a, log)
+        log("  nothing was started: %d lane(s) not launched" % len(names))
+        return 1
+    if not version_gate(a, log):
         log("  nothing was started: %d lane(s) not launched" % len(names))
         return 1
     bad = {}

@@ -171,6 +171,77 @@ def claude_flags(bin_):
     return {"prompts": "--permission-prompts" in out, "schema": "--json-schema" in out}
 
 
+# PAIR47 P46CA-001: a PreToolUse hook that times out or crashes lets the command run, unless the hook says
+# "onFailure": "block" (checked with Claude Code 2.1.332: a 30 s sleep and a traceback both let `touch` run without it,
+# neither did with it). The timeout is 120 s: five times the slowest check measured (22.9 s, a command written to be slow),
+# so a loaded machine still finishes in time, and a fifth of Claude Code's default 600 s, so a hung hook ends the call soon.
+GUARD_HOOK_TIMEOUT = 120
+GUARD_HOOK_FIELDS = {"timeout": GUARD_HOOK_TIMEOUT, "onFailure": "block"}
+MIN_CLAUDE = (2, 1, 295)  # the first Claude Code that reads onFailure; an older one ignores it and the hook fails open
+MIN_CLAUDE_TEXT = "%d.%d.%d" % MIN_CLAUDE
+CLAUDE_VERSION_TIMEOUT = 20.0  # seconds `claude --version` may take
+CLAUDE_UPGRADE = ("update it with `claude update` (or reinstall Claude Code), check with `claude --version`, then start again; "
+                  "nothing was started")
+
+
+def guard_hook(command):
+    """One PreToolUse hook entry of the guard: the command, onFailure block and the timeout."""
+    return dict({"type": "command", "command": command}, **GUARD_HOOK_FIELDS)
+
+
+def parse_claude_version(text):
+    """(major, minor, patch) from `claude --version`: the line "2.1.332 (Claude Code)" wherever it stands (a wrapper or a
+    login shell may print lines of its own), else an answer of one line that starts with a version, else None. A bare
+    number among other lines may be a profile's or a wrapper's own (`5.2.1` before an old claude's `2.1.294`): not believed."""
+    lines = [x for x in (text or "").splitlines() if x.strip()]
+    for tail, among in ((r"\s+\(Claude Code\)", lines), (r"(?![\w.])", lines if len(lines) == 1 else [])):
+        for line in among:
+            m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)" + tail, line)
+            if m:
+                return tuple(int(x) for x in m.groups())
+    return None
+
+
+def claude_version_problem(bin_, env=None, timeout=CLAUDE_VERSION_TIMEOUT, shell=None):
+    """None when `bin_ --version` names Claude Code MIN_CLAUDE or newer; else one sentence that says why nothing may start
+    (too old, or the version could not be told: not found, a timeout, an exit other than 0, an answer that is no version).
+    Never repeats claude's own output beyond the version number. SHELL: ask through `SHELL -lc`, for a claude that a login
+    shell will start (its PATH may name another claude than this process's PATH, or the only one)."""
+    need = "the guard needs Claude Code %s or newer (a guard hook that times out or crashes must block the call, " \
+           "and older versions let it run)" % MIN_CLAUDE_TEXT
+    argv = list(bin_) if isinstance(bin_, (list, tuple)) else [bin_]  # a program given as several words: all of them
+    bin_ = argv[0]
+    argv = [shell, "-lc", " ".join(shlex.quote(x) for x in argv + ["--version"])] if shell else argv + ["--version"]
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=env, start_new_session=True)
+    except OSError as e:
+        why = "not found" if isinstance(e, FileNotFoundError) else "could not be started (%s)" % e.strerror
+        return "could not tell which Claude Code this is: `%s` %s; %s; install it, then start again; nothing was started" % (
+            os.path.basename(str(bin_)), why, need)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.stdout.close()  # a grandchild that left the group may still hold the pipe: do not wait for it
+        p.wait()
+        return "could not tell which Claude Code this is: `claude --version` timed out after %g s; %s; %s" % (
+            timeout, need, CLAUDE_UPGRADE)
+    if shell and p.returncode == 127:
+        return "could not tell which Claude Code this is: `%s` not found by the login shell %s that starts it; %s; install it, " \
+               "then start again; nothing was started" % (os.path.basename(str(bin_)), shell, need)
+    ver = parse_claude_version(out.decode("utf-8", errors="replace")) if p.returncode == 0 else None
+    if ver is None:
+        return "could not tell which Claude Code this is: `claude --version` gave no version (exit %s); %s; %s" % (
+            p.returncode, need, CLAUDE_UPGRADE)
+    if ver < MIN_CLAUDE:
+        return "Claude Code %d.%d.%d is too old: %s; %s" % (ver + (need, CLAUDE_UPGRADE))
+    return None
+
+
 def write_shims(shim_dir):
     os.makedirs(shim_dir, exist_ok=True)
     for name in ("git", "gh"):
@@ -191,10 +262,9 @@ def worker_settings(repo, task_paths, no_agents=False):
         "hooks": {
             "PreToolUse": [
                 {"matcher": "Bash",
-                 "hooks": [{"type": "command", "command": "%s %s bash --root %s%s" % (py, guard, root, allow)}]},
+                 "hooks": [guard_hook("%s %s bash --root %s%s" % (py, guard, root, allow))]},
                 {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                 "hooks": [{"type": "command",
-                            "command": "%s %s edit --root %s%s" % (py, guard, root, allow)}]},
+                 "hooks": [guard_hook("%s %s edit --root %s%s" % (py, guard, root, allow))]},
             ]
         },
     }
@@ -567,6 +637,9 @@ class Runner:
             raise SystemExit("tasks folder not found: %s (try `init`)" % self.tasks_dir)
         if not self.claude:
             raise SystemExit("`claude` not found on PATH (or pass --claude-bin)")
+        why = claude_version_problem(self.claude)
+        if why:
+            raise SystemExit("REFUSED: " + why)
         if os.path.exists(_lock_record(self.repo)):
             raise SystemExit("a previous --lock-git run did not finish; run `unlock-git --repo %s` first" % self.repo)
 

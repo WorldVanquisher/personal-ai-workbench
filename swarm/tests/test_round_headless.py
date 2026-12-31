@@ -20,6 +20,11 @@ import round_headless  # noqa: E402
 FAKE = '''#!%s
 import json, os, signal, subprocess, sys, time
 d = os.environ["FAKE_HEADLESS"]
+if sys.argv[1:2] == ["--version"]:  # the version check before a launch (Claude Code 2.1.295+ for the guard's onFailure)
+    with open(os.path.join(d, "version.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:]}) + "\\n")
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.332 (Claude Code) [fake]"))
+    sys.exit(0)
 if sys.argv[1:3] == ["auth", "status"]:  # the sign-in check before a launch: answered from behavior.json "auth", logged apart
     ab = json.load(open(os.path.join(d, "behavior.json"))).get("auth", {}) if os.path.exists(os.path.join(d, "behavior.json")) else {}
     with open(os.path.join(d, "auth.jsonl"), "a") as f:
@@ -623,7 +628,9 @@ class Headless(L2Fixture):
         self.assertEqual(self.calls()[-1]["tmux_env"], [])
 
     def test_a_claude_that_cannot_start_leaves_no_folder_behind(self):
-        with mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": os.path.join(self.tmp, "no-such-claude")}):
+        import round_launch
+        with mock.patch.dict(os.environ, {"PAI_ROUND_CLAUDE": os.path.join(self.tmp, "no-such-claude")}), \
+                mock.patch.object(round_launch, "claude_version_gate", return_value=True):  # past the version check: the start fails
             code, out, err = self.go("--max-budget-usd", "1", "--write")
         self.assertNotEqual(code, 0)
         folder = os.path.join(self.lane()["work_dir"], "headless")

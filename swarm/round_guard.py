@@ -32,6 +32,8 @@ GIT_DENY_FALLBACK = ["Bash(git %s *)" % s for s in ("add", "commit", "push", "pu
                      "restore", "merge", "rebase", "stash", "rm", "mv", "tag", "branch", "clean", "cherry-pick", "revert", "am",
                      "apply", "config", "remote", "worktree", "update-ref", "gc", "submodule", "init", "clone")] + \
     ["Bash(gh *)", "Edit(./.git/**)", "Write(./.git/**)"]
+# A hook that times out or crashes blocks the call (Claude Code 2.1.295+); the same as pai_swarm.GUARD_HOOK_FIELDS.
+HOOK_FAILURE_FALLBACK = {"timeout": 120, "onFailure": "block"}
 
 
 def settings_path(ln):
@@ -57,14 +59,16 @@ def build_settings(r, ln, python=None):
     try:
         import pai_swarm
         deny = list(pai_swarm.GIT_DENY)
+        fields = dict(pai_swarm.GUARD_HOOK_FIELDS)
     except Exception:  # noqa: BLE001  pai_swarm is large; a fixed copy of the list is the same rule
         deny = list(GIT_DENY_FALLBACK)
+        fields = dict(HOOK_FAILURE_FALLBACK)
     return {"permissions": {"deny": deny},
             "env": {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
             "hooks": {"PreToolUse": [
-                {"matcher": "Bash", "hooks": [{"type": "command", "command": "%s %s bash%s" % (py, me, tail)}]},
+                {"matcher": "Bash", "hooks": [dict({"type": "command", "command": "%s %s bash%s" % (py, me, tail)}, **fields)]},
                 {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                 "hooks": [{"type": "command", "command": "%s %s edit%s" % (py, me, tail)}]}]}}
+                 "hooks": [dict({"type": "command", "command": "%s %s edit%s" % (py, me, tail)}, **fields)]}]}}
 
 
 def render_settings(r, ln, python=None):
@@ -82,13 +86,20 @@ def write_settings(r, ln, python=None):
 
 
 def guard_state(ln, agent_argv):
-    """For `pai round status`: on | off | - from the running claude's own command line (`--settings <this lane's file>`)."""
+    """For `pai round status`: on | old | off | - from the running claude's own command line (`--settings <this lane's file>`).
+    old (PAIR48 P48A-004): the file's guard hooks lack "onFailure": "block" (written by pai 1.1.2 or older), so a hook that
+    times out or crashes lets the call run; a new launch of the lane writes them anew. An unreadable file stays on."""
     if agent_argv is None:
         return "-"
     path = settings_path(ln)
     for i, a in enumerate(agent_argv):
         if a == "--settings" and i + 1 < len(agent_argv) and path and os.path.realpath(agent_argv[i + 1]) == os.path.realpath(path):
-            return "on"
+            try:
+                with open(path, encoding="utf-8") as f:
+                    hooks = [h for g in json.load(f)["hooks"]["PreToolUse"] for h in g["hooks"]]
+            except (OSError, ValueError, KeyError, TypeError):
+                return "on"
+            return "on" if all(isinstance(h, dict) and h.get("onFailure") == "block" for h in hooks) else "old"
     return "off"
 
 

@@ -99,6 +99,15 @@ class Batch(L2Fixture):
             folder = os.path.join(ln["work_dir"], "headless")
             self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], [])  # no .detach.log, no output
 
+    def test_an_old_claude_refuses_the_whole_batch(self):
+        """PAIR47 P46CA-002: asked once, before the first lane; nothing is started."""
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_VERSION": "2.1.200 (Claude Code)"}):
+            code, out, err = self.batch("alpha", "beta")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(out.count("REFUSED: Claude Code 2.1.200 is too old"), 1)
+        self.assertIn("nothing was started: 2 lane(s) not launched", out)
+        self.assertNotIn("detached pid", out)
+
     # ---- O11 ---------------------------------------------------------------------------------------------------------------
     def test_two_lanes_start_with_one_call_run_to_the_end_and_wait_waits_for_both(self):
         self.behave(sleep=2)

@@ -33,6 +33,9 @@ INSIDE = 1.5  # seconds a pause inserted into a dispatch gets before the dispatc
 
 STAND_IN = """#!%s
 import json, sys, time
+if sys.argv[1:2] == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
 sys.stdin.read()
 time.sleep(4)
 print(json.dumps({"type": "result", "session_id": "s-1", "total_cost_usd": 0.01}))
@@ -140,7 +143,7 @@ class Files(unittest.TestCase):
         real = subprocess.Popen
 
         def popen(argv, *x, **k):
-            if argv[:1] == [stand_in] and argv[1:3] != ["auth", "status"]:  # not the sign-in check before the launch
+            if argv[:1] == [stand_in] and argv[1:3] != ["auth", "status"] and argv[1:2] != ["--version"]:  # not the checks before
                 if self.at_popen:
                     self.at_popen()
                 self.started.append(paused_on_disk(self.path))

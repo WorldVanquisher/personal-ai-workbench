@@ -11,21 +11,21 @@ run: use WSL (Ubuntu) for everything else, in a folder under the Linux file syst
 ## 1. Install
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.2
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.3
 ```
 
 If uv says its bin folder is not on your PATH, run `uv tool update-shell` (or the
 `export PATH=…` line it prints) and **open a new terminal**. Then `pai --version` answers
-`pai 1.1.2`. No uv? The [release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.2)
+`pai 1.1.3`. No uv? The [release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.3)
 has the same pai as a `.tar.gz` and a `.zip`, each with a `.sha256`; verify and install the `.tar.gz` (no sudo,
 nothing piped into a shell; Python 3.11+ is all it needs):
 
 ```sh
-sha256sum -c pai-workbench-1.1.2.tar.gz.sha256     # macOS: shasum -a 256 -c …; it must say OK
-tar -xzf pai-workbench-1.1.2.tar.gz
-pai-workbench-1.1.2/bin/pai install                # copies it to ~/.local/share/pai-workbench
+sha256sum -c pai-workbench-1.1.3.tar.gz.sha256     # macOS: shasum -a 256 -c …; it must say OK
+tar -xzf pai-workbench-1.1.3.tar.gz
+pai-workbench-1.1.3/bin/pai install                # copies it to ~/.local/share/pai-workbench
 export PATH="$HOME/.local/bin:$PATH"               # only if install said ~/.local/bin is not on PATH
-pai --version                                      # pai 1.1.2
+pai --version                                      # pai 1.1.3
 ```
 
 [INSTALL.md](INSTALL.md) has the details.
