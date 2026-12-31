@@ -26,6 +26,15 @@ class QuickstartParity(unittest.TestCase):
         en, zh = blocks("QUICKSTART.md"), blocks("QUICKSTART.zh-CN.md")
         self.assertEqual([commands(b) for b in en], [commands(b) for b in zh])
 
+    def test_inline_pai_commands_agree(self):
+        # commands written in running text (the scripted `pai init --yes ...`, `pai cleanup ...`), not in a block
+        def inline(name):
+            text = re.sub(r"```.*?```", "", read(name), flags=re.S)
+            return sorted(set(" ".join(c.split()) for c in re.findall(r"`(pai [^`]+)`", text)))
+        en, zh = inline("QUICKSTART.md"), inline("QUICKSTART.zh-CN.md")
+        self.assertIn("pai cleanup --apply --stop-running", en)
+        self.assertEqual(en, zh)
+
     def test_archive_install_without_uv(self):
         version = re.search(r'__version__ = "([^"]+)"', read(os.path.join("pai", "__init__.py"))).group(1)
         for name in ("QUICKSTART.md", "QUICKSTART.zh-CN.md"):

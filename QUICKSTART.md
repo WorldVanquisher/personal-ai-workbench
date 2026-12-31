@@ -43,7 +43,8 @@ pai doctor           # changes nothing; every problem comes with the command tha
 ```
 
 Before `pai init` it reports this folder as not set up yet: that is the next step. A missing
-`claude` (or `codex`) is listed under `FOR YOUR FIRST RUN`: install and log in before `pai run`.
+`claude` (or `codex`) is listed under `FOR YOUR FIRST RUN` (once `pai init` has named your agent, under
+`ESSENTIAL`): install and log in before `pai run`.
 In an empty folder `pai init` makes the repository and a local remote for you. On a new machine
 git must know who you are or `pai init` stops before its first commit and prints the two
 `git config --global user.name` / `user.email` lines to run. Missing

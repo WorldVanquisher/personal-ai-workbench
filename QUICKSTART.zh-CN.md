@@ -31,7 +31,7 @@ cd ~/code/myapp      # 你的 Git checkout；或者练习用：mkdir -p ~/code/m
 pai doctor           # 不做任何改动；每个问题都附带修复它的命令
 ```
 
-在 `pai init` 之前，它会报告这个文件夹还没有设置：这就是下一步。缺少 `claude`（或 `codex`）会列在 `FOR YOUR FIRST RUN` 下：在 `pai run` 之前安装并登录。在空文件夹里，`pai init` 会替你建好仓库和本地远程。新机器上 git 必须知道你是谁，否则 `pai init` 会在第一次提交前停下，并打印要运行的 `git config --global user.name` / `user.email` 两行。缺少 `git`、`tmux` 或 `gh`？`pai setup --install-missing` 会用系统的包管理器安装。agent 的登录由你自己完成（`claude` 后输入 `/login`，或 `codex login`）。
+在 `pai init` 之前，它会报告这个文件夹还没有设置：这就是下一步。缺少 `claude`（或 `codex`）会列在 `FOR YOUR FIRST RUN` 下（`pai init` 指定 agent 之后改列在 `ESSENTIAL` 下）：在 `pai run` 之前安装并登录。在空文件夹里，`pai init` 会替你建好仓库和本地远程。新机器上 git 必须知道你是谁，否则 `pai init` 会在第一次提交前停下，并打印要运行的 `git config --global user.name` / `user.email` 两行。缺少 `git`、`tmux` 或 `gh`？`pai setup --install-missing` 会用系统的包管理器安装。agent 的登录由你自己完成（`claude` 后输入 `/login`，或 `codex login`）。
 
 ## 3. 第一个任务
 
