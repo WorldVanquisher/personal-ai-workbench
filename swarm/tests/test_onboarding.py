@@ -152,6 +152,17 @@ class Tasks(WB):
     def new(self, *args):
         return self.pai("task", "new", *args)
 
+    def test_run_dry_run_names_an_unreadable_note_instead_of_a_traceback(self):
+        """PAIR40: `pai run --dry-run` beside a note that is not UTF-8 stopped with a UnicodeDecodeError (1.1.0 and 1.1.1)."""
+        self.assert_ok(self.new("First job", "--write"))
+        with open(os.path.join(self.tasks, "legacy.md"), "wb") as f:
+            f.write(b"\xff\xfe not utf-8")
+        p = self.pai("run", "--dry-run", "--workers", "1", "--agent", "claude")
+        self.assertNotIn("Traceback", p.stdout + p.stderr)
+        self.assertIn("legacy.md", p.stdout + p.stderr)
+        self.assertIn("not UTF-8", p.stdout + p.stderr)
+        self.assertIn("first-job", p.stdout + p.stderr)
+
     def test_import_keeps_the_notes_own_front_matter_and_adds_what_the_queue_needs(self):
         src = os.path.join(self.tmp, "Fix login.md")
         with open(src, "w") as f:

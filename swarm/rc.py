@@ -431,8 +431,11 @@ def assign_tasks(m):
         return ["workers %s have a task assignment but the manifest has no `tasks` folder" % ", ".join(named)] if named else []
     if not os.path.isdir(m.tasks_dir):
         return ["tasks folder not found: %s" % m.tasks_dir]
-    by_name = {t.name: t for t in notes.load_tasks(m.tasks_dir)}
-    problems, taken = [], set()
+    readable, unreadable = notes.readable_tasks(m.tasks_dir)
+    by_name = {t.name: t for t in readable}
+    # PAIR40: a note that cannot be read is named (it stopped the run with a traceback, also in 1.1.0)
+    problems, taken = ["task note %s in %s cannot be read (%s): fix or move it" % (fn, m.tasks_dir, why)
+                       for fn, why in unreadable], set()
     continuing = bool((m.data or {}).get("continues"))
     for w in m.workers:
         if not w.task:
