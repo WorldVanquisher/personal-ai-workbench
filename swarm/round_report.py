@@ -127,7 +127,7 @@ def lines(r):
         x["hl"] = hl["lanes"].get(x["name"])
     launched = [ln for ln in r["lanes"] if ln.get("events") or ln.get("headless")]
     started = launched or any(x["cp"] or (x["total"] and x["left"] < x["total"]) for x in rows)
-    finished = bool(rows) and all(x["hl"]["state"] == "done" if x["hl"] else x["final"] and not x["left"] for x in rows)
+    finished = bool(rows) and all(x["hl"]["state"] == "done" and not x["hl"].get("doing") if x["hl"] else x["final"] and not x["left"] for x in rows)
     head = "%s %s (%s), base %s: %s" % (
         r["project"], r["round"], "%d lane(s)" % len(rows), (r.get("base_sha") or "?")[:12],
         ("all lanes done (DONE there)" if hl["lanes"] else "all lanes sealed final") if finished else "not finished" if started else "prepared, nothing started")
@@ -139,7 +139,7 @@ def lines(r):
         out.append(hl_line(hl, r))
         plain = [x for x in rows if not x["hl"]]  # a lane that never ran headless: the old line
         out += [lane_line(x) for x in plain[:2]]
-        out += [hs.hl_text(x["name"], x["hl"]) for x in rows if x["hl"] and x["hl"]["state"] not in ("done", "running", "never")][:3]
+        out += [hs.hl_text(x["name"], x["hl"]) for x in rows if x["hl"] and (x["hl"]["state"] not in ("done", "running", "never") or x["hl"].get("doing"))][:3]
     elif len(rows) <= 3:
         out += [lane_line(x) for x in rows]
     else:
