@@ -1,6 +1,6 @@
 # pai release notes
 
-## Unreleased
+## 1.1.2 (released 2027-01-01; tag v1.1.2)
 
 The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands. It does not refuse
 less: replayed through the guard with each lane's own settings, 232 commands that the
