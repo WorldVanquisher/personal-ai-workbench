@@ -76,6 +76,28 @@ class ListsAndComments(unittest.TestCase):
                 self.assertEqual(p.returncode, rc, p.stderr)
 
 
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class FilesReadWithoutHistory(unittest.TestCase):
+    """FirstAsIn111 needs commit 446fd95 and skips without it (a `git archive` copy, the release bundle). This one does
+    not: the thirteenth script, the one 1.1.1 reads, must still be refused when twelve scripts found only since PAIR40
+    (after `timeout 1`) come first. It turns red when the 1.1.1 pass (_as_in_1_1_1) no longer turns those readings off."""
+
+    def test_more_scripts_found_do_not_use_up_the_files_read(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            subprocess.run(["git", "init", "-q", t], check=True)
+            names = ["s%d.sh" % k for k in range(guard.SCRIPT_FILES_MAX)]
+            for n in names:
+                with open(os.path.join(t, n), "w") as f:
+                    f.write("echo ok\n")
+            with open(os.path.join(t, "evil.sh"), "w") as f:
+                f.write("pkill -f pai-test-nothing\n")
+            cmd = "; ".join("timeout 1 bash %s" % n for n in names) + "; bash evil.sh"
+            rc, err = _hook(guard.__file__, cmd, t, "--strict-destructive")
+            self.assertEqual(rc, 2, err)
+            self.assertIn("evil.sh", err)
+
+
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "git or bash is not installed")
 class FirstAsIn111(unittest.TestCase):
     @classmethod

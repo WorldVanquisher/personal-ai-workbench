@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands that bash would run
-dangerously. It does not refuse less: replayed through the guard with each lane's own settings, 232 commands that the
+The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands. It does not refuse
+less: replayed through the guard with each lane's own settings, 232 commands that the
 guard refused in real lanes are refused 194 times by 1.1.1 and 195 times by this version, and each of the 194 is
-refused here with 1.1.1's reason. The one more is a write after `. $W/env.sh` (see below).
+refused here with 1.1.1's reason. The one more is a write to a relative path after `. $W/env.sh` (see below): an ordinary
+write the guard can no longer place, not a dangerous one.
 
 - How: the hook first runs all the checks of 1.1.1 exactly as 1.1.1 runs them; only when they allow are the checks
   run once more with the readings added since, which can then only add a refusal.
@@ -22,8 +23,8 @@ refused here with 1.1.1's reason. The one more is a write after `. $W/env.sh` (s
   instead of stopping with a traceback.
 
 Known limits (allowed, as in 1.1.0 and 1.1.1): a write through a variable whose value the guard cannot see
-(`echo x > $W/f`) when no task paths are set, also after `. file`; under `pai run`, `git log --format=... | sh` and
-`$(git log ...)`, whose output bash runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what
+(`echo x > $W/f`) when no task paths are set, also after `. file`; `$(git log ...)` and, under `pai run`,
+`git log --format=... | sh`, whose output bash runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what
 `python3 x.py`, `node x.js`, make or any other program that is not a shell does; when no task paths are set, a script
 that the same command writes and then runs (`printf pkill > o; sh o`); and a script started through `coproc`,
 `exec -a x`, `env -u X`, `setsid`, `stdbuf` or `ionice`.
