@@ -967,10 +967,8 @@ class Headless(L2Fixture):
         while time.time() < deadline and not self.calls():
             time.sleep(0.05)
         self.assertTrue(self.calls(), "claude did not start")
-        started = time.time()
         p.send_signal(signal.SIGTERM)
-        p.wait(timeout=15)
-        self.assertLess(time.time() - started, 60)
+        p.wait(timeout=15)  # raises (a failure) when the command does not end within 15 s of SIGTERM
         self.assertFalse(round_headless.running(self.lane()))
         h = self.lane()["headless"]
         self.assertEqual((h["unknown_cost_runs"], p.returncode), (1, 1))
@@ -1195,7 +1193,7 @@ class Headless(L2Fixture):
             if seen is not None:
                 seen.append(p)
             deadline = time.time() + 120
-            while time.time() < deadline and not os.path.exists(marker + ".ready"):
+            while time.time() < deadline and p.poll() is None and not os.path.exists(marker + ".ready"):  # a command that died has no ready file to wait for
                 time.sleep(0.02)
             return p
         return popen
