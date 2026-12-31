@@ -36,7 +36,9 @@ of them would also stop ordinary work:
   - a symbolic link made earlier in the same command line (`ln -sfn /elsewhere wt/l && rm -rf wt/l/x`): the link does
     not exist yet when the command is checked, so the target still resolves inside the lane.
 Scripts (PAIR24): a file that the same command writes with a here-document and then runs with a shell, and an existing untracked
-file of the lane's own places that a shell runs, are read like typed commands (_written_scripts, check_existing_scripts). Still
+file of the lane's own places that a shell runs, are read like typed commands: the git rules, where it writes and, with --strict-destructive, what it deletes and kills
+(_written_scripts, check_written_scripts_extra, check_existing_scripts). Relative paths are read from the hook's cwd, a `cd` that the
+script does is followed inside the script only. Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
@@ -1070,6 +1072,28 @@ def _written_scripts(command, via, scratch=None):
     return None
 
 
+def check_written_scripts_extra(command, extra, via=0):
+    """H1. The rules that are not git rules (where a command writes, what it deletes and kills) for a script that COMMAND
+    writes with a here-document and runs with a shell. EXTRA is a function: text -> reason or None. Same reading as
+    _written_scripts: a comment line is not a command, a long script is not read."""
+    if via >= SCRIPT_DEPTH or "<<" not in command:
+        return None
+    files = _heredoc_files(command)
+    if not files:
+        return None
+    for word in _runs_of_scripts(command):
+        body = files.get(os.path.normpath(word))
+        if body is None:
+            continue
+        body = _script_text(body)
+        if body.count("\n") >= SCRIPT_MAX_LINES:
+            continue
+        reason = extra(body)
+        if reason:
+            return "the script %s (written by this command and run by it) has a command that is refused: %s" % (word, reason)
+    return None
+
+
 def _script_reason(word, body, reason, how):
     line = _first_refused_line(body, lambda ln: check_command(ln, depth=1), skip_apply="`git apply`" not in reason)
     return "the script %s (%s) has a command that is refused%s: %s" % (
@@ -1091,11 +1115,12 @@ def _is_tracked(path):
 SCRIPT_FILES_MAX = 12  # distinct files read for one command: a script that runs itself or a ring of scripts costs one read each
 
 
-def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None):
+def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None, extra=None):
     """G2. A shell in COMMAND runs a file that already exists: read it when it is a regular file (not a link) of at most
     SCRIPT_MAX_BYTES, inside one of PLACES (the worktree and the lane's own folders), not tracked by git (a tracked script,
     such as a test helper, is the repository's own and may use git in a scratch repository), and check what is in it like a
-    typed command. Whatever cannot be read, or told, is not looked at (as before). Returns a reason or None."""
+    typed command; EXTRA (text -> reason or None) adds the rules that are not git rules (see hook_main). Whatever cannot be
+    read, or told, is not looked at (as before). Returns a reason or None."""
     if via >= SCRIPT_DEPTH:
         return None
     seen = set() if seen is None else seen
@@ -1125,7 +1150,8 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None)
         if text.count("\n") >= SCRIPT_MAX_LINES:
             continue
         reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
-                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen))
+                  or (extra(text) if extra else None)
+                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, extra))
         if reason:
             return _script_reason(word, text, reason, "already on disk and run by this command")
     return None
@@ -2453,9 +2479,15 @@ def hook_main(mode, argv):
         reason = check_command(command, apply_ok=scratch(command), scratch=scratch) or check_write_targets(
             command, root, allowed, cwd)
         lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
+        strict = "--strict-destructive" in argv
+
+        def script_rules(text):  # H1: a script is read with the rules of a typed command, not only the git rules
+            return check_write_targets(text, root, allowed, cwd) or (check_destructive(text, root, lane_dirs, cwd) if strict else None)
         if not reason:
-            reason = check_existing_scripts(command, cwd, [root] + lane_dirs, scratch=scratch)
-        if not reason and "--strict-destructive" in argv:
+            reason = check_written_scripts_extra(command, script_rules)
+        if not reason:
+            reason = check_existing_scripts(command, cwd, [root] + lane_dirs, scratch=scratch, extra=script_rules)
+        if not reason and strict:
             reason = check_destructive(command, root, lane_dirs, cwd)
     else:
         path = tin.get("file_path") or tin.get("notebook_path") or tin.get("path")
