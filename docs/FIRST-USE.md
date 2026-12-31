@@ -163,7 +163,8 @@ missing.
   ```
 
 - **A folder of files that is not a Git repository yet** (a static site, a Go or JavaScript
-  project, scripts): run `git init`, then `git add -A` and `git commit` yourself first. If you let
+  project, scripts): run `git init` yourself, then write a `.gitignore` (secrets such as `.env`, `node_modules/`, build
+  output), look at `git status`, `git add` only what you want to keep, and `git commit`. If you let
   `pai init` create the repository instead, its first commit holds only its own starting files
   (`AGENTS.md`, `CLAUDE.md`, `.env.example`, `.gitignore`), and the agent's worktree is made from
   that commit, so it would not contain your files. pai needs neither Python nor tests in your
@@ -313,7 +314,8 @@ strictest command your project has, for example `test=make build`, `test=npm run
 the words you give as a program with arguments, **not** as a shell line: `pai init` accepts
 `test=make build && sh -n x.sh` without a warning, but stores `&&` as one more argument of `make`.
 For two commands or a pipe, wrap them: `--check "test=sh -c 'make build && sh -n scripts/deploy.sh'"`.
-`--check -` (none) leaves `pai pr` BLOCKED. The `Tests:` line that `pai init` writes into
+Answering `-` (none) at the `Review check` question, or giving no check, leaves `pai pr` BLOCKED;
+`--check -` on the command line is not accepted (`pai init` answers "a review check looks like NAME=COMMAND"). The `Tests:` line that `pai init` writes into
 `AGENTS.md` and the sentence under it ("A change is done when its tests pass") then say "tests"
 for a check that is not one: edit that line to name your command; `AGENTS.md` is yours.
 
