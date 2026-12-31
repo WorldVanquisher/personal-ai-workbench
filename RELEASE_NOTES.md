@@ -25,7 +25,7 @@ one worker, the guard reads scripts with the rules of typed commands, and a lane
   `bin/pai install`), says an empty folder is enough for a first try, that git needs a name and email, that `pai doctor`
   lists a missing `claude` under ESSENTIAL after `pai init`, and that `pai pr plan` is expected to end with BLOCKED lines
   in a practice folder. The first `pai run` examples use `--workers 1`. A test keeps the two QUICKSTART files in step,
-  including the `pai` commands written inline.
+  including the `pai` commands written inline. It also says that you, not the worker, commit the first task's work.
 
 ### Fixed
 
@@ -35,6 +35,21 @@ one worker, the guard reads scripts with the rules of typed commands, and a lane
 - In a round where a lane ran headless, `pai round pause`, `resume`, `status --json` (`resume_plan`) and `brief` print
   `pai round launch LANE --headless --detach --write` for a lane that never started, not the window launch with
   `--paste-prompt`.
+- The guard no longer refuses a command or a script because of words in a `#` comment: `ls # done; pkill x` and a
+  `#!/bin/bash` first line are read as comments. A quote inside `${...}` or backquotes starts a new quote context, so
+  `echo "${x:-"a # b"}"; pkill foo` is still refused, and a script's text joins `\`-continued lines before comments are
+  removed, as a typed command does.
+- `pai task new` no longer stops with a traceback when a note beside the new one cannot be read.
+- `pai round new`: when the core configuration cannot be written, the `pai init ...` line it prints now runs
+  (`pai --config PATH init ...`, every word quoted).
+- `pai round review`: the hint for a lane without `DONE` names `--max-budget-usd`; in a `LANES.toml` round the `--spec`
+  refusal names the lane's own prompt file.
+- `pai round prplan` reads the `NEXT-PR.md` a headless lane hands in beside `DONE`.
+- The rules page no longer shows a `pai round answer ... --choice` command, which does not exist, for a lane stopped at a
+  dialog.
+- `pai round launch --stop-at-5h 92%` (and `--stop-at-week`) accept the percent sign.
+- `pai round next` on a lane that has no `RESTART.md` says to launch it.
+- `ROUND.md` and `ROUND.zh-CN.md` list every `pai round new` option, give a `web` synopsis and match the commands.
 
 ### Tests and CI
 
