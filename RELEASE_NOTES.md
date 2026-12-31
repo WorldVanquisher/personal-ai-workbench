@@ -2,24 +2,32 @@
 
 ## Unreleased
 
-Fewer refusals of ordinary lane work by the guard, and four holes closed. A command the guard refused before is
-allowed only when bash does not run its refused part (a comment), or when that part is now known to be harmless (a
-delete inside the lane's folders, a git command that only lists).
+Fewer refusals of ordinary lane work by the guard, and more holes closed. Only two kinds of command that 1.1.1
+refused are allowed now; everything else 1.1.1 refused is still refused.
 
-- A typed command with no quotes, backslashes, substitutions, here-documents, brackets or braces (for example
-  `make test # then git push`) is now read without its comment, because bash does not run a comment. Any other command
-  is still read whole, comment included, as before.
-- A delete through a variable set earlier in the same command to a literal path (`W=/path/to/work; rm -rf $W/orig`) is
-  now allowed when that path is inside the lane's folders. A variable set to a relative path (`F=src/x.py`) now counts
-  for writes and deletes as if the path were written out.
-- `git tag`, `git branch`, `git stash list`/`show` and `git remote`/`-v`/`get-url` are allowed when they only list.
-- Closed: lines after a `<<` inside arithmetic (`x=$((1<<y))`) are now checked. So are pkill, `tmux kill-server` and
-  `kill $PID` after a here-document with a delimiter such as `E-1`, and scripts run as `timeout 5 bash f.sh` or
-  `nice -n 10 bash f.sh`. A variable is no longer taken as known after `. file`, `source file` or `eval`, which can
-  change it; this is for deletes only: a write through a variable whose value the guard cannot see
-  (`echo x > $W/f`) is still not refused, as before.
+- Newly allowed: a typed command with no quotes, backslashes, substitutions, here-documents, brackets, braces or `!`
+  (for example `make test # then git push`) is read without its comments, because bash does not run a comment. Any
+  other command, and every script, is still read whole, comment included.
+- Newly allowed: `git tag`, `git branch`, `git stash list`/`show` and `git remote`/`-v`/`get-url` in their list forms,
+  only when the whole command has no `$`, no backquote and no `<(`/`>(`, sets no `GIT_*` variable, git is the first
+  word of its command, and its output goes nowhere but a file or `head`, `tail`, `grep`, `sort`, `uniq`, `wc`, `cut`,
+  `tr`, `column`, `nl` or `cat` (for example `git tag | tail -3`). Any other git command is judged as in 1.1.1.
+- Unchanged from 1.1.1: a delete or kill target must be a literal path; a variable is not read for it
+  (`W=/path/to/work; rm -rf $W/orig` is still refused). A write through a relative value (`F=src/x.py; echo > $F`)
+  is judged as in 1.1.1.
+- Closed (only more refusals): lines after a `<<` that bash does not read as a here-document are now checked: in
+  arithmetic (`x=$((1<<y))`, nested ones too), in an array subscript (`a[1<<y]=2`), inside quotes, after a backslash
+  or in a comment. So are pkill, `tmux kill-server` and `kill $PID` after a here-document with a delimiter such as
+  `E-1`; scripts run as `timeout 5 bash f.sh`, `nice -n 10 bash f.sh`, `time -p bash f.sh`, `if bash f.sh; then`,
+  `{ bash f.sh; }` or `! bash f.sh`; and, with task paths set, a write after `. file`, `source file` or `eval`, which
+  can change a variable (it is checked once more as if the variables were unknown).
 - `pai run --dry-run` next to a task note that is not UTF-8 now names that note ("cannot be read: fix or move it")
   instead of stopping with a traceback.
+
+Known limits (allowed, as in 1.1.1): a write through a variable whose value the guard cannot see (`echo x > $W/f`)
+when no task paths are set, also after `. file`; `git log --format=... | sh` and `$(git log ...)`, whose output bash
+runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what `python3 x.py`, `node x.js`, make or any
+other program that is not a shell does.
 
 ## 1.1.1 (released 2026-12-31; tag v1.1.1)
 
