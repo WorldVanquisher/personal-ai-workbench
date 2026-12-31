@@ -32,7 +32,8 @@ class ReleaseVersion(unittest.TestCase):
         self.assertGreater(seen, 40)  # the patterns still find the install lines
 
     def test_release_notes_open_with_the_current_version(self):
-        first = re.search(r"^## (\S+)", read("RELEASE_NOTES.md"), re.M).group(1)
+        # PAIR40: changes not released yet go under `## Unreleased` above it
+        first = re.search(r"^## (?!Unreleased$)(\S+)", read("RELEASE_NOTES.md"), re.M).group(1)
         self.assertEqual(first, version())
 
 

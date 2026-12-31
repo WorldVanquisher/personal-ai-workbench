@@ -4,5 +4,5 @@ Standard library only. It reads only explicitly registered files, never scans a
 vault or home directory, makes no network or model call and runs no commands.
 """
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 __license__ = "MIT"

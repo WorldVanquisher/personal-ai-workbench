@@ -152,6 +152,21 @@ class Task:
         self.reload()
 
 
+def readable_tasks(folder):
+    """PAIR40: (the task notes of FOLDER that can be read, [(file name, why not)] for the others: not UTF-8, a folder named
+    x.md), as `pai task list` reads them; for `pai run`, which stopped with a traceback on such a note."""
+    ts, bad = [], []
+    for fn in sorted(os.listdir(folder)):
+        if fn.endswith(".md") and not fn.startswith(("_", ".")):
+            try:
+                ts.append(Task(os.path.join(folder, fn)))
+            except UnicodeDecodeError:
+                bad.append((fn, "not UTF-8 text"))
+            except (OSError, ValueError) as e:
+                bad.append((fn, e.strerror if isinstance(e, OSError) and e.strerror else str(e)))
+    return ts, bad
+
+
 def load_tasks(folder):
     tasks = []
     for fn in sorted(os.listdir(folder)):

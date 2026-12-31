@@ -45,7 +45,11 @@ script does is followed inside the script only. A file run as `./F` whose `#!` l
 and the 1.1.1 checks only when those allow, so 1.1.1 refuses everything 1.1.0 refused (swarm/tests/test_guard_vs_110.py and
 test_guard_vs_110_random.py check it against 1.1.0's verdicts). The 1.1.1 checks also read the command without its `#` lines
 and a script with a `#` line kept after a backslash, and a backslash after a comment not joining (_script_text_v111), and
-once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). Still
+once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). PAIR44: nothing is cut from a typed command
+(its comments are read, as in 1.1.0 and 1.1.1) and no list form of git tag/branch/stash/remote is read-only. The command
+is read once more as bash reads its here-documents (_bash_view: `<<` in arithmetic is a shift, a delimiter is a whole
+word), which only refuses more; a write after `.`, `source` or `eval` is checked once more without the variables (only
+refuses more); deletes read no variable, as in 1.1.1. Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
@@ -401,7 +405,8 @@ def scratch_applies(command, root, allowed, cwd):
     """The set of `git apply` argument tuples (the words after `git`) that the command runs only in a scratch copy: see above."""
     if "`" in command or GIT_ASSIGN_RE.search(command) or any(k in os.environ for k in GIT_REPO_ENV):
         return set()
-    resolved = resolve_variables(command, cwd or root)
+    resolved = (command if may_reset_variables(command) and not _EXACT_V111[0]  # PAIR40 H5
+                else resolve_variables(command, cwd or root))
     text = _strip_heredocs(resolved) if resolved is command else resolved
     lex = shlex.shlex(FD_REDIRECT_RE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -750,6 +755,26 @@ def _whole_word_delimiters():
         _HEREDOC_START[0] = before
 
 
+# PAIR44: hook_main runs the checks of 1.1.1 first exactly as 1.1.1 ran them, inside _as_in_1_1_1(): the readings added
+# since (PAIR40 H4, H5, H1/H3 and PAIR42: more scripts found after timeout, nice, time -p, env -i, if, {, !; writes after
+# `.`/`source`/`eval` read once more without the variables; here-documents read once more as bash reads them) are off in
+# there, so what 1.1.1 refused is refused with 1.1.1's reason, and no reading added since can use up a limit (the files
+# read per command, SCRIPT_FILES_MAX) or change a value (the `git apply` runs trusted to a scratch copy) that 1.1.1's
+# checks rely on. Only when those allow are the checks run again with the added readings on (the default), which can
+# then only refuse more.
+_EXACT_V111 = [False]
+
+
+@contextlib.contextmanager
+def _as_in_1_1_1():
+    before = _EXACT_V111[0]
+    _EXACT_V111[0] = True
+    try:
+        yield
+    finally:
+        _EXACT_V111[0] = before
+
+
 def _odd_delimiter(command):
     """True when a here-document delimiter is read differently by the two: a word goes on after it (`<<E-1`)."""
     return any(HEREDOC_START_V110.match(command, m.start()) and not HEREDOC_START_WORD.match(command, m.start())
@@ -968,6 +993,7 @@ SCRIPT_MAX_LINES = 300  # check_command is quadratic in the lines of a text (800
 SCRIPT_DEPTH = 3
 _RUN_PREFIX = {"exec", "command", "time", "nohup", "builtin", "env", "nice"}
 _SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
+_STILL_START = {"if", "then", "else", "elif", "while", "until", "do", "{", "!"}
 
 
 def _runs_of_scripts(command):
@@ -990,7 +1016,22 @@ def _runs_of_scripts(command):
         if not start:
             k += 1
             continue
+        if _EXACT_V111[0]:  # PAIR44: as 1.1.1 found them
+            pass
+        elif os.path.basename(raw) in ("timeout", "nice"):  # PAIR40 H4: their options and timeout's duration
+            k += 1
+            while k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
+                k += 2 if toks[k] in ("-n", "--adjustment", "-s", "--signal", "-k", "--kill-after") else 1
+            if os.path.basename(raw) == "timeout" and k < len(toks) and not _is_op(toks[k]):
+                k += 1
+            continue
         if VAR_ASSIGN_RE.match(raw) or os.path.basename(raw) in _RUN_PREFIX:
+            k += 1
+            # PAIR42: and their options (`time -p bash f`, `command -p sh f`, `env -i bash f`), which only reads more
+            while not _EXACT_V111[0] and os.path.basename(raw) in _RUN_PREFIX and k < len(toks) and toks[k].startswith("-") and not _is_op(toks[k]):
+                k += 1
+            continue
+        if raw in _STILL_START and not _EXACT_V111[0]:  # PAIR42: `if bash f; then`, `{ bash f; }`, `! bash f`: the next word is a command too
             k += 1
             continue
         start = False
@@ -1100,6 +1141,120 @@ def _script_text_v111(body):
             out.append(ln)
         else:
             joined = False
+    return "\n".join(out)
+
+
+# PAIR40 (H1, H3): the text as bash reads its here-documents, for one more reading that only adds refusals. `<<` inside
+# arithmetic (`$((1<<y))`, `(( a << b ))`, `$[1<<y]`, nested `$(( ((1)) << y ))`) is a shift, not a here-document; a
+# here-document's delimiter is its whole word (`<<E-1` ends at the line `E-1`, quotes and backslashes removed; `<<-` also
+# strips leading tabs). Each body is dropped and its `<<WORD` becomes `</dev/null`. PAIR40 review: a `<` inside quotes
+# (`let 'x=1<<y'`, `echo "a<<y"`, ANSI-C quotes), after a backslash (`a\<<y`) or in a comment (`ls # <<y`) does not open a
+# here-document either (_mask_quoted); bash runs the lines after it, which 1.1.0 and 1.1.1 did not read. Both maskings
+# only ever let fewer `<<` open a here-document, so this reading can only see more lines than the others, never fewer.
+_HEREDOC_OPEN_BASH = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\])+)")
+
+
+_SUBSCRIPT_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\[")
+
+
+def _mask_arith(text):
+    """TEXT with each `<<` inside `$((...))`, `((...))`, `$[...]` or an array subscript `a[...]` (PAIR42: `a[1<<y]=2`)
+    (matched by depth, so nesting is fine) made `*`."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        sub = _SUBSCRIPT_RE.match(text, i)
+        if sub and "]" not in text[sub.end():].split("\n", 1)[0]:
+            sub = None  # no `]` on its line: not a subscript this reading is sure of
+        if sub:  # the name and its `[`: the subscript is read like `$[`
+            out.append(text[i:sub.end() - 1])
+            i = sub.end() - 1
+        sq = text.startswith("$[", i) or bool(sub)
+        if sq or text.startswith("$((", i) or (text.startswith("((", i) and not (
+                i and (text[i - 1] == "$" or text[i - 1].isalnum() or text[i - 1] == "_"))):
+            j = i + (1 if sub else 2 if sq or text[i] == "(" else 3)
+            o, c, depth = ("[", "]", 1) if sq else ("(", ")", 2)
+            out.append(text[i:j])
+            while j < n and depth:
+                if text.startswith("<<", j):
+                    out.append("*")
+                    j += 2
+                    continue
+                depth += (text[j] == o) - (text[j] == c)
+                out.append(text[j])
+                j += 1
+            i = j
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _mask_quoted(ln, stack):
+    """LN with each `<` that bash reads as a plain character made `_`: inside single, ANSI-C or double quotes (but not
+    inside a `$(...)` or backquotes within the double quotes, where a here-document is real), after a backslash, or in a
+    comment. STACK is the quoting still open from the lines before (changed in place). Unsure cases mask more: safe here."""
+    out, i, n = list(ln), 0, len(ln)
+    while i < n:
+        top, ch = (stack[-1] if stack else None), ln[i]
+        if top in (None, "(", "`"):
+            if ch == "\\":
+                if i + 1 < n and ln[i + 1] == "<":
+                    out[i + 1] = "_"
+                i += 2
+                continue
+            if ch == "'":
+                stack.append("c'" if i and ln[i - 1] == "$" else "'")
+            elif ch == '"':
+                stack.append('"')
+            elif ch == "#" and (i == 0 or ln[i - 1] in " \t;&|()<>"):
+                out[i:] = [("_" if x == "<" else x) for x in ln[i:]]
+                break
+            elif top == "(" and ch in "()":
+                if ch == "(":
+                    stack.append("(")
+                else:
+                    stack.pop()
+            elif top == "`" and ch == "`":
+                stack.pop()
+        elif top == "'":
+            if ch == "'":
+                stack.pop()
+            elif ch == "<":
+                out[i] = "_"
+        else:  # '"' or ANSI-C ("c'"): a backslash takes the next character
+            if ch == "\\":
+                if i + 1 < n and ln[i + 1] == "<":
+                    out[i + 1] = "_"
+                i += 2
+                continue
+            if ch == ("'" if top == "c'" else '"'):
+                stack.pop()
+            elif top == '"' and ln.startswith("$(", i):
+                stack.append("(")
+                i += 2
+                continue
+            elif top == '"' and ch == "`":
+                stack.append("`")
+            elif ch == "<":
+                out[i] = "_"
+        i += 1
+    return "".join(out)
+
+
+def _bash_view(text):
+    text = _mask_arith(text)
+    out, pending, stack = [], [], []
+    for ln in text.split("\n"):
+        if pending:
+            strip, word = pending[0]
+            if (ln.lstrip("\t") if strip else ln) == word:
+                pending.pop(0)
+            continue
+
+        def opener(m):
+            pending.append((m.group(1) == "-", re.sub(r"['\"\\]", "", m.group(2))))
+            return "</dev/null"
+        out.append(_HEREDOC_OPEN_BASH.sub(opener, _mask_quoted(ln, stack)))
     return "\n".join(out)
 
 
@@ -1761,6 +1916,18 @@ def _assigned_values(scan, text, cwd=None):
     return out
 
 
+# PAIR40 (H5, 1.1.0 too): a file read in with `.`/`source`, or text run by `eval`, can set any variable again
+# (`W=/lane; . ./env.sh; echo x > $W/f` with `W=/etc` in env.sh). resolve_variables still replaces the variables (so what
+# they name is refused as before), but a command that may_reset_variables is also checked without them: a resolved
+# variable may then only refuse more (check_write_targets, scratch_applies). PAIR42: deletes read no variable at all.
+SOURCES_RE = re.compile(r"(?:^|[;&|(\n{`]|\$\(|\b(?:then|do|else|elif|if|while|until)\b)\s*(?:!\s*)?"
+                        r"(?:(?:builtin|command|exec|time|nice|nohup)(?:\s+-\S+)*\s+)*(?:source|eval|\.)(?=\s|$)")
+
+
+def may_reset_variables(command):
+    return any(SOURCES_RE.search(t) for t in (command, re.sub(r"[\\'\"]", "", command)))
+
+
 IFS_SET_RE = re.compile(r"(?<![\w$-])IFS(?![A-Za-z0-9_])|\b(?:declare|typeset|local|export|readonly)\s+(?:-\w+\s+)*\$|\bprintf\s+-v\s+\$")
 
 
@@ -2091,6 +2258,13 @@ def check_write_targets(command, root, allowed, cwd):
     when given; temporary folders are always fine), else a reason."""
     command = _join_continuations(command)
     resolved = resolve_variables(command, cwd or root)
+    reason = _check_write_targets(command, resolved, root, allowed, cwd)
+    if not reason and resolved is not command and may_reset_variables(command) and not _EXACT_V111[0]:
+        reason = _check_write_targets(command, command, root, allowed, cwd)  # PAIR40 H5: the values may not hold
+    return reason
+
+
+def _check_write_targets(command, resolved, root, allowed, cwd):
     targets = write_targets(resolved, _stripped=resolved is not command)
     if targets is None:
         return "cannot parse this command to check where it writes" if allowed else None
@@ -2553,6 +2727,8 @@ def check_destructive(command, root, lane_dirs, cwd, tmpdir=None):
     priv = private_tmp(None, tops) if tmpdir is None else (private_tmp({"TMPDIR": tmpdir}, tops) if tmpdir else None)
     if priv:
         dirs.append(priv)
+    # PAIR42: as in 1.1.1, a delete or kill target must be a literal path; no variable is read for it (the PAIR40 reading
+    # of "certain" variables took values bash does not hold: after `&&` at a line end, in a comment, after `. file`).
     return check_destructive_lane(command, _Lane(root, dirs, cwd))
 
 
@@ -2585,8 +2761,16 @@ class _BashContext:
         return lambda: scratch_applies(body, self.root, self.allowed, self.cwd)
 
     def write_kill_rules(self, text):
-        return check_write_targets(text, self.root, self.allowed, self.cwd) or (
+        reason = check_write_targets(text, self.root, self.allowed, self.cwd) or (
             check_destructive(text, self.root, self.lane_dirs, self.cwd) if self.strict else None)
+        if not reason and "<<" in text and not _EXACT_V111[0]:  # PAIR40 H1, H3: once more as bash reads its
+            view = _bash_view(text)  # here-documents (only refuses more)
+            if view != text:
+                reason = check_write_targets(view, self.root, self.allowed, self.cwd) or (
+                    check_destructive(view, self.root, self.lane_dirs, self.cwd) if self.strict else None)
+                if reason and reason.startswith(CANNOT_PARSE):
+                    reason = None  # the view is an extra reading: what it cannot parse was read by the others
+        return reason
 
     def script_rules(self, text, whole=None):
         """H1: a script is read with the rules of a typed command, not only the git rules: where it writes and, with
@@ -2664,8 +2848,22 @@ def hook_main(mode, argv):
         ctx = _BashContext(root, allowed, cwd, lane_dirs, "--strict-destructive" in argv)
         command = _join_continuations(raw)  # what the shell reads: every check sees the joined lines
         # PAIR39: the checks of 1.1.0, on the text 1.1.0 read; what they refuse is refused. Nothing is cut from the command.
-        # The checks 1.1.1 adds run only when those allow, so they can only refuse more.
-        reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+        # The checks 1.1.1 adds run only when those allow, so they can only refuse more. PAIR44: all of it first exactly as
+        # in 1.1.1 (_as_in_1_1_1), then, only when 1.1.1 allows, once more with the readings added since.
+        with _as_in_1_1_1():
+            reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+            if not reason and "<<" in raw and _odd_delimiter(raw):
+                with _whole_word_delimiters():  # as in 1.1.1: `<<E-1` once more, with E-1 as the delimiter
+                    whole = _join_continuations(raw)
+                    reason = _checks_v110(whole, ctx) or _checks_v111(raw, whole, ctx)
+        if not reason:
+            reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+        if not reason and "<<" in raw:  # PAIR40 H1, H3: once more as bash reads its here-documents (only refuses more)
+            view = _join_continuations(_bash_view(raw))
+            if view != command:
+                reason = _checks_v110(view, ctx)
+                if reason and reason.startswith(CANNOT_PARSE):
+                    reason = None  # the view is an extra reading: what it cannot parse was read by the others
         if not reason and "<<" in raw and _odd_delimiter(raw):
             with _whole_word_delimiters():  # `<<E-1`: once more, with E-1 as the delimiter the shell reads
                 command = _join_continuations(raw)

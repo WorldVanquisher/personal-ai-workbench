@@ -10,7 +10,10 @@ a script on disk run by bash, a file run directly) with the verdict of 1.1.0's g
 every case 1.1.0 refused is still refused (also the cases whose danger is only in a real comment: the words of a comment
 are read, as in 1.1.0), and that bash itself, with harmless stand-ins for git, pkill and kill and a scratch file for
 /etc/hosts, does not run the refused part of any case the guard allows. test_guard_vs_110_random.py makes the same
-comparison on a seeded corpus of a few thousand cases."""
+comparison on a seeded corpus of a few thousand cases.
+
+PAIR40: the table also has the verdict of 1.1.1 (v111, recorded the same way with the guard of the 1.1.1 commit).
+PAIR44: every case that 1.1.0 or 1.1.1 refused is refused, with no exceptions."""
 import json
 import os
 import shutil
@@ -105,14 +108,20 @@ class GuardVs110(unittest.TestCase):
                      "p02-js-arrow", "c07-assoc-subscript-hides-push", "d07-assoc-subscript-hides-pkill"):
             self.assertIn(must, ids)
 
-    def test_nothing_that_1_1_0_refused_is_let_through(self):
+    def test_nothing_that_1_1_0_or_1_1_1_refused_is_let_through(self):
         for c in CASES:
             with self.subTest(c["id"]):
                 now = self.verdict(c)
-                if c["v110"] == "refuse":
-                    self.assertEqual(now, "refuse", "1.1.0 refused this: %r" % c["text"])
+                if "refuse" in (c["v110"], c["v111"]):
+                    self.assertEqual(now, "refuse", "1.1.0 or 1.1.1 refused this: %r" % c["text"])
                 if c["expect"]:
                     self.assertEqual(now, c["expect"], repr(c["text"]))
+
+    def test_the_table_has_the_1_1_1_column(self):
+        for c in CASES:
+            self.assertIn(c["v111"], ("allow", "refuse"), c["id"])
+            if c["v110"] == "refuse":
+                self.assertEqual(c["v111"], "refuse", c["id"])  # 1.1.1 only refuses more
 
     def test_the_comment_cases_are_refused_as_in_1_1_0(self):
         """The danger is only in a real comment and 1.1.0 refused it: refused (the words of a comment are read)."""

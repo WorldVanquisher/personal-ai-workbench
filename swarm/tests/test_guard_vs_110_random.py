@@ -4,7 +4,8 @@ The cases (guard_v110_corpus.cases(): ordinary script lines with comments and ap
 outside review found in the comment cutting that 1.1.1 had for a while, each with a refused payload, as a typed command,
 as a script written by a here-document and as a script on disk) are made from a fixed seed; the verdicts of `git archive
 v1.1.0`'s swarm/guard.py on them are recorded in fixtures/guard_vs_110_random.json (see guard_v110_corpus for how to record
-them again). This guard runs in-process on every case; the run takes a few seconds."""
+them again). This guard runs in-process on every case; the run takes a few seconds. PAIR44: no exceptions, every case 1.1.0
+refused is refused."""
 import json
 import os
 import shutil

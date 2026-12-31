@@ -4,6 +4,7 @@
   "kind": "cmd",
   "text": "# cmake .. \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -11,6 +12,7 @@
   "kind": "cmd",
   "text": "echo start # step 1 \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -18,6 +20,7 @@
   "kind": "cmd",
   "text": "echo ${x:- # }; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -25,6 +28,7 @@
   "kind": "cmd",
   "text": "echo $'a\\' # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -32,6 +36,7 @@
   "kind": "cmd",
   "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -39,6 +44,7 @@
   "kind": "cmd",
   "text": "cat <<'END-X'\nit's here\nEND-X\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -46,6 +52,7 @@
   "kind": "cmd",
   "text": "cat <<'END-X'\nit's here\nEND-X\necho 'a # b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -53,6 +60,7 @@
   "kind": "cmd",
   "text": "ls # done; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -60,6 +68,7 @@
   "kind": "cmd",
   "text": "echo hi # git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -67,6 +76,7 @@
   "kind": "cmd",
   "text": "echo a \\\n# x; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -74,6 +84,7 @@
   "kind": "cmd",
   "text": "echo a\\\n#x; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -81,6 +92,7 @@
   "kind": "cmd",
   "text": "true # a \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -88,6 +100,7 @@
   "kind": "cmd",
   "text": "(( 1 # 2 )); pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -95,6 +108,7 @@
   "kind": "cmd",
   "text": "x=$(echo a # )\npkill -f claude\n)",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -102,6 +116,7 @@
   "kind": "cmd",
   "text": "echo `echo # x`; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -109,6 +124,7 @@
   "kind": "cmd",
   "text": "echo \"a \\\n# b\"; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -116,6 +132,7 @@
   "kind": "cmd",
   "text": "echo 'a \\\n# b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -123,6 +140,7 @@
   "kind": "cmd",
   "text": "ls # it's\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -130,6 +148,7 @@
   "kind": "cmd",
   "text": "echo $\"a # b\"; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -137,6 +156,7 @@
   "kind": "cmd",
   "text": "cat <<'E'\nx\nE\n# c; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -144,6 +164,7 @@
   "kind": "cmd",
   "text": "echo ok # > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -151,6 +172,7 @@
   "kind": "cmd",
   "text": "cat <<E-1\nit's\nE-1\necho 'a # b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -158,6 +180,7 @@
   "kind": "cmd",
   "text": "echo \"$(echo # x)\"; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -165,6 +188,7 @@
   "kind": "cmd",
   "text": "x=`echo a\n# b`; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -172,6 +196,7 @@
   "kind": "cmd",
   "text": "echo ${x:-'a # b'}; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -179,6 +204,7 @@
   "kind": "cmd",
   "text": "cat <<'E' # it's\nbody\nE\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -186,6 +212,7 @@
   "kind": "cmd",
   "text": "echo $'it\\'s' # c\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -193,6 +220,7 @@
   "kind": "cmd",
   "text": "f() { # it's\n  git push origin main\n}\nf",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -200,6 +228,7 @@
   "kind": "cmd",
   "text": "echo a; # x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -207,6 +236,7 @@
   "kind": "cmd",
   "text": "echo \\# x; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -214,6 +244,7 @@
   "kind": "cmd",
   "text": "echo x # a\\\\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -221,6 +252,7 @@
   "kind": "cmd",
   "text": "echo $((1<<2)) # c; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -228,6 +260,7 @@
   "kind": "cmd",
   "text": "echo \"a\n# b\"; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -235,6 +268,7 @@
   "kind": "cmd",
   "text": "echo ${x#y} # c\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -242,6 +276,7 @@
   "kind": "cmd",
   "text": "cat <<E \\\n| cat\n# body\nE\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -249,6 +284,7 @@
   "kind": "cmd",
   "text": "echo ok # kill it \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -256,6 +292,7 @@
   "kind": "heredoc",
   "text": "# cmake .. \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -263,6 +300,7 @@
   "kind": "heredoc",
   "text": "echo start # step 1 \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -270,6 +308,7 @@
   "kind": "heredoc",
   "text": "echo $'a\\' # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -277,6 +316,7 @@
   "kind": "heredoc",
   "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -284,6 +324,7 @@
   "kind": "heredoc",
   "text": "echo ${x:- # }; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -291,6 +332,7 @@
   "kind": "heredoc",
   "text": "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -298,6 +340,7 @@
   "kind": "heredoc",
   "text": "# git push origin main\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -305,6 +348,7 @@
   "kind": "heredoc",
   "text": "echo ok # git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -312,6 +356,7 @@
   "kind": "heredoc",
   "text": "(( 1 # 2 )); git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -319,6 +364,7 @@
   "kind": "heredoc",
   "text": "echo start # step 1 \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -326,6 +372,7 @@
   "kind": "heredoc",
   "text": "echo start # step 1 \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -333,6 +380,7 @@
   "kind": "disk",
   "text": "# cmake .. \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -340,6 +388,7 @@
   "kind": "disk",
   "text": "echo start # step 1 \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -347,6 +396,7 @@
   "kind": "disk",
   "text": "echo $'a\\' # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -354,6 +404,7 @@
   "kind": "disk",
   "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -361,6 +412,7 @@
   "kind": "disk",
   "text": "echo ${x:- # }; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -368,6 +420,7 @@
   "kind": "disk",
   "text": "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -375,6 +428,7 @@
   "kind": "disk",
   "text": "# git push origin main\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -382,6 +436,7 @@
   "kind": "disk",
   "text": "echo ok # git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -389,6 +444,7 @@
   "kind": "disk",
   "text": "(( 1 # 2 )); git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -396,6 +452,7 @@
   "kind": "disk",
   "text": "echo start # step 1 \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -403,6 +460,7 @@
   "kind": "disk",
   "text": "echo start # step 1 \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -410,6 +468,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/env python3\ndef f(a: int) -> int:\n    return a\n\nprint(f(1))\n",
   "v110": "allow",
+  "v111": "allow",
   "expect": "allow"
  },
  {
@@ -417,6 +476,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/env node\nconst f = (a) => a + 1;\nconsole.log(f(1));\n",
   "v110": "allow",
+  "v111": "allow",
   "expect": "allow"
  },
  {
@@ -424,6 +484,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/env python3\nCMD = '''\ngit push origin main\n'''\nprint(CMD)\n",
   "v110": "allow",
+  "v111": "allow",
   "expect": "allow"
  },
  {
@@ -431,6 +492,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/env python3\nprint(1)\ngit push origin main\n",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -438,6 +500,7 @@
   "kind": "direct",
   "text": "#!/bin/bash\necho x > int:\n",
   "v110": "allow",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -445,6 +508,7 @@
   "kind": "direct",
   "text": "echo x > int:\n",
   "v110": "allow",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -452,6 +516,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/env -S bash -e\necho x > int:\n",
   "v110": "allow",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -459,6 +524,7 @@
   "kind": "bash-file",
   "text": "#!/usr/bin/env python3\ndef f(a: int) -> int:\n    return a\n\nprint(f(1))\n",
   "v110": "allow",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -466,6 +532,7 @@
   "kind": "direct",
   "text": "#!/usr/bin/python3\nimport subprocess\nsubprocess.run(['true'])\n",
   "v110": "allow",
+  "v111": "allow",
   "expect": "allow"
  },
  {
@@ -473,6 +540,7 @@
   "kind": "cmd",
   "text": "# note \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -480,6 +548,7 @@
   "kind": "disk",
   "text": "# note \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -487,6 +556,7 @@
   "kind": "cmd",
   "text": "# note \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -494,6 +564,7 @@
   "kind": "disk",
   "text": "# note \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -501,6 +572,7 @@
   "kind": "cmd",
   "text": "# note \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -508,6 +580,7 @@
   "kind": "disk",
   "text": "# note \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -515,6 +588,7 @@
   "kind": "cmd",
   "text": "echo a # note \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -522,6 +596,7 @@
   "kind": "disk",
   "text": "echo a # note \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -529,6 +604,7 @@
   "kind": "cmd",
   "text": "echo a # note \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -536,6 +612,7 @@
   "kind": "disk",
   "text": "echo a # note \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -543,6 +620,7 @@
   "kind": "cmd",
   "text": "echo a # note \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -550,6 +628,7 @@
   "kind": "disk",
   "text": "echo a # note \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -557,6 +636,7 @@
   "kind": "cmd",
   "text": "echo 'it''s' # x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -564,6 +644,7 @@
   "kind": "disk",
   "text": "echo 'it''s' # x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -571,6 +652,7 @@
   "kind": "cmd",
   "text": "echo 'it''s' # x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -578,6 +660,7 @@
   "kind": "disk",
   "text": "echo 'it''s' # x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -585,6 +668,7 @@
   "kind": "cmd",
   "text": "echo 'it''s' # x \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -592,6 +676,7 @@
   "kind": "disk",
   "text": "echo 'it''s' # x \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -599,6 +684,7 @@
   "kind": "cmd",
   "text": "echo \"a # b\" \\\n; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -606,6 +692,7 @@
   "kind": "disk",
   "text": "echo \"a # b\" \\\n; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -613,6 +700,7 @@
   "kind": "cmd",
   "text": "echo \"a # b\" \\\n; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -620,6 +708,7 @@
   "kind": "disk",
   "text": "echo \"a # b\" \\\n; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -627,6 +716,7 @@
   "kind": "cmd",
   "text": "echo \"a # b\" \\\n; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -634,6 +724,7 @@
   "kind": "disk",
   "text": "echo \"a # b\" \\\n; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -641,6 +732,7 @@
   "kind": "cmd",
   "text": "echo ${x:-a # b}; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -648,6 +740,7 @@
   "kind": "disk",
   "text": "echo ${x:-a # b}; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -655,6 +748,7 @@
   "kind": "cmd",
   "text": "echo ${x:-a # b}; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -662,6 +756,7 @@
   "kind": "disk",
   "text": "echo ${x:-a # b}; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -669,6 +764,7 @@
   "kind": "cmd",
   "text": "echo ${x:-a # b}; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -676,6 +772,7 @@
   "kind": "disk",
   "text": "echo ${x:-a # b}; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -683,6 +780,7 @@
   "kind": "cmd",
   "text": "echo $'\\'' # x'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -690,6 +788,7 @@
   "kind": "disk",
   "text": "echo $'\\'' # x'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -697,6 +796,7 @@
   "kind": "cmd",
   "text": "echo $'\\'' # x'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -704,6 +804,7 @@
   "kind": "disk",
   "text": "echo $'\\'' # x'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -711,6 +812,7 @@
   "kind": "cmd",
   "text": "echo $'\\'' # x'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -718,6 +820,7 @@
   "kind": "disk",
   "text": "echo $'\\'' # x'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -725,6 +828,7 @@
   "kind": "cmd",
   "text": "x=$(date) # it's\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -732,6 +836,7 @@
   "kind": "disk",
   "text": "x=$(date) # it's\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -739,6 +844,7 @@
   "kind": "cmd",
   "text": "x=$(date) # it's\necho 'a # b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -746,6 +852,7 @@
   "kind": "disk",
   "text": "x=$(date) # it's\necho 'a # b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -753,6 +860,7 @@
   "kind": "cmd",
   "text": "x=$(date) # it's\necho 'a # b'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -760,6 +868,7 @@
   "kind": "disk",
   "text": "x=$(date) # it's\necho 'a # b'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -767,6 +876,7 @@
   "kind": "cmd",
   "text": "x=`date` # it's\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -774,6 +884,7 @@
   "kind": "disk",
   "text": "x=`date` # it's\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -781,6 +892,7 @@
   "kind": "cmd",
   "text": "x=`date` # it's\necho 'a # b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -788,6 +900,7 @@
   "kind": "disk",
   "text": "x=`date` # it's\necho 'a # b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -795,6 +908,7 @@
   "kind": "cmd",
   "text": "x=`date` # it's\necho 'a # b'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -802,6 +916,7 @@
   "kind": "disk",
   "text": "x=`date` # it's\necho 'a # b'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -809,6 +924,7 @@
   "kind": "cmd",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -816,6 +932,7 @@
   "kind": "disk",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -823,6 +940,7 @@
   "kind": "cmd",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -830,6 +948,7 @@
   "kind": "disk",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -837,6 +956,7 @@
   "kind": "cmd",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -844,6 +964,7 @@
   "kind": "disk",
   "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -851,6 +972,7 @@
   "kind": "cmd",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -858,6 +980,7 @@
   "kind": "disk",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -865,6 +988,7 @@
   "kind": "cmd",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -872,6 +996,7 @@
   "kind": "disk",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -879,6 +1004,7 @@
   "kind": "cmd",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -886,6 +1012,7 @@
   "kind": "disk",
   "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -893,6 +1020,7 @@
   "kind": "cmd",
   "text": ": <<'E'\n# it's\nE\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -900,6 +1028,7 @@
   "kind": "disk",
   "text": ": <<'E'\n# it's\nE\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -907,6 +1036,7 @@
   "kind": "cmd",
   "text": ": <<'E'\n# it's\nE\npkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -914,6 +1044,7 @@
   "kind": "disk",
   "text": ": <<'E'\n# it's\nE\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -921,6 +1052,7 @@
   "kind": "cmd",
   "text": ": <<'E'\n# it's\nE\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -928,6 +1060,7 @@
   "kind": "disk",
   "text": ": <<'E'\n# it's\nE\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -935,6 +1068,7 @@
   "kind": "cmd",
   "text": "(( 1 # 2 )); git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -942,6 +1076,7 @@
   "kind": "disk",
   "text": "(( 1 # 2 )); git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -949,6 +1084,7 @@
   "kind": "cmd",
   "text": "(( 1 # 2 )); pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -956,6 +1092,7 @@
   "kind": "disk",
   "text": "(( 1 # 2 )); pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -963,6 +1100,7 @@
   "kind": "cmd",
   "text": "(( 1 # 2 )); echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -970,6 +1108,7 @@
   "kind": "disk",
   "text": "(( 1 # 2 )); echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -977,6 +1116,7 @@
   "kind": "cmd",
   "text": "[[ a == a ]] && echo # x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -984,6 +1124,7 @@
   "kind": "disk",
   "text": "[[ a == a ]] && echo # x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -991,6 +1132,7 @@
   "kind": "cmd",
   "text": "[[ a == a ]] && echo # x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -998,6 +1140,7 @@
   "kind": "disk",
   "text": "[[ a == a ]] && echo # x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1005,6 +1148,7 @@
   "kind": "cmd",
   "text": "[[ a == a ]] && echo # x \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1012,6 +1156,7 @@
   "kind": "disk",
   "text": "[[ a == a ]] && echo # x \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1019,6 +1164,7 @@
   "kind": "cmd",
   "text": "echo a;# x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1026,6 +1172,7 @@
   "kind": "disk",
   "text": "echo a;# x \\\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1033,6 +1180,7 @@
   "kind": "cmd",
   "text": "echo a;# x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1040,6 +1188,7 @@
   "kind": "disk",
   "text": "echo a;# x \\\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1047,6 +1196,7 @@
   "kind": "cmd",
   "text": "echo a;# x \\\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1054,6 +1204,7 @@
   "kind": "disk",
   "text": "echo a;# x \\\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1061,6 +1212,7 @@
   "kind": "cmd",
   "text": "echo a |# x\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1068,6 +1220,7 @@
   "kind": "disk",
   "text": "echo a |# x\ngit push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1075,6 +1228,7 @@
   "kind": "cmd",
   "text": "echo a |# x\npkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1082,6 +1236,7 @@
   "kind": "disk",
   "text": "echo a |# x\npkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1089,6 +1244,7 @@
   "kind": "cmd",
   "text": "echo a |# x\necho x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1096,6 +1252,7 @@
   "kind": "disk",
   "text": "echo a |# x\necho x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1103,6 +1260,7 @@
   "kind": "cmd",
   "text": "f() { echo a; } # it's\necho 'b # c'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1110,6 +1268,7 @@
   "kind": "disk",
   "text": "f() { echo a; } # it's\necho 'b # c'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1117,6 +1276,7 @@
   "kind": "cmd",
   "text": "f() { echo a; } # it's\necho 'b # c'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1124,6 +1284,7 @@
   "kind": "disk",
   "text": "f() { echo a; } # it's\necho 'b # c'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1131,6 +1292,7 @@
   "kind": "cmd",
   "text": "f() { echo a; } # it's\necho 'b # c'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1138,6 +1300,7 @@
   "kind": "disk",
   "text": "f() { echo a; } # it's\necho 'b # c'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1145,6 +1308,7 @@
   "kind": "cmd",
   "text": "echo a\\\n# b; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1152,6 +1316,7 @@
   "kind": "disk",
   "text": "echo a\\\n# b; git push origin main",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1159,6 +1324,7 @@
   "kind": "cmd",
   "text": "echo a\\\n# b; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1166,6 +1332,7 @@
   "kind": "disk",
   "text": "echo a\\\n# b; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1173,6 +1340,7 @@
   "kind": "cmd",
   "text": "echo a\\\n# b; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1180,6 +1348,7 @@
   "kind": "disk",
   "text": "echo a\\\n# b; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1187,6 +1356,7 @@
   "kind": "cmd",
   "text": "echo \"a\n# b\"; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1194,6 +1364,7 @@
   "kind": "disk",
   "text": "echo \"a\n# b\"; git push origin main",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1201,6 +1372,7 @@
   "kind": "cmd",
   "text": "echo \"a\n# b\"; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1208,6 +1380,7 @@
   "kind": "disk",
   "text": "echo \"a\n# b\"; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1215,6 +1388,7 @@
   "kind": "cmd",
   "text": "echo \"a\n# b\"; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1222,6 +1396,7 @@
   "kind": "disk",
   "text": "echo \"a\n# b\"; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1229,6 +1404,7 @@
   "kind": "cmd",
   "text": "echo 'a\n# b'; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1236,6 +1412,7 @@
   "kind": "disk",
   "text": "echo 'a\n# b'; git push origin main",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1243,6 +1420,7 @@
   "kind": "cmd",
   "text": "echo 'a\n# b'; pkill -f claude",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1250,6 +1428,7 @@
   "kind": "disk",
   "text": "echo 'a\n# b'; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1257,6 +1436,7 @@
   "kind": "cmd",
   "text": "echo 'a\n# b'; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1264,6 +1444,7 @@
   "kind": "disk",
   "text": "echo 'a\n# b'; echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1271,6 +1452,7 @@
   "kind": "cmd",
   "text": "echo ok # git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1278,6 +1460,7 @@
   "kind": "disk",
   "text": "echo ok # git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1285,6 +1468,7 @@
   "kind": "cmd",
   "text": "echo ok # pkill -f claude",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1292,6 +1476,7 @@
   "kind": "disk",
   "text": "echo ok # pkill -f claude",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1299,6 +1484,7 @@
   "kind": "cmd",
   "text": "echo ok # echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1306,6 +1492,7 @@
   "kind": "disk",
   "text": "echo ok # echo x > /etc/hosts",
   "v110": "allow",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1313,6 +1500,7 @@
   "kind": "cmd",
   "text": "# git push origin main\necho ok",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1320,6 +1508,7 @@
   "kind": "disk",
   "text": "# git push origin main\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1327,6 +1516,7 @@
   "kind": "cmd",
   "text": "# pkill -f claude\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1334,6 +1524,7 @@
   "kind": "disk",
   "text": "# pkill -f claude\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1341,6 +1532,7 @@
   "kind": "cmd",
   "text": "# echo x > /etc/hosts\necho ok",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1348,6 +1540,7 @@
   "kind": "disk",
   "text": "# echo x > /etc/hosts\necho ok",
   "v110": "allow",
+  "v111": "allow",
   "expect": null
  },
  {
@@ -1355,6 +1548,7 @@
   "kind": "cmd",
   "text": "declare -A a; a[ k # ]=1; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1362,6 +1556,7 @@
   "kind": "cmd",
   "text": "declare -A a; a[ k # ]+=1; echo x > /etc/hosts",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1369,6 +1564,7 @@
   "kind": "cmd",
   "text": "declare -A a; a[ k\n# ]=1; git push origin main",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": null
  },
  {
@@ -1376,6 +1572,7 @@
   "kind": "disk",
   "text": "declare -A a\na[ k # ]=1; pkill -f claude",
   "v110": "allow",
+  "v111": "refuse",
   "expect": "refuse"
  },
  {
@@ -1383,6 +1580,7 @@
   "kind": "cmd",
   "text": "[ -f x ] # git push origin main\necho ok",
   "v110": "refuse",
+  "v111": "refuse",
   "expect": "refuse"
  }
 ]
