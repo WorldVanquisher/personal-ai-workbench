@@ -345,7 +345,7 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   文件夹里（worktree、仓库和任何人的全局设置里都不放任何东西）。它包含针对 git/gh 写操作的 `permissions.deny`，以及
   `swarm/guard.py` 的 PreToolUse hook（经由 `swarm/round_guard.py`）：不做 git/gh 写操作，不碰 `.git`，除了这条 lane 的 handoff 和 work 文件夹以及 /tmp 之外不在 worktree 之外写入，并且对于在 LANES.toml 里有 scope 的 lane，不在 worktree 里
   `scope.write` + `scope.append_only` 之外写入。`--no-guard` 不带它启动。`pai round status` 根据正在运行的进程自己的
-  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，拒绝信息会写出是哪个脚本的哪一行；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 16 KiB 且不超过 300 行、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、300 行及以上的脚本、通过变量、通配符、`if`/`then`、`timeout`、`xargs` 或 `<` 运行的，先 `cd` 再运行的，复制成别的名字再运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
+  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，规则和直接输入的完全一样（git 规则、写到哪里，开了 lane 策略时还有删什么、杀什么：`pkill`、`tmux kill-server`、lane 以外的 `rm`），拒绝信息会写出是哪个脚本的哪一行（相对路径按钩子的工作目录读；脚本里自己的 `cd` 只在这个脚本内部跟踪）；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 16 KiB 且不超过 300 行、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、300 行及以上的脚本、通过变量、通配符、`if`/`then`、`timeout`、`xargs` 或 `<` 运行的，先 `cd` 再运行的，复制成别的名字再运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
   Code 是否遵守它，由 mastermind 在一次真实运行中检查。
   写目标检查（`swarm/guard.py`）读什么：写目标必须是字面路径，只有一个例外。变量在确定它装的是什么时按它的值算：只赋值一次，由顶层自己的一句赋值
   （`W=/abs/dir; cp a $W/x`，或 `export W=/abs/dir`；不在 `&&`、`||`、`|`、`&` 之后，不在 `( )`、`{ }`、`if`、`for`、函数里），值是字面绝对路径
@@ -570,7 +570,7 @@ pai round resume [ROUND.json | --round-file ROUND.json] [--lock-wait SECONDS] [-
 
 ### status、--now、resume
 
-`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`；之后的 `pause --now` 如果停掉了会话，会重新记录它）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
+`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`；之后的 `pause --now` 如果停掉了会话，会重新记录它）。只要这一轮里有 lane 跑过无头，没启动过的 lane 的恢复命令就是 `pai round launch LANE --headless --detach --write`，不是开窗口的写法（`--paste-prompt`）。有 `DONE` 的无头 lane 只有在队列里没有 `doing` 条目时才是 `accept`；有的话，`pause`、`wait`、`report`、`brief`、`night` 都说“有 DONE，但队列里还有 N 条 doing”，不算完成。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
 
 `--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、没有封存 checkpoint、或 queue 里有进行中条目（更早封存的 checkpoint 盖不住它）的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存、queue 里没有进行中的条目后再跑一次 `pause --now --write`。
 
