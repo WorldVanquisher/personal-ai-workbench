@@ -1040,9 +1040,50 @@ def _heredoc_files(command):
     return files
 
 
+def _strip_comments(text):
+    """TEXT without its `#` comments, as the shell reads it (PAIR34): a `#` that starts a word, outside quotes, ends the line
+    (`ls # done; pkill x`, `# build; kill the old one`, `#!/bin/bash`). Not a comment: a `#` in quotes (a quote that is still open
+    at the end of a line goes on in the next one), after a backslash, or inside a word (`a#b`, `$#`, `${x#y}`). The lines are kept
+    (a comment line becomes an empty one); here-document bodies are data and stay as they are; a line with `$(` or a backtick
+    in front of the `#` is not cut (the comment could end inside the substitution): the words of such a comment are still read."""
+    out, ends, q = [], [], ""
+    for line in text.split("\n"):
+        if ends:
+            out.append(line)
+            dash, word = ends[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                ends.pop(0)
+            continue
+        i, n, ws, no_cut = 0, len(line), not q, False
+        while i < n:
+            c = line[i]
+            if q:
+                if c == "\\" and q == '"':
+                    i += 1
+                elif c == q:
+                    q = ""
+                ws = False
+            elif c == "\\":
+                i += 1
+                ws = False
+            elif c in "'\"":
+                q, ws = c, False
+            elif c == "`" or line.startswith("$(", i):
+                no_cut, ws = True, False
+            elif c == "#" and ws and not no_cut:
+                line = line[:i]
+                break
+            else:
+                ws = c in " \t"
+            i += 1
+        out.append(line)
+        ends.extend((m[0], m[1]) for m in _line_heredocs(line))
+    return "\n".join(out)
+
+
 def _script_text(body):
-    """The lines of a script that a shell would run: a comment line is not a command (`# git add is refused here`)."""
-    return "\n".join(ln for ln in body.split("\n") if not ln.lstrip().startswith("#"))
+    """The lines of a script that a shell would run: a comment is not a command (`# git add is refused here`)."""
+    return _strip_comments(body)
 
 
 def _first_refused_line(body, check, skip_apply=False):
@@ -2477,7 +2518,7 @@ def hook_main(mode, argv):
     cwd = data.get("cwd") or root or os.getcwd()
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
-        command = _join_continuations(tin.get("command", ""))  # what the shell reads: every check sees the joined lines
+        command = _strip_comments(_join_continuations(tin.get("command", "")))  # what the shell reads: joined lines, no comments
         def scratch(body):
             return lambda: scratch_applies(body, root, allowed, cwd)
         reason = check_command(command, apply_ok=scratch(command), scratch=scratch) or check_write_targets(
