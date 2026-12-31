@@ -1040,13 +1040,31 @@ def _heredoc_files(command):
     return files
 
 
+def _subst_end(line, i):
+    """Index of the last character of the `${...}`, `$(...)` or backtick substitution that starts at LINE[i] (counting nested
+    brackets), or -1 when it does not end on this line."""
+    if line[i] == "`":
+        return line.find("`", i + 1)
+    op, cl = ("{", "}") if line[i + 1] == "{" else ("(", ")")
+    depth = 0
+    for j in range(i + 1, len(line)):
+        if line[j] == op:
+            depth += 1
+        elif line[j] == cl:
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
 def _strip_comments(text):
     """TEXT without its `#` comments, as the shell reads it (PAIR34): a `#` that starts a word, outside quotes, ends the line
     (`ls # done; pkill x`, `# build; kill the old one`, `#!/bin/bash`). Not a comment: a `#` in quotes (a quote that is still open
     at the end of a line goes on in the next one), after a backslash, or inside a word (`a#b`, `$#`, `${x#y}`). The lines are kept
     (a comment line becomes an empty one); here-document bodies are data and stay as they are; a line with `$(` or a backtick
-    in front of the `#` is not cut (the comment could end inside the substitution): the words of such a comment are still read."""
-    out, ends, q = [], [], ""
+    in front of the `#` is not cut (the comment could end inside the substitution): the words of such a comment are still read.
+    A `$(`, `${` or backtick inside double quotes with a quote in it (`"${x:-"a # b"}"; pkill y`) turns cutting off for the rest of the text."""
+    out, ends, q, sticky = [], [], "", False
     for line in text.split("\n"):
         if ends:
             out.append(line)
@@ -1054,12 +1072,18 @@ def _strip_comments(text):
             if (line.lstrip("\t") if dash else line) == word:
                 ends.pop(0)
             continue
-        i, n, ws, no_cut = 0, len(line), not q, False
+        i, n, ws, no_cut = 0, len(line), not q, sticky
         while i < n:
             c = line[i]
             if q:
                 if c == "\\" and q == '"':
                     i += 1
+                elif q == '"' and (c == "`" or line.startswith(("$(", "${"), i)):
+                    j = _subst_end(line, i)
+                    if j < 0 or any(k in line[i:j] for k in "\"'`"):
+                        sticky = no_cut = True  # quotes nest inside a substitution: this scan cannot follow them, so cut nothing more
+                    else:
+                        i = j  # "${x}" or "$(date)" with no quote inside: a plain word, skip it
                 elif c == q:
                     q = ""
                 ws = False
@@ -1082,8 +1106,9 @@ def _strip_comments(text):
 
 
 def _script_text(body):
-    """The lines of a script that a shell would run: a comment is not a command (`# git add is refused here`)."""
-    return _strip_comments(body)
+    """The lines of a script that a shell would run: a comment is not a command (`# git add is refused here`). Lines that end in
+    a backslash are joined first, as the shell does: `echo a\\` + `#x; pkill y` is the word `a#x`, not a comment."""
+    return _strip_comments(_join_continuations(body))
 
 
 def _first_refused_line(body, check, skip_apply=False):

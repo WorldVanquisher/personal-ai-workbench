@@ -21,6 +21,9 @@ COMMENTS_OK = (
     "#!/bin/bash\nls",
     "#!/bin/sh\necho hi > out.txt",
     "ls   # one | two ; three",
+    'echo "${x}" # c; pkill foo',
+    'echo "$(date)" # c; pkill foo',
+    'f() { echo "${1:-}" # c; pkill x\n}',
 )
 STILL_REFUSED = (
     "echo 'a # b'; pkill foo",
@@ -37,6 +40,12 @@ STILL_REFUSED = (
     "echo \"a # b\" # c\npkill foo",
     "echo `ls # x`; pkill foo",
     "ls #c\n#d\ngit commit -m x",
+    # quotes nest inside ${...} in double quotes: the "a # b" there is a string, the pkill after it runs
+    'echo "${x:-"a # b"}"; pkill foo',
+    'echo "${x:-"a # b"}"; git add -A',
+    'echo "`echo "a # b"`"; pkill foo',
+    'echo "x ${y} # z"; pkill foo',
+    "echo a\\\n#x; pkill foo",  # a backslash at the end of the line: the next line goes on the same one, `a#x` is a word
 )
 
 
