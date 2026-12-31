@@ -65,7 +65,10 @@ jobs:
         timeout-minutes: 3
         run: |
           if ! command -v tmux > /dev/null; then
-            sudo apt-get update -qq
+            # An unrelated source failing (a 403 from a third-party repository) makes `apt-get update` exit
+            # non-zero although the lists were refreshed: retry once, then go on. The install and `tmux -V`
+            # below still fail the step if tmux is missing.
+            sudo apt-get update -qq || sudo apt-get update -qq || echo "::warning::apt-get update failed twice; installing from the lists already present"
             sudo apt-get install -y -qq --no-install-recommends tmux > /dev/null
           fi
           python --version
