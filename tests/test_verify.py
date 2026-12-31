@@ -73,6 +73,11 @@ class CiCoverage(unittest.TestCase):
             text = f.read()
         job = text.split("\n  workbench:\n", 1)[1].split("\n  userspace:\n", 1)[0]
         self.assertIn("apt-get install -y -qq tmux", job)
+        # an unrelated apt source failing must not fail the step; the install and tmux -V still gate it
+        self.assertRegex(job, r"apt-get update -qq \|\| sudo apt-get update -qq \|\| echo")
+        self.assertNotIn("continue-on-error", job)
+        self.assertLess(job.index("apt-get update"), job.index("apt-get install"))
+        self.assertLess(job.index("apt-get install"), job.index("\n          tmux -V"))
         for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
             self.assertIn(k + ":", job)
         self.assertIn("example.invalid", job)
