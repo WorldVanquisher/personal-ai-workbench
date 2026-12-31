@@ -20,6 +20,8 @@
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+**输出的语言。** 命令打印英文。少数写出或打印的东西是中文，不翻译：`pai round brief` 和 `pai round close` 验收清单的文字；看板（`BOARD.md`）、`--write-vault` 写的 lane 笔记和轮次笔记及其中的无头状态词；`COORDINATOR-LOG.md` 的行（`决定：…`、`理由：…`）；`pai round web` 页面的标签；以及 `pai prompt render COORDINATOR` 生成的手册。其中的大部分事实，`pai round status`、`report`、`wait` 也用英文打印。
+
 每个读轮次的命令都两种写法都收 ROUND.json（或轮次的状态目录）：位置参数，或 `--round-file`。两个都不给时，
 轮次是 `$PAI_ROUND`，否则是 vault 里最新的打开的轮次。两个都给且指向不同的轮次是用法错误（退出码 2）；两个指向同一个轮次没问题。
 同时吃线名的命令，轮次文件写在线名前后都行；`launch` 和 `wait` 的线名列表里，以 `.json` 结尾、或是含 ROUND.json 的目录的参数，

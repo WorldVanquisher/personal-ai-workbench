@@ -96,6 +96,22 @@ class Plan(RoundFixture):
         pv = pp.plan(self.r, self.ln, 1, offline=True)
         self.assertEqual((pv["task"], pv["commits"], pv["next_pr"]["path"]), ("R9-TEST/alpha#1", 2, root))
 
+    def test_a_lane_without_a_handoff_folder_does_not_read_next_pr_from_the_current_directory(self):
+        # P33R: os.path.join("", "NEXT-PR.md") is a relative path: a NEXT-PR.md in whatever directory pai ran in would have been read
+        ln = dict(self.ln, handoff_dir=None)
+        here = os.path.join(self.tmp, "cwd-with-next-pr")
+        os.mkdir(here)
+        with open(os.path.join(here, "NEXT-PR.md"), "w", encoding="utf-8") as f:
+            f.write(NEXT_PR)
+        old = os.getcwd()
+        os.chdir(here)
+        try:
+            with self.assertRaises(rnd.RoundError) as c:
+                pp.plan(self.r, ln, 1, offline=True)
+        finally:
+            os.chdir(old)
+        self.assertIn("--next-pr", str(c.exception))
+
     def test_wrong_branch_and_bad_commit(self):
         other = os.path.join(self.tmp, "np.md")
         with open(other, "w") as f:

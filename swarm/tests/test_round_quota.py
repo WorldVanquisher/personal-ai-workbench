@@ -2,6 +2,8 @@
 a round's headless logs, shown by status / budget / wait, used by `launch --headless --stop-at-5h / --stop-at-week`, and
 the "quota used up" end of a run. The events here are built by the test from the fields of the real ones
 (unifiedWindows.five_hour.utilization, resetsAt, status); the rejected ones are MADE UP (no real log has one)."""
+import contextlib
+import io
 import json
 import math
 import os
@@ -293,6 +295,17 @@ class Wired(L2Fixture):
         self.assertEqual(code, 1, out + err)
         self.assertIn("REFUSED", out)
         self.assertEqual(self.go("--stop-at-week", "95%")[0], 0)
+
+    def test_a_bad_percent_is_named_a_percent_not_by_the_helper_function(self):
+        # P33R: argparse prints the type's __name__: "invalid _percent_arg value" named a private function to the user
+        for bad in ("%", "92%%", "abc"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as c:  # what the command line does: usage error, exit 2
+                rnd.parser().parse_args(["launch", "alpha", "--headless", "--stop-at-5h", bad])
+            self.assertEqual(c.exception.code, 2)
+            self.assertIn("invalid percent value", err.getvalue())
+            self.assertNotIn("_percent_arg", err.getvalue())
+            self.assertEqual(self.calls(), 0)
 
     def test_stop_at_week_and_both_options(self):
         self.seed(e=event(0.1, 0.8, r5=int(time.time()) + 3600, rw=int(time.time()) + 86400))

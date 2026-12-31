@@ -330,10 +330,12 @@ def sha_file(path):
 def plan(r, ln, n=1, next_pr=None, offline=False):
     if not next_pr:
         cp = rs.latest_checkpoint(ln.get("handoff_dir") or "")
-        beside_done = os.path.join(ln.get("handoff_dir") or "", "NEXT-PR.md")  # a headless lane has no cp-*: DONE, patches/ and NEXT-PR.md
+        # a headless lane has no cp-*: DONE, patches/ and NEXT-PR.md. Without a handoff folder there is nothing beside DONE to read
+        # (a bare "NEXT-PR.md" would be looked up in the current directory)
+        beside_done = os.path.join(ln["handoff_dir"], "NEXT-PR.md") if ln.get("handoff_dir") else None
         if cp and cp.get("next_pr"):
             next_pr = os.path.join(cp["path"], "NEXT-PR.md")
-        elif os.path.isfile(beside_done):
+        elif beside_done and os.path.isfile(beside_done):
             next_pr = beside_done
         else:
             raise rnd.RoundError("lane %s has no NEXT-PR.md in its newest checkpoint or in %s; name the file with --next-pr FILE" % (

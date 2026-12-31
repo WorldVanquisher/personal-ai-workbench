@@ -1015,6 +1015,10 @@ def _percent_arg(text):
     """A percent as the quota line prints it: `92` or `92%` (the range is checked later, with a message of its own)."""
     return float(text[:-1] if text.endswith("%") else text)
 
+
+_percent_arg.__name__ = "percent"  # argparse names the type in its error: "invalid percent value: '92%%'", not "invalid _percent_arg value"
+
+
 def parser():
     ap = RoundParser(prog="pai round", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG, $PAI_ROUND_HOME/round.toml or "
