@@ -1,10 +1,33 @@
 # pai release notes
 
-## 1.1.1 (unreleased)
+## 1.1.1 (released 2027-01-01; tag v1.1.1)
 
 Fixes and a smoother first run after 1.1.0: the QUICKSTART shows the archive install inline, the first-run hints suggest
 one worker, the guard reads scripts with the rules of typed commands, and a lane that is `DONE` with queue items still
-`doing` is no longer counted as finished. There are no new commands and nothing to migrate.
+`doing` is no longer counted as finished. There are no new commands and no files to migrate, but a worker may now be
+refused a script that 1.1.0 let it run: see "Upgrading from 1.1.0".
+
+### Upgrading from 1.1.0
+
+The guard now reads the scripts a worker runs (one the same command writes with a here-document, or an untracked one in
+the worktree or the lane's folders run with `bash F`, `sh F`, `. F`, `source F` or `./F`) with the rules of a typed
+command, not only the git rules. Ordinary scripts can therefore be refused where 1.1.0 ran them, for example a script
+with:
+
+- `trap 'rm -rf "$TMP"' EXIT`, `kill $PID` or `rm -f *.pyc` (lanes started by `pai round launch`, which use
+  `--strict-destructive`: a delete or kill target must be a literal path or pid, not a variable or a glob);
+- when the task has paths set: `> "$OUT"` (the guard cannot tell where a variable points) and `mkdir -p build` (outside
+  the task's paths).
+
+When a worker is refused, the message names the script and, when the guard can tell, the line. What to do:
+
+- In the worker: write the literal path or pid instead of the variable or glob (`rm -rf /opt/x/work/tmp.1`, `kill 12345`),
+  write inside the task's paths, or run the step as a typed command the guard can read.
+- As the owner: run the script yourself, add the folder it writes to to the task's `paths:`, or commit the script (a
+  script tracked by git is not read: it is the repository's own).
+
+A file run as `./F` whose first line names a program that is not a shell (`#!/usr/bin/env python3`, `#!/usr/bin/node`) is
+not read as shell: it gets only the git rules, as in 1.1.0.
 
 ### Changed
 
@@ -17,10 +40,14 @@ one worker, the guard reads scripts with the rules of typed commands, and a lane
   and an existing script in the worktree or the lane's folders that a command runs, used to get only the git rules. Now
   they are also checked for where they write (`echo x > /etc/hosts`, `sed -i`, `cp` outside the task's paths) and, with
   `--strict-destructive`, for what they delete and kill (`pkill`, `tmux kill-server`, `rm` outside the lane). The refusal
-  names the script and, when it can tell, the line. A script that only writes inside the worktree or the lane folders is
-  still allowed. Relative paths are read from the hook's working folder; a `cd` inside a script is followed inside that
-  script only. Not read: a script tracked by git, a link, one over 16 KiB or 300 lines, one outside the worktree and the
-  lane's folders, and what `python3 x.py`, `node x.js` or make does.
+  names the script and, when it can tell, the line. A script is allowed where the same commands typed would be: with no
+  task paths, writes inside the worktree, the lane's folders or a temporary folder; with task paths set, writes only
+  inside those paths, the lane's folders or a temporary folder, to a path the guard can read (`> "$OUT"` and
+  `mkdir -p build` outside the paths are refused). Relative paths are read from the hook's working folder; a `cd` inside
+  a script is followed inside that script only. A file run as `./F` is read as shell when its first line names a shell or
+  it has no `#!` line; with `#!/usr/bin/env python3`, node or another program it gets only the git rules, as in 1.1.0.
+  Not read: a script tracked by git, a link, one over 16 KiB or 300 lines, one outside the worktree and the lane's
+  folders, and what `python3 x.py`, `node x.js` or make does. See "Upgrading from 1.1.0".
 - **QUICKSTART (English and Chinese).** The install section shows the archive install inline (sha256 check, unpack,
   `bin/pai install`), says an empty folder is enough for a first try, that git needs a name and email, that `pai doctor`
   lists a missing `claude` under ESSENTIAL after `pai init`, and that `pai pr plan` is expected to end with BLOCKED lines
@@ -36,10 +63,17 @@ one worker, the guard reads scripts with the rules of typed commands, and a lane
   `pai round launch LANE --headless --detach --write` for a lane that never started, not the window launch with
   `--paste-prompt`.
 - The guard no longer refuses a command or a script because of words in a `#` comment: `ls # done; pkill x` and a
-  `#!/bin/bash` first line are read as comments. A quote inside `${...}` or backquotes starts a new quote context, so
-  `echo "${x:-"a # b"}"; pkill foo` is still refused, and a script's text joins `\`-continued lines before comments are
-  removed, as a typed command does.
-- `pai task new` no longer stops with a traceback when a note beside the new one cannot be read.
+  `#!/bin/bash` first line are read as comments. Comments are cut line by line before `\`-continued lines are joined,
+  as the shell reads them: a comment ends at the end of its line, and a backslash in it does not join the next line, so
+  `# cmake .. \` followed by `git push origin main` is still refused (the push runs). A `#` inside a word after a
+  continued line (`echo a\` then `#x; pkill y`) is not a comment. Where the guard cannot be sure what the shell treats as
+  a comment, it cuts nothing from there on and reads the rest with its comments, as 1.1.0 did: a `${...}`, `$(...)` or
+  backquote that is not a plain word (`echo ${x:- # }`, `"${x:-"a # b"}"`), `$'...'`, a here-document delimiter that is
+  not a plain word (`<<'END-X'`), `((...))`, or a `#` after `<` or `>`. A test keeps a table of commands and scripts
+  with the verdict 1.1.0's guard gave each one, runs them through this guard and through bash with harmless stand-ins for
+  `git`, `pkill` and the write: what 1.1.0 refused is still refused unless bash shows that the part cut is a comment.
+- `pai task list` names a note it cannot read (for example one that is not UTF-8, or a folder named `x.md`) and lists the
+  others, instead of stopping with a traceback.
 - `pai round new`: when the core configuration cannot be written, the `pai init ...` line it prints now runs
   (`pai --config PATH init ...`, every word quoted).
 - `pai round review`: the hint for a lane without `DONE` names `--max-budget-usd`; in a `LANES.toml` round the `--spec`
