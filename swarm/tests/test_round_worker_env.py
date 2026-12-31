@@ -89,7 +89,9 @@ class WorkerEnv(L2Fixture):
     def seen(self, timeout=60):
         p = os.path.join(self.fake, "seen.jsonl")
         deadline = time.time() + timeout
-        while time.time() < deadline and not os.path.exists(p):
+        # the stand-in opens the file (so it exists) before it writes its line: wait for the whole line, as
+        # test_several_lanes_started_together_get_none_either does (a loaded machine read an empty file here)
+        while time.time() < deadline and not (os.path.exists(p) and read_text(p).endswith("\n")):
             time.sleep(0.05)
         self.assertTrue(os.path.exists(p), "the stand-in claude was not run")
         (one,) = [json.loads(x) for x in read_text(p).splitlines()]
@@ -153,7 +155,8 @@ class WorkerEnv(L2Fixture):
         self.assertEqual(code, 0, out + err)
         p = os.path.join(self.fake, "seen.jsonl")
         deadline = time.time() + 60
-        while time.time() < deadline and not (os.path.exists(p) and len(read_text(p).splitlines()) == 2):
+        while time.time() < deadline and not (os.path.exists(p) and len(read_text(p).splitlines()) == 2
+                                                    and read_text(p).endswith("\n")):
             time.sleep(0.05)
         rows = [json.loads(x) for x in read_text(p).splitlines()]
         self.assertEqual(sorted(r["env"]["PAI_RUN_ID"].split("/")[0] for r in rows), ["alpha", "beta"])
