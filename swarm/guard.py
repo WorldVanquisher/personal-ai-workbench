@@ -244,6 +244,34 @@ _GIT_LISTS_TYPED = [True]  # hook_main: False when the typed command, comments a
 _GIT_LIST_PIPE_TO = {"head", "tail", "grep", "egrep", "fgrep", "sort", "uniq", "wc", "cut", "tr", "column", "nl", "cat"}
 
 
+# PAIR42 review: sort and uniq also write and run: `sort -o F`/`--output=F` and `uniq IN OUT` write a file outside the
+# check of writes, `sort --compress-program=P` runs P when its input is large (`git stash show -p | sort -S 1b
+# --compress-program=pkill` runs pkill). After them only these options; uniq names no file, sort only files it reads.
+_SORT_SHORT_RE = re.compile(r"-[bdfghiMnRrsuVz]+|-[kt].*")
+_SORT_LONG = {"--ignore-leading-blanks", "--dictionary-order", "--ignore-case", "--general-numeric-sort",
+              "--human-numeric-sort", "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--random-sort",
+              "--reverse", "--version-sort", "--stable", "--unique", "--zero-terminated"}
+_UNIQ_WORD_RE = re.compile(r"-[cdDiuz]+|-[fsw]\d*|--(?:count|repeated|unique|ignore-case|zero-terminated"
+                           r"|(?:skip-fields|skip-chars|check-chars)=\d+)")
+
+
+def _git_pipe_words_ok(toks, k):
+    """PAIR42 review: False when TOKS[K], a program the output of a git list is piped into, is sort or uniq with a word
+    that may write a file or run a program (_SORT_SHORT_RE, _SORT_LONG, _UNIQ_WORD_RE); the others take no such word."""
+    prog, words = toks[k], []
+    for t in toks[k + 1:]:
+        if _is_op(t):
+            break
+        words.append(re.sub(r"[\\'\"]", "", t))  # as bash gives it: `sort '-o' f` is `sort -o f`
+    if prog == "sort":
+        return all(w in _SORT_LONG or w.startswith("--key=") or w.startswith("--field-separator=")
+                   or _SORT_SHORT_RE.fullmatch(w) or not w.startswith("-") for w in words)
+    if prog == "uniq":  # a number only as the value of -f, -s or -w (`uniq 5 6` writes the file 6)
+        return all(_UNIQ_WORD_RE.fullmatch(w) or (w.isdigit() and i and words[i - 1] in ("-f", "-s", "-w"))
+                   for i, w in enumerate(words))
+    return True
+
+
 def _git_words_after(toks, k):
     """PAIR42: the words of git's simple command after toks[K], where a redirection stopped the words the guard took for
     its arguments: bash gives git the words after a redirection's target too (`git tag > f newb` makes the tag newb, as
@@ -253,7 +281,7 @@ def _git_words_after(toks, k):
     while k < len(toks):
         t = toks[k]
         if t in ("|", "|&"):
-            if k + 1 >= len(toks) or toks[k + 1] not in _GIT_LIST_PIPE_TO:
+            if k + 1 >= len(toks) or toks[k + 1] not in _GIT_LIST_PIPE_TO or not _git_pipe_words_ok(toks, k + 1):
                 return None
             own, k = False, k + 2
             continue

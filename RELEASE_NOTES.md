@@ -11,7 +11,9 @@ refused are allowed now; everything else 1.1.1 refused is still refused.
 - Newly allowed: `git tag`, `git branch`, `git stash list`/`show` and `git remote`/`-v`/`get-url` in their list forms,
   only when the whole command has no `$`, no backquote and no `<(`/`>(`, sets no `GIT_*` variable, git is the first
   word of its command, and its output goes nowhere but a file or `head`, `tail`, `grep`, `sort`, `uniq`, `wc`, `cut`,
-  `tr`, `column`, `nl` or `cat` (for example `git tag | tail -3`). Any other git command is judged as in 1.1.1.
+  `tr`, `column`, `nl` or `cat` (for example `git tag | tail -3`); `sort` only with options that neither write a file
+  nor run a program (not `-o`, `-T`, `-S` or `--compress-program`), `uniq` with no file named. Any other git command is
+  judged as in 1.1.1.
 - Unchanged from 1.1.1: a delete or kill target must be a literal path; a variable is not read for it
   (`W=/path/to/work; rm -rf $W/orig` is still refused). A write through a relative value (`F=src/x.py; echo > $F`)
   is judged as in 1.1.1.
@@ -27,7 +29,8 @@ refused are allowed now; everything else 1.1.1 refused is still refused.
 Known limits (allowed, as in 1.1.1): a write through a variable whose value the guard cannot see (`echo x > $W/f`)
 when no task paths are set, also after `. file`; `git log --format=... | sh` and `$(git log ...)`, whose output bash
 runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what `python3 x.py`, `node x.js`, make or any
-other program that is not a shell does.
+other program that is not a shell does; a script the same command writes before it runs it
+(`... > f.sh; bash f.sh`), and one run through `coproc`, `exec -a`, `env -u`, `setsid`, `stdbuf` or `ionice`.
 
 ## 1.1.1 (released 2026-12-31; tag v1.1.1)
 

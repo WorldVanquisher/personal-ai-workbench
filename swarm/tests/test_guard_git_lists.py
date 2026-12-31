@@ -10,6 +10,7 @@ no backquote anywhere, no `<(`/`>(`, git is the first word of its command (not a
 GIT_* variable is set; every other git command is judged as in 1.1.1."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,17 @@ class GitLists(unittest.TestCase):
             with self.subTest(a):
                 self.assertIsNotNone(guard.check_git_args(a.split(), lists_ok=True))
 
+    def test_the_shim_refuses_the_list_forms_with_a_git_variable(self):
+        # PAIR42 review: the shim (pai run's git) allows the list forms only when no GIT_* variable is set
+        # (`GIT_EXTERNAL_DIFF=prog git stash show -p` runs prog); PAI_REAL_GIT=true stands in for git
+        true = shutil.which("true")
+        base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for extra, rc in (({}, 0), ({"GIT_EXTERNAL_DIFF": "/opt/x"}, 2), ({"GIT_DIR": "/opt/x"}, 2)):
+            with self.subTest(extra):
+                p = subprocess.run([sys.executable, "-B", guard.__file__, "shim", "git", "stash", "show", "-p"],
+                                   env=dict(base, PAI_REAL_GIT=true, **extra), capture_output=True, text=True)
+                self.assertEqual(p.returncode, rc, p.stderr)
+
     def test_in_the_hook(self):
         with tempfile.TemporaryDirectory() as t:
             t = os.path.realpath(t)
@@ -63,7 +75,15 @@ class GitLists(unittest.TestCase):
                             ("$(git tag --format='git push')", 2), ("echo `git tag`", 2), ("cat <(git tag)", 2),
                             ("git tag -l # $x", 2), ("echo -D x | xargs git branch", 2), ("env git tag", 2),
                             ("GIT_DIR=/opt/x git tag", 2), ("LC_ALL=C git tag", 2), ("git tag; echo $HOME", 2),
-                            ("sh -c 'git tag'", 2), ("(git tag)", 0), ("ls && git branch -a", 0)):
+                            ("sh -c 'git tag'", 2), ("(git tag)", 0), ("ls && git branch -a", 0),
+                            # PAIR42 review: sort and uniq write files and run programs too (_git_pipe_words_ok)
+                            ("git stash show -p | sort -S 1b --compress-program=pkill", 2),
+                            ("git tag | sort --compress-prog=pkill", 2), ("git branch | sort -o /opt/x/f", 2),
+                            ("git branch | sort '-o' /opt/x/f", 2), ("git branch | sort -uo/opt/x/f", 2),
+                            ("git branch | sort --output=/opt/x/f", 2), ("git branch | sort -T /opt/x", 2),
+                            ("git branch | uniq - /opt/x/f", 2), ("git branch | uniq 5 6", 2),
+                            ("git branch | sort -k 2 -t / -rn | uniq -c", 0), ("git tag -l | sort -V | tail -3", 0),
+                            ("git branch | uniq -f 1 -c", 0)):
                 with self.subTest(cmd):
                     p = subprocess.run([sys.executable, "-B", guard.__file__, "bash", "--root", t],
                                        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t}),
