@@ -376,9 +376,18 @@ def _totals(text):
     return {"done": int(m.group(1)), "total": int(m.group(2)), "open": open_}
 
 
-ANSWER_COMMAND = "pai round answer %(lane)s --choice N --write"  # NOTES-FOR-rules.md: the shape assumed; the page never runs it
+ANSWER_COMMAND = "pai round answer %(lane)s --trust yes|no --write"  # the page never runs it; `pai round answer` takes --trust only
 DIALOG_WORDS = {"trust": "the folder-trust question", "permission": "a permission question",
                 "teach-auto-mode": "the \"Teach auto mode\" question", "other": "a question"}
+
+
+def dialog_command(row):
+    """What the owner runs for a lane held by a dialog: `pai round answer` answers the folder-trust dialog only; any other
+    dialog is answered in the lane's own window (its tmux session, as `pai round status` names it), else read from `pai round status`."""
+    if row.get("dialog") == "trust":
+        return ANSWER_COMMAND % {"lane": row["lane"]}
+    attach = (row.get("needs_owner") or {}).get("attach")
+    return attach or "pai round status"
 
 
 def dialog_todos(rows):
@@ -391,7 +400,7 @@ def dialog_todos(rows):
             out[row["lane"]] = {"kind": "dialog", "id": "dialog:%s" % row["lane"], "dialog": kind,
                                 "text": "lane %s is stopped at %s: read the screen (pai round status, or its tmux window) and answer it "
                                         "yourself" % (row["lane"], DIALOG_WORDS.get(kind, DIALOG_WORDS["other"])),
-                                "command": ANSWER_COMMAND % {"lane": row["lane"]}, "dir": None, "sha": None}
+                                "command": dialog_command(row), "dir": None, "sha": None}
     return out
 
 

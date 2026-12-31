@@ -121,7 +121,7 @@ agent 从不自己去读批注。例外：lane 拿到了包含 `_notes/` 的目�
 
 ## 4. 已经做了什么，没做什么
 
-已做：`pai round status` 在有未处理批注的 lane 下标出数量和草稿命令，`pai round next` 在它的消息旁边也写出来；`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（`pai round answer LANE --choice N --write`，具体形状由 rules 线确认；页面不运行任何命令，也不发送任何按键）。
+已做：`pai round status` 在有未处理批注的 lane 下标出数量和草稿命令，`pai round next` 在它的消息旁边也写出来；`/rules` 上方的老板视角（做完没有、能不能验收、哪些是我的事、未处理批注数），以及它下面的决策台账（3.1 节）；每份封存交接上的批注框（带 sha 检查、CSRF、登录），存成 round 目录里的纯 Markdown，交接的字节不动；批注的处理（1.2 节）；停在信任框或权限框的 lane 作为 owner 的第一件事列出，并写明要运行的命令（信任框用 `pai round answer LANE --trust yes|no --write`；其他框用 `pai round status` 给出的 `tmux attach` 那一行，pai 只回答信任框；页面不运行任何命令，也不发送任何按键）。
 
 另外已做：撤回和替换未处理的批注、整轮批注（1.2 节），都在终端里。
 

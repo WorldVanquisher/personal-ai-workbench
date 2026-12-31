@@ -466,11 +466,14 @@ class Boss(Base):
         rules, inbox = b["rules"], b["inbox"]
         self.assertEqual(rules["state"], "waiting for you")
         first = rules["todo"][0]
-        self.assertEqual((first["kind"], first["dialog"], first["command"]), ("dialog", "trust", "pai round answer rules --choice N --write"))
+        self.assertEqual((first["kind"], first["dialog"], first["command"]), ("dialog", "trust", "pai round answer rules --trust yes|no --write"))
         self.assertIn("folder-trust", first["text"])
         self.assertEqual(rules["todo"][1]["kind"], "handoff", "the sealed handoff is still theirs, after the dialog")
         self.assertEqual((inbox["todo"][0]["dialog"], inbox["state"]), ("permission", "waiting for you"))
         self.assertIn("permission", inbox["todo"][0]["text"])
+        # P33B: pai answers only the folder-trust dialog, and `--choice` is not an option of `pai round answer`: the page must not offer it
+        self.assertNotIn("--choice", inbox["todo"][0]["command"])
+        self.assertNotIn("round answer", inbox["todo"][0]["command"])
         js = self.req("GET", "/static/rules.js")[2].decode()
         self.assertIn('t.kind === "dialog"', js)
         self.assertNotIn("answer-dialog", js)
