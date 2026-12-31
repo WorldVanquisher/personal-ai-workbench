@@ -199,6 +199,19 @@ class Tasks(WB):
         self.assertNotIn("Traceback", p.stderr)
         self.assertIn("Next: pai run --dry-run --workers 1", p.stdout)
 
+    def test_task_list_names_an_unreadable_note_and_lists_the_others(self):
+        self.assert_ok(self.new("First job", "--write"))
+        with open(os.path.join(self.tasks, "legacy.md"), "wb") as f:
+            f.write(b"\xff\xfe not utf-8")
+        os.mkdir(os.path.join(self.tasks, "folder.md"))
+        p = self.pai("task", "list")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("first-job", p.stdout)
+        self.assertIn("legacy.md", p.stdout + p.stderr)
+        self.assertIn("not UTF-8", p.stdout + p.stderr)
+        self.assertIn("Next: pai run --dry-run --workers 1", p.stdout)
+
     def test_a_note_that_is_not_todo_does_not_suggest_a_run(self):
         src = os.path.join(self.tmp, "n.md")
         with open(src, "w") as f:
