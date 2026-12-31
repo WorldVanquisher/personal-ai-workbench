@@ -85,9 +85,13 @@ class Comments(unittest.TestCase):
                 self.assertEqual(self.hook(self.written(c))[0], 0, self.hook(self.written(c))[1])
 
     def test_the_words_of_a_typed_comment_are_read_as_in_1_1_0(self):
+        """PAIR40: except in a provably simple command (test_guard_simple_comments.py), where bash skips the comment."""
         for c in TRAILING_COMMENTS + COMMENT_LINES:
             with self.subTest(c):
-                self.assertEqual(self.hook(c)[0], 2)
+                self.assertEqual(self.hook(c)[0], 0 if guard.provably_simple(c) else 2)
+        self.assertEqual([c for c in TRAILING_COMMENTS + COMMENT_LINES if guard.provably_simple(c)],
+                         ["ls # done; pkill the thing", "echo x # a && git add -A", "echo ok # tidy; rm -rf /nonexistent/x",
+                          "# first build; kill the old server\nls", "# Step 1: git add stuff; then commit\nls"])
 
     def test_a_comment_line_in_a_written_script_is_not_code(self):
         for c in COMMENT_LINES:

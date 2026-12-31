@@ -99,10 +99,13 @@ class Still(Lane2):
                 self.assertNotIn("cannot tell", err)
 
     def test_r1_deleting_through_a_variable_is_still_refused(self):
-        # the delete rules do not read variables at all (they would be refused before and after)
+        # PAIR40: the delete rules read the variables that are certain (they were refused before); not certain: refused
         for cmd in ("W=@C@; S=$W/split; rm $S/x", "W=@C@; S=$W/split; rm -rf $S", "W=@C@; rm $W/x", "H=\"@H@\"; rm \"$H/x\""):
             with self.subTest(cmd):
-                self.assertIn("a pattern, brace, variable", self.blocked(cmd))
+                self.allowed(cmd)
+        for cmd in ("W=@C@; W=/opt; rm $W/x", "W=$(pwd); rm $W/x", "rm $W/x"):
+            with self.subTest(cmd):
+                self.blocked(cmd)
 
     # -- R2 / R3
     def test_r2_a_value_that_is_not_certain_is_still_refused(self):
@@ -226,10 +229,11 @@ class Untouched(Lane2):
 
     def test_delete_kill_and_tmux_are_as_before(self):
         for cmd in ("rm /tmp/gar-red.$$", "rm -f @C@/x.$$", "kill $$", "kill $PPID", "pkill -f x", "tmux kill-server",
-                    "W=@C@; S=$W/x; rm $S"):
+                    ):
             with self.subTest(cmd):
                 self.blocked(cmd)
         self.allowed("rm @C@/x 2>/dev/null")
+        self.allowed("W=@C@; S=$W/x; rm $S")  # PAIR40: a certain variable
 
 
 if __name__ == "__main__":
