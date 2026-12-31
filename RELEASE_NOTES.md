@@ -29,6 +29,20 @@ When a worker is refused, the message names the script and, when the guard can t
 A file run as `./F` whose first line names a program that is not a shell (`#!/usr/bin/env python3`, `#!/usr/bin/node`) is
 not read as shell: it gets only the git rules, as in 1.1.0.
 
+`#` comments are read as in 1.1.0: the guard does not cut them. A refused command named in a comment at the end of a line
+is still refused, as in 1.1.0 (`ls # then git push` typed, or in a script). In a script, a line that starts with `#` is
+skipped, as in 1.1.0. Because scripts now also get the write, delete and kill rules, a script line with such a command
+after a `;`, `&&` or `|` in its comment, such as `make # done; pkill the old server` or
+`ls # tidy; rm -rf /opt/x/old`, can now be refused where 1.1.0 ran the script (the words of the comment are read as a
+command). What to do: put the comment on a line of its own (`# done; pkill the old server`, then `make`), or word it
+without the command. A script that the write, delete and kill rules cannot parse as a whole (an apostrophe in a comment
+at the end of a line: `ls # it's done`) is read by them line by line, and the git rules then also read its `#` lines
+(a quote left open across a `#` line hides the commands after it from 1.1.0): such a script with a line like
+`# git commit is the owner's job` can be refused. Reword the comment or close the apostrophe.
+
+Everything 1.1.0 refused is still refused: the guard first runs the checks of 1.1.0 on the same text 1.1.0 read, and
+the 1.1.1 checks only after those allowed, so they can only refuse more.
+
 ### Changed
 
 - **First-run hint.** `pai task new … --write`, `pai task list` and `pai init` suggest `pai run --dry-run --workers 1`
@@ -62,18 +76,14 @@ not read as shell: it gets only the git rules, as in 1.1.0.
 - In a round where a lane ran headless, `pai round pause`, `resume`, `status --json` (`resume_plan`) and `brief` print
   `pai round launch LANE --headless --detach --write` for a lane that never started, not the window launch with
   `--paste-prompt`.
-- The guard no longer refuses a command or a script because of words in a `#` comment: `ls # done; pkill x` and a
-  `#!/bin/bash` first line are read as comments. Comments are cut line by line before `\`-continued lines are joined,
-  as the shell reads them: a comment ends at the end of its line, and a backslash in it does not join the next line, so
-  `# cmake .. \` followed by `git push origin main` is still refused (the push runs). A `#` inside a word after a
-  continued line (`echo a\` then `#x; pkill y`) is not a comment. Where the guard cannot be sure what the shell treats as
-  a comment, it cuts nothing from there on and reads the rest with its comments, as 1.1.0 did: a `${...}`, `$(...)` or
-  backquote that is not a plain word (`echo ${x:- # }`, `"${x:-"a # b"}"`), a here-document delimiter that is not a
-  plain word (`<<'END-X'`), `((...))`, a `#` after `<` or `>`, or a `#` after a `[` that no `]` has closed yet
-  (`a[ k # ]=1`, one word when `a` is an associative array). `$'...'` is read as a quote, with its `\'` escapes. A
-  test keeps a table of commands and scripts
-  with the verdict 1.1.0's guard gave each one, runs them through this guard and through bash with harmless stand-ins for
-  `git`, `pkill` and the write: what 1.1.0 refused is still refused unless bash shows that the part cut is a comment.
+- The guard refuses three kinds of command that 1.1.0 let through although bash runs the refused part: a comment that
+  ends in a backslash (`echo ok # note \` then `pkill -f claude`: the backslash in a comment does not join the next
+  line), a comment line whose apostrophe made the guard read the following lines as quoted (`V=$(cat VERSION)`,
+  `# it's the tag`, `git push`, `# won't retry`), and a here-document delimiter with more after the word
+  (`cat <<E-1`, which 1.1.0 read as `<<E` and so skipped the lines after the real end). These are extra checks that run
+  after those of 1.1.0; a test keeps a table of commands and scripts with the verdict 1.1.0's guard gave each one, and
+  another compares this guard with 1.1.0's on a few thousand seeded random commands and scripts: nothing 1.1.0 refused
+  is allowed.
 - `pai task list` names a note it cannot read (for example one that is not UTF-8, or a folder named `x.md`) and lists the
   others, instead of stopping with a traceback.
 - `pai round new`: when the core configuration cannot be written, the `pai init ...` line it prints now runs
