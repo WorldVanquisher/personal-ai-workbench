@@ -161,6 +161,21 @@ class Signin(L2Fixture):
         self.assertEqual(state, "unknown")
         self.assertNotIn(self.tmp, why)
 
+    # ---- PAIR47 P46CA-002: Claude Code 2.1.295+ (the guard hooks' onFailure block) ----------------------------------------
+    def test_an_old_or_unknown_claude_refuses_the_launch_and_starts_nothing(self):
+        for version, said in (("2.1.294 (Claude Code)", "Claude Code 2.1.294 is too old"), ("nonsense", "could not tell")):
+            for extra in ((), ("--write",)):
+                with self.subTest(version=version, extra=extra), mock.patch.dict(os.environ, {"FAKE_CLAUDE_VERSION": version}):
+                    code, out, err = self.go(*extra)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("REFUSED: " + said, out)
+                    self.assertIn("2.1.295 or newer", out)
+                    self.assertEqual(self.log_of("calls.jsonl"), [])
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_VERSION": "2.1.295 (Claude Code)"}):
+            code, out, err = self.go()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("claude   Claude Code 2.1.295 or newer", out)
+
     # ---- P2 ---------------------------------------------------------------------------------------------------------------
     def test_a_credential_in_the_environment_is_not_refused_and_its_value_is_not_read_out(self):
         self.behave(auth={"out": NOT_IN, "exit": 1})

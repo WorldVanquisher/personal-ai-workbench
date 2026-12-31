@@ -302,11 +302,22 @@ class Launch(unittest.TestCase):
         self.assertEqual(rl.paste_lane_prompt(self.tmux, self.ln, 2.0, self.lines.append), 1)
         self.assertIn("changed since pai round new rendered it", "\n".join(self.lines))
 
+    def test_an_old_claude_is_not_started(self):
+        """PAIR47 P46CA-002: the window launch asks `claude --version` (preview too) and starts nothing below 2.1.295."""
+        os.environ["FAKE_CLAUDE_VERSION"] = "2.1.290 (Claude Code)"
+        self.addCleanup(os.environ.pop, "FAKE_CLAUDE_VERSION", None)
+        for write in (False, True):
+            self.lines = []
+            self.assertEqual(self.launch(write=write, wait=1.0), 1, self.lines)
+            self.assertIn("REFUSED: Claude Code 2.1.290 is too old", "\n".join(self.lines))
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "starts.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(self.ln["work_dir"], "guard-settings.json")))
+
     def test_a_claude_that_exits_at_once_is_not_reported_as_started(self):
         """P29B-007: `launch --write` used to end with exit code 0 and "state exited" when claude died right after the
         start (not signed in, wrong command): the caller's `&&` went on as if the lane were up."""
         with open(self.claude, "w") as f:
-            f.write("#!/bin/sh\nexit 1\n")
+            f.write("#!/bin/sh\n[ \"$1\" = --version ] && { echo '2.1.332 (Claude Code)'; exit 0; }\nexit 1\n")  # past the version check
         saved = rl.START_SEEN
         rl.START_SEEN = 0.5
         self.addCleanup(setattr, rl, "START_SEEN", saved)

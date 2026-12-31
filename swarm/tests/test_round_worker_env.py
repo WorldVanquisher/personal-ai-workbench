@@ -30,6 +30,9 @@ FAKE = '''#!%s
 import json, os, subprocess, sys
 d = os.environ["FAKE_WORKER"]
 argv = sys.argv[1:]
+if argv[:1] == ["--version"]:  # the version check before a launch (Claude Code 2.1.295+ for the guard's onFailure)
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
 sys.stdin.read()
 settings = json.load(open(argv[argv.index("--settings") + 1]))
 hooks = {h["matcher"]: h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"]}

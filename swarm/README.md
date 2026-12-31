@@ -86,6 +86,8 @@ model: sonnet                 # haiku / sonnet / opus，不写就用 --model
 
 另外 `guard.py edit` 会拦下：写进 `.git`、写到 repo 外面（`/tmp` 除外）、写到任务 `paths` 以外。
 
+两个 hook 都带 `"onFailure": "block"` 和 `"timeout": 120`（秒）：hook 超时或崩溃时这次调用被拒，不再照跑。这需要 Claude Code 2.1.295 或更新：`run`（包括 `--dry-run`）先查 `claude --version`，版本更旧或查不出来就停下（用 `claude update` 升级）。
+
 已知漏洞，诚实说明：脚本里用绝对路径 `/usr/bin/git` 调 git 时，第 1 层看不到、第 2 层也绕过了，只有第 4 层能挡；而第 4 层对 root 用户无效。macOS 上如果你的 shell 配置把 Homebrew 路径插到 PATH 最前面，第 2 层也可能失效。默认只放行常见的测试/构建命令（`npm test`、`pytest`、`go test` 等），用 `--allow-bash "uv run *,make e2e *"` 加更多；`--bash-all` 放开全部 shell（git 仍然拦）。
 
 ## 开多少个 worker

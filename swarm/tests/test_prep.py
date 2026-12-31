@@ -37,6 +37,19 @@ class Headless(helpers.Fixture):
             return 0
         return len([l for l in read(self.log).splitlines() if not json.loads(l).get("extra")])
 
+    def test_an_old_claude_stops_the_run_before_anything_is_prepared(self):
+        """PAIR47 P46CA-002: onFailure block needs Claude Code 2.1.295+; an older one would let a hung or crashed guard hook pass."""
+        before = git(self.repo, "for-each-ref")
+        for args in (("--dry-run",), ()):
+            with self.subTest(args=args):
+                out = self.assert_refused(self.run_swarm("t1", *args, FAKE_CLAUDE_VERSION="2.1.294 (Claude Code)"),
+                                          "Claude Code 2.1.294 is too old", "2.1.295 or newer", "claude update")
+                self.assertNotIn("Traceback", out)
+                self.assertEqual(self.workers_run(), 0)
+                self.assertEqual(git(self.repo, "for-each-ref"), before)
+        out = self.assert_refused(self.run_swarm("t1", "--dry-run", FAKE_CLAUDE_VERSION="garbage"), "could not tell")
+        self.assertEqual(self.workers_run(), 0)
+
     def test_dry_run_is_read_only(self):
         tip = self.advance_main()
         before = git(self.repo, "for-each-ref")

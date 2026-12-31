@@ -898,6 +898,15 @@ def preflight(m, tmux, new):
     if not tmux.bin:
         problems.append("tmux is not installed (run `pai_swarm.py doctor`)")
     problems += agent_problems(m)
+    asked = set()  # PAIR47 P46CA-002: a guarded Claude lane needs Claude Code 2.1.295+ (onFailure block); asked once per program
+    for w in m.workers:
+        prog = tuple(m.program(w))
+        if m.guarded(w) and prog not in asked:
+            asked.add(prog)
+            import pai_swarm
+            why = pai_swarm.claude_version_problem(list(prog))
+            if why:
+                problems.append("lane %s: %s" % (w.lane, why))
     wins = tmux.windows(m.session)
     for w in m.workers:
         n = len(wins.get(w.lane) or [])
@@ -963,6 +972,7 @@ def ensure_workers(m, tmux, lanes):
     Returns the number of lanes that could not be started."""
     failed = 0
     wins, table, own = tmux.windows(m.session), process_table(), load_own(m)
+    versions = {}  # P46CA-002: every start of a guarded lane (`up`, `next`, `recover`) asks `claude --version`, once per program
     for w, rec, rl in lanes:
         if rl.get("handed_off"):
             log("HANDED OFF %-11s %s; not restarted" % (w.lane, describe_handoff(rl["handed_off"])))
@@ -976,6 +986,15 @@ def ensure_workers(m, tmux, lanes):
             failed += 1
             continue
         proc = lane_process(m, tmux, w, wins, table, own)
+        if proc["state"] in ("no-window", "exited") and m.guarded(w):
+            prog = tuple(m.program(w))
+            if prog not in versions:
+                import pai_swarm
+                versions[prog] = pai_swarm.claude_version_problem(list(prog))
+            if versions[prog]:
+                log("NOT STARTED %-12s %s" % (w.lane, versions[prog]))
+                failed += 1
+                continue
         argv, (env, unset) = m.argv(w, rec, rl), m.pane_env(w, rec, rl)
         if proc["state"] == "no-window":
             ok, err, ids = tmux.start(m.session, w.lane, w.worktree, argv, env, unset)

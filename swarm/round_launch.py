@@ -55,6 +55,19 @@ def claude_program():
     return os.environ.get("PAI_ROUND_CLAUDE") or "claude"
 
 
+def claude_version_gate(log, environ=None):
+    """True when `claude --version` names Claude Code 2.1.295 or newer (the guard hooks' onFailure block needs it; an older
+    claude ignores it and runs a command whose hook timed out or crashed). Else logs `REFUSED: ...` and returns False:
+    too old, or the version cannot be told. Asked in a preview as well, before anything is started."""
+    import pai_swarm
+    why = pai_swarm.claude_version_problem(claude_program(), env=dict(os.environ if environ is None else environ))
+    if why:
+        log("  REFUSED: %s" % why)
+        return False
+    log("  claude   Claude Code %s or newer (`claude --version`)" % pai_swarm.MIN_CLAUDE_TEXT)
+    return True
+
+
 def login_shell():
     return os.environ.get("PAI_ROUND_SHELL") or os.environ.get("SHELL") or "/bin/bash"
 
@@ -392,6 +405,8 @@ def launch(r, ln, write, paste_prompt, wait, log=print, tmux=None, allow_unbrack
         return 0
     if l2_refused:
         log("  nothing was started: `pai round l2 %s --write` regenerates the L2 (or add --allow-stale-l2)" % ln["name"])
+        return 1
+    if guard and not claude_version_gate(log):
         return 1
     action = "respawn the shell-only window" if w else ("new window" if tmux.has_session(sess) else "new session")
     log("  action   %s" % action)

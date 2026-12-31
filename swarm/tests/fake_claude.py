@@ -13,7 +13,7 @@ import sys
 import time
 
 if "--version" in sys.argv:
-    print("2.1.322 (Claude Code)")
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.322 (Claude Code)"))
     sys.exit(0)
 if "--help" in sys.argv:
     print("  --permission-prompts <target>\n" + ("" if os.environ.get("FAKE_NO_SCHEMA") else "  --json-schema <schema>\n"))

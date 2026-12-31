@@ -23,6 +23,9 @@ import termios
 import time
 import tty
 
+if sys.argv[1:2] == ["--version"]:  # the launcher's version check (Claude Code 2.1.295+ for the guard's onFailure): no session
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.332 (Claude Code) [fake]"))
+    sys.exit(0)
 d = os.environ["FAKE_ROUND_DIR"]
 try:
     with open(os.path.join(d, "behavior.json")) as f:
