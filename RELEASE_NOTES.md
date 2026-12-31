@@ -5,20 +5,24 @@
 The guard refuses everything 1.1.1 refused, with the same reason, and refuses a few more commands. It does not refuse
 less: replayed through the guard with each lane's own settings, 232 commands that the
 guard refused in real lanes are refused 194 times by 1.1.1 and 195 times by this version, and each of the 194 is
-refused here with 1.1.1's reason. The one more is a write to a relative path after `. $W/env.sh` (see below): an ordinary
-write the guard can no longer place, not a dangerous one.
+refused here with 1.1.1's reason. The one more is a write to a relative path in the lane's own folder after `cd $W/scratch` and
+`. $W/env.sh` (`cd $W/scratch; . $W/env.sh; ... > web.out`): an ordinary write the guard can no longer place, not a
+dangerous one. It needs the `cd $W` first: `. $W/env.sh; echo a > src/x` is still allowed. This version does not
+reduce false refusals.
 
 - How: the hook first runs all the checks of 1.1.1 exactly as 1.1.1 runs them; only when they allow are the checks
   run once more with the readings added since, which can then only add a refusal.
 - Closed (only more refusals): lines after a `<<` that bash does not read as a here-document are now checked: in
   arithmetic (`x=$((1<<y))`, nested ones too), in an array subscript (`a[1<<y]=2`), inside quotes, after a backslash
   or in a comment. So are pkill, `tmux kill-server` and `kill $PID` after a here-document with a delimiter such as
-  `E-1`; scripts run as `timeout 5 bash f.sh`, `nice -n 10 bash f.sh`, `time -p bash f.sh`, `if bash f.sh; then`,
+  `E-1` (these three under `pai round` only; `pai run` checks them as 1.1.1 does); scripts run as `timeout 5 bash f.sh`, `nice -n 10 bash f.sh`, `time -p bash f.sh`, `if bash f.sh; then`,
   `{ bash f.sh; }` or `! bash f.sh`; and, with task paths set, a write after `. file`, `source file` or `eval`, which
   can change a variable (it is checked once more as if the variables were unknown).
 - Unchanged from 1.1.1: a delete or kill target must be a literal path; a variable is not read for it
   (`W=/path/to/work; rm -rf $W/orig` is still refused). A write through a relative value (`F=src/x.py; echo > $F`)
   is judged as in 1.1.1. The words of a comment are read, as in 1.1.1.
+- Checking takes a little longer: an ordinary command 0.06 s → 0.07 s; in the worst case, a command written to be slow,
+  10.2 s → 22.9 s.
 - `pai run --dry-run` next to a task note that is not UTF-8 now names that note ("cannot be read: fix or move it")
   instead of stopping with a traceback.
 
@@ -27,7 +31,12 @@ Known limits (allowed, as in 1.1.0 and 1.1.1): a write through a variable whose 
 `git log --format=... | sh`, whose output bash runs; `GIT_TRACE=f git status` and `GIT_EXTERNAL_DIFF=prog git diff`; what
 `python3 x.py`, `node x.js`, make or any other program that is not a shell does; when no task paths are set, a script
 that the same command writes and then runs (`printf pkill > o; sh o`); and a script started through `coproc`,
-`exec -a x`, `env -u X`, `setsid`, `stdbuf` or `ionice`.
+`exec -a x`, `env -u X`, `setsid`, `stdbuf` or `ionice`. Also still allowed: `cat <<<abc` followed by `pkill a` on the
+next line, and `${a:1<<y}`.
+
+New false refusal: with two here-documents in one command, if the first contains an unclosed `((`, `$[` or `x[y[0]`
+(a regular expression such as `foo[^[]+` is enough), the text of the second is read as commands, so prose in it that
+says "git push" is refused.
 
 ## 1.1.1 (released 2026-12-31; tag v1.1.1)
 
