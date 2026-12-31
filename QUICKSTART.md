@@ -2,22 +2,33 @@
 
 English | [简体中文](QUICKSTART.zh-CN.md)
 
-**You need:** Linux, macOS or WSL; Python 3.11+, `git`, `tmux` and [uv](https://docs.astral.sh/uv/);
-Claude Code or Codex installed and logged in; a Git checkout that has a remote (for example a
-clone from GitHub). On native Windows only `pai edit` (section 5) and PAI's context commands
+**You need:** Linux, macOS or WSL; Python 3.11+, `git`, `tmux` and, for the one-line install,
+[uv](https://docs.astral.sh/uv/) (or the archive in section 1); Claude Code or Codex installed
+and logged in (not for `pai guide`); a Git checkout that has a remote (for example a clone from
+GitHub), or an empty folder to practise in (`pai init` makes the repository and a local remote). On native Windows only `pai edit` (section 5) and PAI's context commands
 run: use WSL (Ubuntu) for everything else, in a folder under the Linux file system.
 
 ## 1. Install
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 ```
 
 If uv says its bin folder is not on your PATH, run `uv tool update-shell` (or the
 `export PATH=…` line it prints) and **open a new terminal**. Then `pai --version` answers
-`pai 1.1.0`. No uv? The [release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0)
-has the same pai as a `.tar.gz` and a `.zip`, each with a `.sha256`; [INSTALL.md](INSTALL.md)
-shows the three lines to verify and install one (no sudo, nothing piped into a shell).
+`pai 1.1.1`. No uv? The [release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.1)
+has the same pai as a `.tar.gz` and a `.zip`, each with a `.sha256`; verify and install the `.tar.gz` (no sudo,
+nothing piped into a shell; Python 3.11+ is all it needs):
+
+```sh
+sha256sum -c pai-workbench-1.1.1.tar.gz.sha256     # macOS: shasum -a 256 -c …; it must say OK
+tar -xzf pai-workbench-1.1.1.tar.gz
+pai-workbench-1.1.1/bin/pai install                # copies it to ~/.local/share/pai-workbench
+export PATH="$HOME/.local/bin:$PATH"               # only if install said ~/.local/bin is not on PATH
+pai --version                                      # pai 1.1.1
+```
+
+[INSTALL.md](INSTALL.md) has the details.
 
 **Try the whole flow first, offline:** `pai guide` makes a disposable demo folder with a
 synthetic project, one task note and a FAKE worker (no account, credentials or network), and
@@ -27,11 +38,16 @@ everything landed; `pai guide --cleanup DIR` removes the folder. Needs git and t
 ## 2. Check your machine
 
 ```sh
-cd ~/code/myapp      # your Git checkout
+cd ~/code/myapp      # your Git checkout; or, to practise: mkdir -p ~/code/myapp && cd ~/code/myapp
 pai doctor           # changes nothing; every problem comes with the command that fixes it
 ```
 
-Before `pai init` it reports this checkout as not set up yet: that is the next step. Missing
+Before `pai init` it reports this folder as not set up yet: that is the next step. A missing
+`claude` (or `codex`) is listed under `FOR YOUR FIRST RUN` (once `pai init` has named your agent, under
+`ESSENTIAL`): install and log in before `pai run`.
+In an empty folder `pai init` makes the repository and a local remote for you. On a new machine
+git must know who you are or `pai init` stops before its first commit and prints the two
+`git config --global user.name` / `user.email` lines to run. Missing
 `git`, `tmux` or `gh`? `pai setup --install-missing` installs them with your system's package
 manager. Agent logins stay yours (`claude`, then `/login`; or `codex login`).
 
@@ -40,10 +56,26 @@ manager. Agent logins stay yours (`claude`, then `/login`; or `codex login`).
 ```sh
 pai init             # Enter keeps each suggested value; type claude or codex when asked for the agent
 pai task new "Add a contributing note" --body "Create CONTRIBUTING.md with three lines on how to run the tests." --write
-pai run --dry-run    # shows what would happen; changes nothing
-pai run --workers 1 --yes   # one worktree, branch and agent window for this task
+pai run --workers 1 --dry-run   # shows what would happen; changes nothing
+pai run --workers 1 --yes       # one worktree, branch and agent window for this task
 pai status
 ```
+
+Without `--workers 1` pai plans two lanes, and the second one has no task. Without a terminal
+(a script) `pai init` cannot ask: give it `pai init --yes --new --default-agent claude --check
+'test=test -f CONTRIBUTING.md'`. For the practice folder, use `test -f CONTRIBUTING.md` as the review
+check when `pai init` asks. To stop the run when you are done: `pai cleanup --apply --stop-running`.
+
+**No tests, or not Python?** pai needs neither. The review check is any command you approve that
+exits 0 when the work is fine: `pai init --update --check 'test=make build'` (or `npm run build`,
+`go build ./...`, `sh -n scripts/deploy.sh`). Keep the name `test`. pai runs the words as a program,
+not as a shell line: a `&&` or a pipe must be wrapped in `sh -c '...'`. If your folder already holds
+files but is not a Git repository, run `git init`, write a `.gitignore` (secrets, `node_modules/`, build output) and commit your files first: the first commit that
+`pai init` makes holds only its own starting files, so the agent's worktree would not have yours. After `pai init`, commit the files
+it wrote (`git add AGENTS.md CLAUDE.md .env.example .gitignore`, `git commit -m "pai init"`). Only if it printed
+`created local remote … as origin` (check with `git remote -v`), also push your branch there (`git push -u origin main`,
+or your branch's name); otherwise the first round stops with "the remote has no branch main". If `origin` is your own
+remote, skip that push: pai never pushes for you, and whether to push is your decision (docs/FIRST-USE.md, step 2a).
 
 `pai init` lists every file before it writes it: the configuration, a short `AGENTS.md`, `CLAUDE.md`, `.env.example` and
 `.gitignore` where missing, and the untracked `CLAUDE.local.md` (the mastermind manual). It never overwrites a file of yours.
@@ -51,9 +83,14 @@ pai status
 `pai status` exits with 1 when a lane waits for you, has no task yet, or its agent has exited (a finished worker looks like that too); 0 while every agent runs with its task.
 If it says **waiting for folder trust**, the agent is asking whether to trust its folder: read
 the question and answer it yourself (`pai trust` opens it in this terminal, or type it in
-`pai web` below); pai then sends the task. When the agent is done, `pai pr plan a` shows what
+`pai web` below); pai then sends the task. A worker cannot commit (pai's guard refuses git writes in a
+lane), so its work waits uncommitted in the lane's worktree (`pai status` prints the path): read it, then
+commit it yourself with `git -C WORKTREE add -A && git -C WORKTREE commit -m "Add a contributing note"`.
+When the agent is done, `pai pr plan a` shows what
 would be published and what is still missing (it needs a review check, which `pai init` asks
-for); nothing is pushed until you run `pai pr open a`.
+for); nothing is pushed until you run `pai pr open a`. `pai pr plan` ends with BLOCKED lines
+while the lane has no commit yet, and always in a practice folder (its remote is a folder on this
+machine): pai cannot open a GitHub PR there, and that is expected.
 
 ## 4. Watch and talk to the agents in your browser
 

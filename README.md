@@ -30,7 +30,7 @@ the download, the previous version is kept for a rollback). **If you already use
 [uv](https://docs.astral.sh/uv/)**, it is one line instead (Linux, macOS or WSL; needs git):
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 ```
 
 If uv warns that its bin folder is not on your PATH, run the `export PATH=…` line it prints
@@ -38,7 +38,7 @@ If uv warns that its bin folder is not on your PATH, run the `export PATH=…` l
 `pai doctor` → `pai init` → `pai task new "TITLE" --write` → `pai run --dry-run`.
 Upgrade: the same line with the new version. Remove: `uv tool uninstall pai-workbench`
 (your configuration and task notes stay). The archives are on the
-[v1.1.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0), as in the Quick start below.
+[v1.1.1 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.1), as in the Quick start below.
 
 PAI keeps an AI-assisted project's working memory in plain Markdown files, and runs coding
 agents against it under your control.
@@ -65,9 +65,9 @@ Linux, macOS or WSL, with Python 3.11+, git and tmux. Nothing needs sudo, and no
 piped into a shell:
 
 ```sh
-sha256sum -c pai-workbench-1.1.0.tar.gz.sha256      # macOS: shasum -a 256 -c pai-workbench-1.1.0.tar.gz.sha256
-tar -xzf pai-workbench-1.1.0.tar.gz
-pai-workbench-1.1.0/bin/pai install                  # a verified copy in ~/.local/share/pai-workbench, `pai` in ~/.local/bin
+sha256sum -c pai-workbench-1.1.1.tar.gz.sha256      # macOS: shasum -a 256 -c pai-workbench-1.1.1.tar.gz.sha256
+tar -xzf pai-workbench-1.1.1.tar.gz
+pai-workbench-1.1.1/bin/pai install                  # a verified copy in ~/.local/share/pai-workbench, `pai` in ~/.local/bin
 ```
 
 If `install` says `~/.local/bin is not on PATH`, run the one line it prints for your shell
@@ -78,8 +78,8 @@ Then, inside your Git checkout:
 pai doctor               # tools, agent logins, remote access; changes nothing
 pai init                 # asks a few questions; Enter keeps each suggested default
 pai task new "Add a --json flag to export" --body "Done when: make test passes" --write
-pai run --dry-run        # what would happen; changes nothing
-pai run                  # starts the agents, one tmux window each
+pai run --workers 1 --dry-run   # what would happen; changes nothing (without --workers 1: two lanes, the second idle)
+pai run --workers 1             # starts the agent, one tmux window
 pai status               # per lane: process, trust prompt, input, task dispatch, Remote Control
 pai web                  # the same run in your browser (Ctrl-C stops it)
 ```
@@ -91,8 +91,8 @@ prompt for you to answer; the task follows. Upgrading is the same three lines wi
 archive: the previous version keeps working if anything fails, and your configuration and
 task notes are not touched.
 
-**Getting the archive.** Download `pai-workbench-1.1.0.tar.gz` and its `.sha256` from the
-[v1.1.0 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.0) (the `.zip` is the same files, for Windows). The same archives
+**Getting the archive.** Download `pai-workbench-1.1.1.tar.gz` and its `.sha256` from the
+[v1.1.1 release page](https://github.com/WorldVanquisher/personal-ai-workbench/releases/tag/v1.1.1) (the `.zip` is the same files, for Windows). The same archives
 can be built from a Git clone of the repository (`tools/` is not in the archive):
 `python3 -B tools/build_bundle.py --out dist`.
 

@@ -149,7 +149,7 @@ def lane_facts(r, ln, price, problems):
     except OSError as e:
         problems.append("%s: cannot list the handoff: %s" % (name, e.strerror or e))
         patches = proposals = 0
-    return {"name": name, "state": st["state"], "usd": usd, "unknown": unknown, "patches": patches, "proposals": proposals}
+    return {"name": name, "state": st["state"], "doing": st.get("doing", 0), "usd": usd, "unknown": unknown, "patches": patches, "proposals": proposals}
 
 
 def round_rows(r, cfg):
@@ -163,7 +163,7 @@ def round_rows(r, cfg):
             facts[ln["name"]] = lane_facts(r, ln, price, problems)
         except (OSError, ValueError, KeyError, TypeError) as e:
             problems.append("%s: cannot be read: %s" % (ln["name"], e))
-            facts[ln["name"]] = {"name": ln["name"], "state": "?", "usd": 0.0, "unknown": 0, "patches": 0, "proposals": 0}
+            facts[ln["name"]] = {"name": ln["name"], "state": "?", "doing": 0, "usd": 0.0, "unknown": 0, "patches": 0, "proposals": 0}
     reviewer = {}  # lane -> its review lane
     for ln in lanes:
         t = review_target(ln, names)
@@ -200,6 +200,8 @@ def round_rows(r, cfg):
         for x in ([f] + ([facts[rv["name"]]] if rv else [])):
             if x["state"] != "done":
                 unfinished.append("%s (%s): %s" % (x["name"], r.get("round"), hs.HL_WORDS.get(x["state"], x["state"])))
+        if f["state"] == "done" and f["doing"]:
+            unfinished.append("%s (%s): DONE is there%s" % (f["name"], r.get("round"), hs.doing_text({"doing": f["doing"]})))
         if f["state"] == "done" and rv is None and not _is_review(ln):
             unfinished.append("%s (%s): done, no review lane" % (f["name"], r.get("round")))
         elif f["state"] == "done" and rv is not None and facts[rv["name"]]["state"] == "done" and text is None:

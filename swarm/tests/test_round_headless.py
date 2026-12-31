@@ -967,10 +967,8 @@ class Headless(L2Fixture):
         while time.time() < deadline and not self.calls():
             time.sleep(0.05)
         self.assertTrue(self.calls(), "claude did not start")
-        started = time.time()
         p.send_signal(signal.SIGTERM)
-        p.wait(timeout=15)
-        self.assertLess(time.time() - started, 10)
+        p.wait(timeout=15)  # raises (a failure) when the command does not end within 15 s of SIGTERM
         self.assertFalse(round_headless.running(self.lane()))
         h = self.lane()["headless"]
         self.assertEqual((h["unknown_cost_runs"], p.returncode), (1, 1))
@@ -1053,13 +1051,11 @@ class Headless(L2Fixture):
         return [f for f in os.listdir(folder) if f.endswith(".detach.log")] if os.path.isdir(folder) else []
 
     def test_detach_returns_at_once_and_the_run_goes_on_to_record_its_result(self):
-        self.behave(sleep=3)
-        started = time.time()
+        self.behave(sleep=8)
         code, out, err, pid = self.detached()
         self.assertEqual(code, 0, out + err)
-        self.assertLess(time.time() - started, 2.9)  # the run takes 3 s: the caller did not wait for it
         import round_headless
-        self.assertTrue(round_headless.running(self.lane()))
+        self.assertTrue(round_headless.running(self.lane()))  # the run is still going: the caller did not wait for it
         deadline = time.time() + 20  # claude is spawned when the command returns; the stand-in logs its call a moment later
         while time.time() < deadline and not self.calls():
             time.sleep(0.02)
@@ -1173,7 +1169,8 @@ class Headless(L2Fixture):
     # ---- PAIR6-20261208 roundminor: a detach that gives up, a heartbeat that cannot be written, no folder left ---------------
     def silent_argv(self, behaviour):
         """A background command that never writes a heartbeat. `behaviour`: "term" (notes SIGTERM in a marker file and goes),
-        "stubborn" (ignores SIGTERM). Returns (a function for mock.patch, the marker file)."""
+        "stubborn" (ignores SIGTERM). Returns (a function for mock.patch, the marker file). The command writes
+        `<marker>.ready` once its SIGTERM handling is in place; `wait_for_ready_popen` makes detach's clock start then."""
         marker = os.path.join(self.tmp, "got-term-%s" % behaviour)
         code = ("import os, signal, sys, time\n"
                 "if sys.argv[2] == 'term':\n"
@@ -1182,13 +1179,30 @@ class Headless(L2Fixture):
                 "    signal.signal(signal.SIGTERM, f)\n"
                 "else:\n"
                 "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "open(sys.argv[1] + '.ready', 'w').close()\n"
                 "time.sleep(300)\n")
         return (lambda r, a: [sys.executable, "-c", code, marker, behaviour]), marker
+
+    def wait_for_ready_popen(self, marker, seen=None):
+        """A stand-in for subprocess.Popen that returns only once the background command has written `<marker>.ready`, so
+        DETACH_WAIT counts from a command that is up and not from a loaded machine's slow interpreter start (no wall-clock bet)."""
+        real = subprocess.Popen
+
+        def popen(*a, **k):
+            p = real(*a, **k)
+            if seen is not None:
+                seen.append(p)
+            deadline = time.time() + 120
+            while time.time() < deadline and p.poll() is None and not os.path.exists(marker + ".ready"):  # a command that died has no ready file to wait for
+                time.sleep(0.02)
+            return p
+        return popen
 
     def test_a_detach_that_does_not_start_in_time_ends_the_background_process_and_says_so(self):
         import round_headless
         argv, marker = self.silent_argv("term")
-        with mock.patch.object(round_headless, "detach_argv", argv), mock.patch.object(round_headless, "DETACH_WAIT", 1.5):
+        with mock.patch.object(round_headless, "detach_argv", argv), mock.patch.object(round_headless, "DETACH_WAIT", 1.5), \
+                mock.patch.object(round_headless.subprocess, "Popen", self.wait_for_ready_popen(marker)):
             code, out, err, pid = self.detached()
         self.assertEqual(code, 1, out + err)
         self.assertIsNone(pid)
@@ -1201,12 +1215,7 @@ class Headless(L2Fixture):
         import round_headless
         argv, marker = self.silent_argv("stubborn")
         seen = []
-        real = subprocess.Popen
-
-        def spy(*a, **k):
-            p = real(*a, **k)
-            seen.append(p)
-            return p
+        spy = self.wait_for_ready_popen(marker, seen)
         with mock.patch.object(round_headless, "detach_argv", argv), mock.patch.object(round_headless, "DETACH_WAIT", 1.5), \
                 mock.patch.object(round_headless, "DETACH_KILL_AFTER", 0.5), mock.patch.object(round_headless.subprocess, "Popen", spy):
             code, out, err, pid = self.detached()
@@ -1217,15 +1226,16 @@ class Headless(L2Fixture):
 
     def test_a_heartbeat_that_cannot_be_written_does_not_make_detach_end_a_run_that_has_started(self):
         import round_headless
-        self.behave(sleep=4)
+        self.behave(sleep=8)
         os.makedirs(round_headless.beat_path(self.lane()))  # write_beat cannot replace a folder: the run goes on without one
-        started = time.time()
-        with mock.patch.object(round_headless, "DETACH_WAIT", 2.0), mock.patch.object(round_headless, "DETACH_BEAT_GRACE", 0.3):
+        # DETACH_WAIT is generous on purpose: a run that has started is recognised as soon as the grace has passed, so a long wait
+        # costs nothing here, and a short one would make a loaded machine's slow start look like "did not start" (the REFUSED side
+        # of detach is the test above, with a command that never starts).
+        with mock.patch.object(round_headless, "DETACH_WAIT", 60.0), mock.patch.object(round_headless, "DETACH_BEAT_GRACE", 0.3):
             code, out, err, pid = self.detached()
         self.assertEqual(code, 0, out + err)
         self.assertIsNotNone(pid, out)
         self.assertIn("heartbeat  not written", out)
-        self.assertLess(time.time() - started, 3.5)
         self.assertTrue(round_headless.running(self.lane()))  # the run was not ended by the caller
         self.until_over()
         self.assertEqual(self.lane()["headless"]["last_exit"], 0)

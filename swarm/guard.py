@@ -36,12 +36,22 @@ of them would also stop ordinary work:
   - a symbolic link made earlier in the same command line (`ln -sfn /elsewhere wt/l && rm -rf wt/l/x`): the link does
     not exist yet when the command is checked, so the target still resolves inside the lane.
 Scripts (PAIR24): a file that the same command writes with a here-document and then runs with a shell, and an existing untracked
-file of the lane's own places that a shell runs, are read like typed commands (_written_scripts, check_existing_scripts). Still
+file of the lane's own places that a shell runs, are read like typed commands: the git rules, where it writes and, with --strict-destructive, what it deletes and kills
+(_written_scripts, check_written_scripts_extra, check_existing_scripts). Relative paths are read from the hook's cwd, a `cd` that the
+script does is followed inside the script only. A file run as `./F` whose `#!` line names a program that is not a shell
+(python3, node) gets only the git rules on its lines that do not start with `#`, as in 1.1.0 (_read_by_a_shell). Comments
+(PAIR39): nothing is cut from a typed command, and a script loses only its lines that start with `#` (_script_text_v110), as in
+1.1.0; the words of a comment at the end of a line are read. hook_main runs the 1.1.0 checks first, on the text 1.1.0 read,
+and the 1.1.1 checks only when those allow, so 1.1.1 refuses everything 1.1.0 refused (swarm/tests/test_guard_vs_110.py and
+test_guard_vs_110_random.py check it against 1.1.0's verdicts). The 1.1.1 checks also read the command without its `#` lines
+and a script with a `#` line kept after a backslash, and a backslash after a comment not joining (_script_text_v111), and
+once more with `<<E-1` read as the shell reads it (_whole_word_delimiters). Still
 unseen: what `python3 x.py`, `node x.js`, make or any program that is not a shell does, a script that is tracked by git, one
 over 16 KiB or 300 lines, or outside the lane, and a script named through a variable or a glob.
 The deterministic part is narrower than "everything is blocked": every deleter and killer it recognises must name literal
 targets inside the lane. Anything beyond that is for the brief, the permission mode and a person to watch.
 """
+import contextlib
 import json
 import os
 import re
@@ -722,6 +732,30 @@ def _is_op(tok):
     return tok in SHELL_OPS or tok.startswith(("|", "&", ";", ">", "<"))
 
 
+HEREDOC_START_V110 = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2")  # as in 1.1.0: `<<E-1` is read as E
+HEREDOC_START_WORD = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2(?=$|[ \t;&|<>)])")  # `<<E-1`: not E
+_HEREDOC_START = [HEREDOC_START_V110]  # what _line_heredocs reads; _whole_word_delimiters() swaps it for one 1.1.1 check
+
+
+@contextlib.contextmanager
+def _whole_word_delimiters():
+    """Inside: a here-document delimiter is a whole word (`<<E-1` has no plain delimiter, so no body is skipped). 1.1.0 read
+    `<<E-1` as `<<E`, and the body it skipped went on to the end (`cat <<E-1`, `E-1`, then `pkill x` was not read). The
+    1.1.0 checks keep 1.1.0's reading; hook_main runs them once more inside this, only to refuse more (PAIR39)."""
+    before = _HEREDOC_START[0]  # it may be entered again for a script on disk (check_existing_scripts) inside hook_main's pass
+    _HEREDOC_START[0] = HEREDOC_START_WORD
+    try:
+        yield
+    finally:
+        _HEREDOC_START[0] = before
+
+
+def _odd_delimiter(command):
+    """True when a here-document delimiter is read differently by the two: a word goes on after it (`<<E-1`)."""
+    return any(HEREDOC_START_V110.match(command, m.start()) and not HEREDOC_START_WORD.match(command, m.start())
+               for m in re.finditer("<<", command))
+
+
 def _line_heredocs(line):
     """[(dash, delimiter, quoted)] for the here-documents that start on this line: `<<` outside quotes (not `<<<`), then the
     delimiter word; QUOTED when it is 'E', "E" or \\E (then the body is not expanded: no $(...) or backticks run in it)."""
@@ -738,7 +772,7 @@ def _line_heredocs(line):
         elif c in "'\"":
             q = c
         elif line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
-            m = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2").match(line, i)
+            m = _HEREDOC_START[0].match(line, i)
             if m:
                 out.append((m.group(1), m.group(3), bool(m.group(2)) or line[m.start(3) - 1] == "\\"))
                 i = m.end() - 1
@@ -937,8 +971,10 @@ _SHELL_OPT_VALUE = {"-o", "-O", "--rcfile", "--init-file"}
 
 
 def _runs_of_scripts(command):
-    """The file words that a shell runs in this command (text, here-document bodies dropped): `bash F`, `sh -e F`, `. F`,
-    `source F`, `./F`, `/opt/x/F`. Not `bash -c STRING`, not `bash -n F` (parse only). Words with $, `, * or ? are skipped."""
+    """[(file word, BY_SHELL)] for the files that this command runs (text, here-document bodies dropped): `bash F`, `sh -e F`,
+    `. F`, `source F` (BY_SHELL: a shell reads F whatever its first line says), `./F`, `/opt/x/F` (run as a program: its `#!`
+    line says what reads it, see _read_by_a_shell). Not `bash -c STRING`, not `bash -n F` (parse only). Words with $, `, *
+    or ? are skipped."""
     toks = _tokens(_strip_heredocs(command).replace("\n", " ; "))
     out, start = [], True
     k = 0
@@ -959,7 +995,7 @@ def _runs_of_scripts(command):
             continue
         start = False
         base = os.path.basename(raw)
-        word = None
+        word, by_shell = None, True
         if base in SCRIPT_SHELLS:
             j = k + 1
             while j < len(toks) and not _is_op(toks[j]):
@@ -981,9 +1017,9 @@ def _runs_of_scripts(command):
             if k + 1 < len(toks) and not _is_op(toks[k + 1]):
                 word = toks[k + 1]
         elif "/" in raw:
-            word = raw
+            word, by_shell = raw, False
         if word and not re.search(r"[$`*?\[\]{}~]", word):
-            out.append(word)
+            out.append((word, by_shell))
         k += 1
     return out
 
@@ -1038,9 +1074,52 @@ def _heredoc_files(command):
     return files
 
 
-def _script_text(body):
-    """The lines of a script that a shell would run: a comment line is not a command (`# git add is refused here`)."""
+def _script_text_v110(body):
+    """How 1.1.0 read every script: the lines without the ones that start with `#` (`# git add is refused here`). Nothing else
+    is cut: a comment at the end of a line is read with its words, as in a typed command. The 1.1.0 checks of a script read
+    this text and nothing else (PAIR39)."""
     return "\n".join(ln for ln in body.split("\n") if not ln.lstrip().startswith("#"))
+
+
+_MAY_COMMENT = re.compile(r"(?:^|[ \t;&|()])#")
+
+
+def _script_text_v111(body):
+    """What the 1.1.1 checks read (they run after those of 1.1.0 and only add refusals), for a script and, in hook_main, for a
+    typed command: the text of _script_text_v110, with two differences, both of which only show more text as commands.
+    A line that starts with `#` right after a line that ends in a backslash is kept: the shell joins the two first
+    (`echo a\\` then `#x; pkill y` is `echo a#x; pkill y`, and the pkill runs). A line that may have a comment in it and
+    ends in a backslash loses that backslash, so the next line is read on its own: a backslash in a comment does not
+    join (`echo ok # note \\` then `pkill y` runs the pkill). Nothing is cut from a line."""
+    out, joined = [], False
+    for ln in body.split("\n"):
+        if joined or not ln.lstrip().startswith("#"):
+            joined = (len(ln) - len(ln.rstrip("\\"))) % 2 == 1
+            if joined and _MAY_COMMENT.search(ln):
+                ln, joined = ln[:-1], False
+            out.append(ln)
+        else:
+            joined = False
+    return "\n".join(out)
+
+
+SHEBANG_SHELLS = SCRIPT_SHELLS | {"ash", "mksh", "yash", "posh", "busybox", "fish"}
+
+
+def _read_by_a_shell(text, by_shell):
+    """True when a shell reads TEXT: it is run as `bash F`, `sh F`, `. F` or `source F` (BY_SHELL), or run as `./F` and its
+    first line is not a `#!` line (the shell that cannot exec it runs it itself) or names a shell (`#!/bin/sh`,
+    `#!/usr/bin/env bash`, `#!/usr/bin/env -S bash -e`). False for `#!/usr/bin/env python3`, `#!/usr/bin/node` and the like."""
+    if by_shell or not text.startswith("#!"):
+        return True
+    words = text[2:].split("\n", 1)[0].split()
+    if not words:
+        return True
+    prog = os.path.basename(words[0])
+    if prog == "env":
+        rest = [w for w in words[1:] if not w.startswith("-") and not VAR_ASSIGN_RE.match(w)]
+        prog = os.path.basename(rest[0]) if rest else ""
+    return prog in SHEBANG_SHELLS
 
 
 def _first_refused_line(body, check, skip_apply=False):
@@ -1051,17 +1130,18 @@ def _first_refused_line(body, check, skip_apply=False):
 
 
 def _written_scripts(command, via, scratch=None):
-    """G1. The reason for a refusal, or None."""
+    """G1. The reason for a refusal, or None. The 1.1.0 check: the git rules on _script_text_v110 of every script, whatever
+    reads it."""
     if via >= SCRIPT_DEPTH or "<<" not in command:
         return None
     files = _heredoc_files(command)
     if not files:
         return None
-    for word in _runs_of_scripts(command):
+    for word, _by_shell in _runs_of_scripts(command):
         body = files.get(os.path.normpath(word))
         if body is None:
             continue
-        body = _script_text(body)
+        body = _script_text_v110(body)
         if body.count("\n") >= SCRIPT_MAX_LINES:
             continue
         reason = check_command(body, via=via + 1, apply_ok=scratch(body) if scratch else None, scratch=scratch)
@@ -1070,8 +1150,47 @@ def _written_scripts(command, via, scratch=None):
     return None
 
 
-def _script_reason(word, body, reason, how):
+def _whole_git_rules(text, whole, via, scratch=None):
+    """1.1.1: the git rules on the whole script WHOLE, with its `#` lines, when TEXT (the script without them) cannot be
+    parsed: a `#` line inside a quote that spans lines is part of the string, and dropping it leaves a quote open over
+    the rest (`echo 'a` then `# b'; git push` runs the push, which 1.1.0 did not read). Only then, so that a whole comment
+    line of an ordinary script adds no refusal."""
+    if whole == text or _simple_commands(_join_continuations(text)) is not None:
+        return None
+    return check_command(whole, via=via + 1, apply_ok=scratch(whole) if scratch else None, scratch=scratch)
+
+
+def check_written_scripts_extra(command, extra, via=0):
+    """H1 (1.1.1, run after the 1.1.0 checks: it only adds refusals). For a script that COMMAND writes with a here-document
+    and runs with a shell: the git rules on _script_text_v111, and the rules that are not git rules (where a command
+    writes, what it deletes and kills). EXTRA is a function: text -> reason or None. A long script is not read."""
+    if via >= SCRIPT_DEPTH or "<<" not in command:
+        return None
+    files = _heredoc_files(command)
+    if not files:
+        return None
+    for word, by_shell in _runs_of_scripts(command):
+        body = files.get(os.path.normpath(word))
+        if body is None or not _read_by_a_shell(body, by_shell):  # a Python or node file: not shell, these rules do not apply
+            continue
+        text = _script_text_v111(body)
+        if text.count("\n") >= SCRIPT_MAX_LINES:
+            continue
+        kept = text != _script_text_v110(body)  # not the text that 1.1.0 read
+        reason = ((check_command(text, via=via + 1) if kept else None) or _whole_git_rules(text, body, via)
+                  or extra(text, body)
+                  or check_written_scripts_extra(text, extra, via + 1))  # a script that writes and runs another one
+        if reason:
+            line = _first_refused_line(text, extra)
+            return "the script %s (written by this command and run by it) has a command that is refused%s: %s" % (
+                word, " (`%s`)" % line[:120] if line else "", reason)
+    return None
+
+
+def _script_reason(word, body, reason, how, extra=None):
     line = _first_refused_line(body, lambda ln: check_command(ln, depth=1), skip_apply="`git apply`" not in reason)
+    if not line and extra:  # a refusal of the write or kill rules: the first line they refuse by itself (variables set above are not seen)
+        line = _first_refused_line(body, extra)
     return "the script %s (%s) has a command that is refused%s: %s" % (
         word, how, " (`%s`)" % line[:120] if line else "", reason)
 
@@ -1091,16 +1210,17 @@ def _is_tracked(path):
 SCRIPT_FILES_MAX = 12  # distinct files read for one command: a script that runs itself or a ring of scripts costs one read each
 
 
-def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None):
+def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None, extra=None):
     """G2. A shell in COMMAND runs a file that already exists: read it when it is a regular file (not a link) of at most
     SCRIPT_MAX_BYTES, inside one of PLACES (the worktree and the lane's own folders), not tracked by git (a tracked script,
     such as a test helper, is the repository's own and may use git in a scratch repository), and check what is in it like a
-    typed command. Whatever cannot be read, or told, is not looked at (as before). Returns a reason or None."""
+    typed command; EXTRA (text -> reason or None) adds the rules that are not git rules (see hook_main). Whatever cannot be
+    read, or told, is not looked at (as before). Returns a reason or None."""
     if via >= SCRIPT_DEPTH:
         return None
     seen = set() if seen is None else seen
     real_places = [_real(p) for p in places if p]
-    for word in _runs_of_scripts(command):
+    for word, by_shell in _runs_of_scripts(command):
         path = word if os.path.isabs(word) else os.path.join(cwd or ".", word)
         try:
             st = os.lstat(path)
@@ -1121,13 +1241,31 @@ def check_existing_scripts(command, cwd, places, via=0, scratch=None, seen=None)
             continue
         if len(data) > SCRIPT_MAX_BYTES or "\0" in text:
             continue
-        text = _script_text(text)
-        if text.count("\n") >= SCRIPT_MAX_LINES:
-            continue
-        reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
-                  or check_existing_scripts(text, cwd, places, via + 1, scratch, seen))
+        if extra is None:  # the 1.1.0 check: the git rules on _script_text_v110, whatever reads the file
+            text = _script_text_v110(text)
+            if text.count("\n") >= SCRIPT_MAX_LINES:
+                continue
+            reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
+                      or check_existing_scripts(text, cwd, places, via + 1, scratch, seen))
+        else:  # 1.1.1, after the 1.1.0 check (it only adds refusals): a file that a shell reads, with the rules of a typed command
+            if not _read_by_a_shell(text, by_shell):
+                continue  # `#!/usr/bin/env python3`: the 1.1.0 check has read it with the git rules, as 1.1.0 did
+            whole = text
+            kept = _script_text_v111(text) != _script_text_v110(text)  # not the text that 1.1.0 read
+            text = _script_text_v111(text)
+            if text.count("\n") >= SCRIPT_MAX_LINES:
+                continue
+            reason = ((check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch) if kept
+                       else None)
+                      or _whole_git_rules(text, whole, via, scratch)
+                      or extra(text, whole) or check_written_scripts_extra(text, extra, via + 1)
+                      or check_existing_scripts(text, cwd, places, via + 1, scratch, seen, extra))
+            if not reason and "<<" in whole and _odd_delimiter(whole):
+                with _whole_word_delimiters():  # `<<E-1` in the script, not in the typed command: once more, as hook_main does
+                    reason = (check_command(text, via=via + 1, apply_ok=scratch(text) if scratch else None, scratch=scratch)
+                              or _whole_git_rules(text, whole, via, scratch) or extra(text, whole))
         if reason:
-            return _script_reason(word, text, reason, "already on disk and run by this command")
+            return _script_reason(word, text, reason, "already on disk and run by this command", extra)
     return None
 
 
@@ -2436,6 +2574,80 @@ def _parse(argv):
     return root, allowed, rest
 
 
+class _BashContext:
+    """What the checks of one Bash hook call need: the worktree, the task's paths, the hook's cwd, the lane's folders."""
+
+    def __init__(self, root, allowed, cwd, lane_dirs, strict):
+        self.root, self.allowed, self.cwd, self.lane_dirs, self.strict = root, allowed, cwd, lane_dirs, strict
+        self.places = [root] + lane_dirs
+
+    def scratch(self, body):
+        return lambda: scratch_applies(body, self.root, self.allowed, self.cwd)
+
+    def write_kill_rules(self, text):
+        return check_write_targets(text, self.root, self.allowed, self.cwd) or (
+            check_destructive(text, self.root, self.lane_dirs, self.cwd) if self.strict else None)
+
+    def script_rules(self, text, whole=None):
+        """H1: a script is read with the rules of a typed command, not only the git rules: where it writes and, with
+        --strict-destructive, what it deletes and kills. These are 1.1.1 rules (1.1.0 read a script with the git rules
+        only), so when TEXT cannot be parsed as a whole they are not a refusal by themselves. Then WHOLE (the script with
+        its `#` lines, as a typed command is read) is tried: a `#` line inside a quote that spans lines is part of the
+        string (`echo 'a` then `# b'; pkill x` runs the pkill). When that cannot be parsed either (an apostrophe in a
+        comment at the end of a line, `ls # it's`, which bash skips), each line of TEXT (continued lines joined) is read
+        on its own, and a line that cannot be parsed on its own is left to the git rules, as in 1.1.0. Read on its own, a
+        line does not see a `cd` or a variable set on an earlier line."""
+        reason = self.write_kill_rules(text)
+        if not (reason and reason.startswith(CANNOT_PARSE)):
+            return reason
+        if whole is not None and whole != text:
+            reason = self.write_kill_rules(_join_continuations(whole))
+            if reason and not reason.startswith(CANNOT_PARSE):
+                return reason  # allowed as a whole: the lines are still read (an apostrophe in a comment may quote them)
+        for line in _join_continuations(text).split("\n"):
+            reason = self.write_kill_rules(line) if line.strip() else None
+            if reason and not reason.startswith(CANNOT_PARSE):
+                return reason
+        return None
+
+
+CANNOT_PARSE = "cannot parse this command"  # the start of the reasons of check_write_targets and check_destructive for it
+
+
+def _checks_v110(command, ctx):
+    """The checks of 1.1.0's hook, in its order, on COMMAND (the joined lines of what was typed): the git rules (with the
+    scripts written by a here-document, read by _script_text_v110), where it writes, the scripts on disk it runs (the git
+    rules on _script_text_v110), and with --strict-destructive what it deletes and kills."""
+    reason = check_command(command, apply_ok=ctx.scratch(command), scratch=ctx.scratch) or check_write_targets(
+        command, ctx.root, ctx.allowed, ctx.cwd)
+    if not reason:
+        reason = check_existing_scripts(command, ctx.cwd, ctx.places, scratch=ctx.scratch)
+    if not reason and ctx.strict:
+        reason = check_destructive(command, ctx.root, ctx.lane_dirs, ctx.cwd)
+    return reason
+
+
+def _checks_v111(raw, command, ctx):
+    """The checks 1.1.1 adds (PAIR39: hook_main runs them only after _checks_v110 allowed, so they only refuse more):
+    the checks of 1.1.0 once more on the typed command read by _script_text_v111 (its `#` lines dropped, so an apostrophe
+    in one does not quote the lines after it; a backslash after a comment does not join), and the scripts it writes or
+    runs read with the rules of a typed command (check_written_scripts_extra, check_existing_scripts with EXTRA)."""
+    texts = [command]
+    typed = _join_continuations(_script_text_v111(raw))
+    if typed != command:  # the checks of 1.1.0 on it; where it writes, deletes and kills read as in a script (H1)
+        reason = (check_command(typed, apply_ok=ctx.scratch(typed), scratch=ctx.scratch) or ctx.script_rules(typed, command)
+                  or check_existing_scripts(typed, ctx.cwd, ctx.places, scratch=ctx.scratch))
+        if reason:
+            return reason
+        texts.append(typed)
+    for text in texts:
+        reason = check_written_scripts_extra(text, ctx.script_rules) or check_existing_scripts(
+            text, ctx.cwd, ctx.places, scratch=ctx.scratch, extra=ctx.script_rules)
+        if reason:
+            return reason
+    return None
+
+
 def hook_main(mode, argv):
     root, allowed, _ = _parse(argv)
     try:
@@ -2447,16 +2659,17 @@ def hook_main(mode, argv):
     cwd = data.get("cwd") or root or os.getcwd()
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     if mode == "bash":
-        command = _join_continuations(tin.get("command", ""))  # what the shell reads: every check sees the joined lines
-        def scratch(body):
-            return lambda: scratch_applies(body, root, allowed, cwd)
-        reason = check_command(command, apply_ok=scratch(command), scratch=scratch) or check_write_targets(
-            command, root, allowed, cwd)
+        raw = tin.get("command", "")
         lane_dirs = [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == "--lane-dir"]
-        if not reason:
-            reason = check_existing_scripts(command, cwd, [root] + lane_dirs, scratch=scratch)
-        if not reason and "--strict-destructive" in argv:
-            reason = check_destructive(command, root, lane_dirs, cwd)
+        ctx = _BashContext(root, allowed, cwd, lane_dirs, "--strict-destructive" in argv)
+        command = _join_continuations(raw)  # what the shell reads: every check sees the joined lines
+        # PAIR39: the checks of 1.1.0, on the text 1.1.0 read; what they refuse is refused. Nothing is cut from the command.
+        # The checks 1.1.1 adds run only when those allow, so they can only refuse more.
+        reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
+        if not reason and "<<" in raw and _odd_delimiter(raw):
+            with _whole_word_delimiters():  # `<<E-1`: once more, with E-1 as the delimiter the shell reads
+                command = _join_continuations(raw)
+                reason = _checks_v110(command, ctx) or _checks_v111(raw, command, ctx)
     else:
         path = tin.get("file_path") or tin.get("notebook_path") or tin.get("path")
         reason = check_edit_path(path, root, allowed, cwd)

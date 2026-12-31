@@ -72,15 +72,15 @@ commands. A Git clone of the repository can also build them (`tools/` is not in 
 
 ```sh
 mkdir -p ~/Downloads && cd ~/Downloads
-U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.1.0
-curl -fLO "$U/pai-workbench-1.1.0.tar.gz" && curl -fLO "$U/pai-workbench-1.1.0.tar.gz.sha256"
-sha256sum -c pai-workbench-1.1.0.tar.gz.sha256     # macOS: shasum -a 256 -c …
-tar -xzf pai-workbench-1.1.0.tar.gz
-pai-workbench-1.1.0/bin/pai install
+U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.1.1
+curl -fLO "$U/pai-workbench-1.1.1.tar.gz" && curl -fLO "$U/pai-workbench-1.1.1.tar.gz.sha256"
+sha256sum -c pai-workbench-1.1.1.tar.gz.sha256     # macOS: shasum -a 256 -c …
+tar -xzf pai-workbench-1.1.1.tar.gz
+pai-workbench-1.1.1/bin/pai install
 ```
 
-Expected: `pai-workbench-1.1.0.tar.gz: OK`, then `install` prints `N files match SHA256SUMS` (N depends on the version), the
-version folder (`~/.local/share/pai-workbench/versions/1.1.0`) and the launcher (`~/.local/bin/pai`).
+Expected: `pai-workbench-1.1.1.tar.gz: OK`, then `install` prints `N files match SHA256SUMS` (N depends on the version), the
+version folder (`~/.local/share/pai-workbench/versions/1.1.1`) and the launcher (`~/.local/bin/pai`).
 
 If it says **`~/.local/bin is not on PATH`**, run the two lines it prints:
 
@@ -104,7 +104,7 @@ whether you have uv: `uv --version`. If it prints a version, use B1; if `command
 **B1, with [uv](https://docs.astral.sh/uv/):**
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 ```
 
 Success: `Installed 1 executable: pai`. If uv warns that its bin folder is not on your PATH, run
@@ -114,11 +114,11 @@ Success: `Installed 1 executable: pai`. If uv warns that its bin folder is not o
 
 ```sh
 python3 -m venv ~/.venvs/pai
-~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 mkdir -p ~/.local/bin && ln -s ~/.venvs/pai/bin/pai ~/.local/bin/pai
 ```
 
-Success: pip's last line is `Successfully installed pai-workbench-1.1.0`, and `ln` prints nothing.
+Success: pip's last line is `Successfully installed pai-workbench-1.1.1`, and `ln` prints nothing.
 `~/.local/bin` must be on your PATH: use the two `PATH` lines from path A. Nothing prints them for
 this path.
 
@@ -138,7 +138,7 @@ If B2 fails:
 pai --version
 ```
 
-Expected: `pai 1.1.0`. If you get **`pai: command not found`**, open a new terminal, or run the
+Expected: `pai 1.1.1`. If you get **`pai: command not found`**, open a new terminal, or run the
 `export PATH=…` line above.
 
 ## 2a. A Git checkout with a remote
@@ -161,6 +161,38 @@ missing.
   ```sh
   mkdir -p ~/code/practice && cd ~/code/practice
   ```
+
+- **A folder of files that is not a Git repository yet** (a static site, a Go or JavaScript
+  project, scripts): run `git init` yourself, then write a `.gitignore` (secrets such as `.env`, `node_modules/`, build
+  output), look at `git status`, `git add` only what you want to keep, and `git commit`. If you let
+  `pai init` create the repository instead, its first commit holds only its own starting files
+  (`AGENTS.md`, `CLAUDE.md`, `.env.example`, `.gitignore`), and the agent's worktree is made from
+  that commit, so it would not contain your files. pai needs neither Python nor tests in your
+  project.
+
+  Then, after `pai init` (step 5) and before the first round, commit the files it wrote (`pai init`
+  prints these two lines):
+
+  ```sh
+  git add AGENTS.md CLAUDE.md .env.example .gitignore
+  git commit -m "pai init"
+  ```
+
+  Push only if `pai init` printed the line `created local remote … as origin`: then `origin` is a
+  folder on this machine that pai made, and in a folder that already has commits it is empty, so the
+  first `pai round new` stops with
+  `cannot read origin/main with git ls-remote: the remote has no branch main`. Check with
+  `git remote -v` (that folder is under `~/.local/share/pai/remotes/`), then give it your branch
+  (if your branch has another name, push that name):
+
+  ```sh
+  git remote -v
+  git push -u origin main
+  ```
+
+  If `origin` is your own remote (GitHub or another server), skip this push. pai never pushes for
+  you: if the first round then says the remote has no branch `main`, whether and when to push `main`
+  there is your decision, and the round cannot start until that branch is on the remote.
 
 On a new machine, make sure git knows your name, or `pai init` stops before the first commit and
 prints these two lines. Each line prints the value you already have, or sets one (use your own):
@@ -299,6 +331,18 @@ The practice repository has no tests, so `test=test -f CONTRIBUTING.md` checks o
 worker created the file step 6 asks for. In your own project, use the command that runs its tests
 (`make test`, `npm test`, `pytest`, …).
 
+**No tests in your project?** The check does not have to be a test: it is any command you approve
+that exits 0 when the worker's change is acceptable. Keep the name `test` and give it the
+strictest command your project has, for example `test=make build`, `test=npm run build`,
+`test=go build ./...`, or `test=sh -n scripts/deploy.sh` (a syntax check of one script). pai runs
+the words you give as a program with arguments, **not** as a shell line: `pai init` accepts
+`test=make build && sh -n x.sh` without a warning, but stores `&&` as one more argument of `make`.
+For two commands or a pipe, wrap them: `--check "test=sh -c 'make build && sh -n scripts/deploy.sh'"`.
+Answering `-` (none) at the `Review check` question, or giving no check, leaves `pai pr` BLOCKED;
+`--check -` on the command line is not accepted (`pai init` answers "a review check looks like NAME=COMMAND"). The `Tests:` line that `pai init` writes into
+`AGENTS.md` and the sentence under it ("A change is done when its tests pass") then say "tests"
+for a check that is not one: edit that line to name your command; `AGENTS.md` is yours.
+
 Expected end:
 
 ```
@@ -382,7 +426,7 @@ pai status
 
 What each one shows:
 
-- `task new … --write`: the note, then `saved. Next: pai run --dry-run`. Without `--write` it is
+- `task new … --write`: the note, then `saved. Next: pai run --dry-run --workers 1   (then pai run --workers 1)` while one note is todo (with two or more todo notes it suggests plain `pai run --dry-run`). Without `--write` it is
   only a preview. It never overwrites an existing note.
 - `run --dry-run`: `lane a  claude (rc)  worktree …/practice-pai-lanes/a (new directory: the agent
   will ask for folder trust)` and `DRY RUN: nothing was fetched, created, written or started`. The run ID

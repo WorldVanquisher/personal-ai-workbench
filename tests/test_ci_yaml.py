@@ -162,9 +162,30 @@ class Workflow(unittest.TestCase):
             with self.subTest(image=image):
                 self.assertRegex(setups[image], r"(install|add)( -\S+| --\S+)* python3( > /dev/null)?$")
         self.assertEqual(len(setups), 4)
+        # an unrelated apt source failing must not stop the container setup; the install stays a hard failure
+        for image, pkgs in (("debian:stable-slim", "python3 git"), ("ubuntu:24.04", "python3")):
+            with self.subTest(image=image, what="apt update tolerated"):
+                self.assertRegex(setups[image], r'^apt-get update -qq \|\| apt-get update -qq \|\| echo "[^"]*"; '
+                                 r"apt-get install -y -qq " + pkgs + r" > /dev/null$")
         script = (CI.parents[2] / "tools" / "ci_userspace.sh").read_text(encoding="utf-8")
         self.assertIn("os.setuid(65534)", script)
         self.assertIn('shutil.which("git")', script)  # the log says whether this container had git
+
+    def test_the_example_workflow_and_the_container_check_tolerate_an_unrelated_apt_source(self):
+        # the same shape as ci.yml: retry the update once, go on if it still fails, keep the install a hard failure
+        root = CI.parents[2]
+        for rel, upd, ins in (("swarm/examples/ci-swarm-tests.yml", "sudo apt-get update", "sudo apt-get install"),
+                              ("swarm/tests/container_check.sh", "apt-get update", "apt-get install")):
+            with self.subTest(file=rel):
+                lines = [l.strip() for l in (root / rel).read_text(encoding="utf-8").splitlines()]
+                code = [l for l in lines if not l.startswith("#")]
+                u = [l for l in code if l.startswith(upd)]
+                i = [l for l in code if l.startswith(ins)]
+                self.assertEqual((len(u), len(i)), (1, 1), rel)
+                self.assertRegex(u[0], r"-qq(?: > /dev/null)? \|\| (?:sudo )?apt-get update -qq(?: > /dev/null)? \|\| echo ", rel)
+                self.assertLess(code.index(u[0]), code.index(i[0]))
+                self.assertNotRegex(i[0], r"\|\||; true", rel)
+                self.assertTrue(any(l.startswith("#") and "unrelated source" in l for l in lines), rel + ": say why")
 
     def test_the_parser_rejects_broken_yaml(self):
         for bad in ("a: 1\n\tb: 2\n", "a: 1\na: 2\n", "a:\n  b: 1\n   c: 2\n", "jobs:\n  x:\n    - a\n   - b\n"):

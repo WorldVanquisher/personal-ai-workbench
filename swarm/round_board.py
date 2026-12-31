@@ -56,7 +56,7 @@ def board_block(r, rows, cfg=None):
         cp = (x or {}).get("checkpoint")
         out.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % tuple(cell(v) for v in (
             ln["name"], ln.get("session_name"), (x or {}).get("window") or ln.get("tmux_target"),
-            HL_WORDS[hl[ln["name"]]["state"]] if ln["name"] in hl else (x or {}).get("state", "未查"), (x or {}).get("worktree", "未查"),
+            hl_word(hl[ln["name"]]) if ln["name"] in hl else (x or {}).get("state", "未查"), (x or {}).get("worktree", "未查"),
             (cp["name"] + ("（有 RESTART）" if cp.get("restart") else "")) if cp else "-",
             round_status.totals_text((x or {}).get("queue")) if x else "未查",
             os.path.relpath(ln["handoff_dir"], r["vault"]) if ln.get("handoff_dir") else "-")))
@@ -219,6 +219,11 @@ HL_WORDS = {"done": "无头：已交（有 DONE）", "no-done": "无头：跑完
             "killed": "无头：被杀（无结束记录）", "running": "无头：正在跑", "never": "无头：没启动"}
 
 
+def hl_word(st):
+    """The state of a headless lane in the board's words; DONE with queue items still `doing` says so."""
+    return HL_WORDS[st["state"]] + ("，但队列里还有 %d 条 doing" % st["doing"] if st.get("doing") else "")
+
+
 def hl_states(r, rows):
     """{lane: round_wait.hl_state} of the rows that are headless lanes (the row has `headless`, as `pai round status` sets it)."""
     import round_wait as hs
@@ -235,6 +240,9 @@ def hl_steps(name, st):
     if st["state"] == "running":
         return "%s：无头运行正在跑，`pai round wait %s` 等它结束；不要重启" % (name, name)
     if st["state"] == "done":
+        if st.get("doing"):
+            return "%s：有 DONE，但队列里还有 %d 条 doing 没做完：`pai round wait %s` 看，再决定是否 `pai round launch %s --headless --resume`" % (
+                name, st["doing"], name, name)
         return None
     if st["state"] == "login":
         return "%s：claude 登录失效（退出码 %s%s）：由 owner 重新登录，再 `pai round launch %s --headless` 预览重跑" % (
@@ -252,7 +260,7 @@ def hl_steps(name, st):
 def next_steps(rows, dec, hl=None):
     steps = []
     hl = hl or {}
-    done = [n for n, st in hl.items() if st["state"] == "done"]
+    done = [n for n, st in hl.items() if st["state"] == "done" and not st.get("doing")]
     for x in rows:
         cp = x.get("checkpoint") or {}
         if x["lane"] in hl:
@@ -309,7 +317,7 @@ def hl_lines(r, hl, cfg=None, level="##"):
     for name, st in hl.items():
         last = st["last"] or {}
         prev = "；上一次运行：" if st["state"] == "running" and last else "，"
-        out.append("- %s：%s%s%s%s" % (name, HL_WORDS[st["state"]], prev if last else "",
+        out.append("- %s：%s%s%s%s" % (name, hl_word(st), prev if last else "",
                                       "退出码 %s" % st["exit"] if st["exit"] is not None else "",
                                       "，花费 %.4f USD" % st["cost_usd"] if st["cost_usd"] is not None else
                                       ("，花费未知" if last else "")))
@@ -332,7 +340,7 @@ def brief(r, max_tokens=2000, rows=None, cfg=None):
             cp = x.get("checkpoint")
             q = x.get("queue") or {}
             out.append("| %s | %s | %s | %s | %s |" % (
-                x["lane"], HL_WORDS[hl[x["lane"]]["state"]] if x["lane"] in hl else x["state"], x["worktree"], (cp["name"] + ("+R" if cp.get("restart") else "")) if cp else "-",
+                x["lane"], hl_word(hl[x["lane"]]) if x["lane"] in hl else x["state"], x["worktree"], (cp["name"] + ("+R" if cp.get("restart") else "")) if cp else "-",
                 "%s；%s" % (q.get("next") or "-", round_status.totals_text(q)) if q else "-"))
         out += hl_lines(r, hl, cfg)
         out += ["", "## 待回答的决策（%d）" % len(dec), ""]

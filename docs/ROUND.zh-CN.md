@@ -20,10 +20,12 @@
 <work root>/prompts/    <lane>.txt (paste-ready prompt, mode 0600), run.env
 ```
 
+**输出的语言。** 命令打印英文。少数写出或打印的东西是中文，不翻译：`pai round brief` 和 `pai round close` 验收清单的文字；看板（`BOARD.md`）、`--write-vault` 写的 lane 笔记和轮次笔记及其中的无头状态词；`COORDINATOR-LOG.md` 的行（`决定：…`、`理由：…`）；`pai round web` 页面的标签；以及 `pai prompt render COORDINATOR` 生成的手册。其中的大部分事实，`pai round status`、`report`、`wait` 也用英文打印。
+
 每个读轮次的命令都两种写法都收 ROUND.json（或轮次的状态目录）：位置参数，或 `--round-file`。两个都不给时，
 轮次是 `$PAI_ROUND`，否则是 vault 里最新的打开的轮次。两个都给且指向不同的轮次是用法错误（退出码 2）；两个指向同一个轮次没问题。
 同时吃线名的命令，轮次文件写在线名前后都行；`launch` 和 `wait` 的线名列表里，以 `.json` 结尾、或是含 ROUND.json 的目录的参数，
-就是轮次文件。只有 `new`、`receipt`、`route` 不吃轮次文件。
+就是轮次文件。只有 `new`、`receipt`、`route` 不吃轮次文件；`night` 只收轮次名（或 ROUND.json）作位置参数，不收 `--round-file`。
 
 ```
 pai round status ROUND.json
@@ -134,10 +136,17 @@ session_name = "{PROJECT} {round} {lane}"
 ## pai round new
 
 ```
-pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts] [--repo PATH] [--base SHA] [--vault DIR] [--write]
+pai round new PROJECT ROUND [--lane L ...] [--lanes LANES.toml] [--no-l2] [--prompt FILE] [--allow-conflicts]
+                [--github OWNER/NAME | --origin-url URL] [--repo PATH] [--search DIR ...] [--base SHA] [--base-branch BRANCH]
+                [--vault DIR] [--trusted-root DIR] [--work-root DIR] [--tmux-session NAME] [--window-prefix P]
+                [--set NAME=VALUE ...] [--no-core-config] [--json] [--write]
 ```
 
 不带 `--write` 时它只预览，有东西挡路时退出码是 1。
+
+还没有 `round.toml` 时，要在命令行里说明项目的仓库：`--github OWNER/NAME`；远端不在 GitHub 上（本地 bare 仓库、镜像）就用
+`--origin-url URL`；否则 `new` 会停下并这样提示。不给 `--base` 时，`--base-branch`（默认 `main`）的最新提交就是 base；`--search` 可重复；
+`--trusted-root`、`--work-root`、`--tmux-session`、`--window-prefix` 覆盖 round.toml 里同名的键。
 
 只有一条 lane、而且它的定义里最多 5 个条目的轮次会打印一行 `note`（`--json` 里是 `note`）：这么小的活可以不开轮次，在一个会话里做完（[mastermind 手册](MASTERMIND.zh-CN.md) §1）。只是提示，不拒绝任何东西，退出码不变。
 
@@ -345,7 +354,7 @@ pai round wait [LANE ...] [ROUND.json | --round-file ROUND.json] [--timeout SECO
   文件夹里（worktree、仓库和任何人的全局设置里都不放任何东西）。它包含针对 git/gh 写操作的 `permissions.deny`，以及
   `swarm/guard.py` 的 PreToolUse hook（经由 `swarm/round_guard.py`）：不做 git/gh 写操作，不碰 `.git`，除了这条 lane 的 handoff 和 work 文件夹以及 /tmp 之外不在 worktree 之外写入，并且对于在 LANES.toml 里有 scope 的 lane，不在 worktree 里
   `scope.write` + `scope.append_only` 之外写入。`--no-guard` 不带它启动。`pai round status` 根据正在运行的进程自己的
-  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，拒绝信息会写出是哪个脚本的哪一行；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 16 KiB 且不超过 300 行、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、300 行及以上的脚本、通过变量、通配符、`if`/`then`、`timeout`、`xargs` 或 `<` 运行的，先 `cd` 再运行的，复制成别的名字再运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
+  命令行显示 `guard on|off`；vault 笔记会列出不带它运行的 worker。hook 看到的是工具调用，只有两种情况能看到脚本里面：同一条命令先用 here-document 写出文件（`cat > F <<'E'`、`tee F <<'E'`）、再用 shell 跑它（`bash F`、`sh F`、`. F`、`source F`、`./F`、`chmod +x F && F`），会把里面的行当成直接输入的命令来查，规则和直接输入的完全一样（git 规则、写到哪里，开了 lane 策略时还有删什么、杀什么：`pkill`、`tmux kill-server`、lane 以外的 `rm`），拒绝信息会写出是哪个脚本的哪一行（相对路径按钩子的工作目录读；脚本里自己的 `cd` 只在这个脚本内部跟踪；脚本里通过守卫解析不出来的变量写文件，比如 `D=$(mktemp -d); … > $D/x`，或者 `kill $PID`，和直接输入一样被拒绝，以前已存在的脚本不会被拒；脚本里再写出并运行别的脚本，每一层都会查）；已经存在的文件被 shell 跑时也同样查，条件是普通文件、不超过 16 KiB 且不超过 300 行、在 worktree 或这条 lane 自己的文件夹里、且没有被 git 跟踪（已跟踪的脚本，比如测试辅助脚本，不看）。`python3 x.py`、`node x.js`、`make` 以及其他任何程序在里面做了什么，仍然看不见；读不到的脚本、300 行及以上的脚本、通过变量、通配符、`if`/`then`、`timeout`、`xargs` 或 `<` 运行的，先 `cd` 再运行的，复制成别的名字再运行的脚本也看不见。这是防误用，不是沙箱。真正的 Claude
   Code 是否遵守它，由 mastermind 在一次真实运行中检查。
   写目标检查（`swarm/guard.py`）读什么：写目标必须是字面路径，只有一个例外。变量在确定它装的是什么时按它的值算：只赋值一次，由顶层自己的一句赋值
   （`W=/abs/dir; cp a $W/x`，或 `export W=/abs/dir`；不在 `&&`、`||`、`|`、`&` 之后，不在 `( )`、`{ }`、`if`、`for`、函数里），值是字面绝对路径
@@ -488,7 +497,7 @@ claude -p 会在 stream-json 输出里用 `rate_limit_event` 行自报账号的 
 - **`status`、`budget`、`wait`** 有读数时各多打一行，没有读数时什么也不多打（输出和以前相同）：
   `  quota    5 h 32% (resets 2026-12-13 17:00 UTC), week 13% (resets 2026-12-17 10:00 UTC); read 2026-12-13 15:58 UTC from lane alpha; claude's figure for the whole account, not this round's use`
   （`wait` 在各线摘要之后只打一次，且只在各线都结束时打；`--timeout` 超时退出时不打）。读数只来自磁盘上已有的日志，可能是几个小时以前的：没有任何东西会去向 claude 要新的。`status --json` 和 `budget --json` 多一个键 `quota`（`scope`、`lane`、`read_at`、`output`、`status`、`five_hour` 与 `seven_day`：`{used_percent, resets_at, expired}` 或 null）；没有读数时没有这个键，已有字段不变。
-- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
+- **`--stop-at-5h PERCENT` 和 `--stop-at-week PERCENT`**（跟 `--headless` 用；百分数大于 0、至多 100，写 `92` 或 `92%` 都行；round.toml 里没有对应设置）：最新的、没过期的读数达到这个百分数就拒绝启动（退出 1，什么都不启动，打 `REFUSED: quota: ...`，写明读数、读的时间、来自哪条线、窗口什么时候重置）。没有读数、窗口不明或已过期，照常启动，并打一行 `quota    --stop-at-5h 92%: usage unknown, ...; not blocking`。已经在跑的运行不会被动，也没有任何东西会自己停一条在跑的线。
 - **一次开多条线**（`launch L1 L2 ... --detach --write --stop-at-5h N`）：额度线不属于“全开或全不开”的预检。每条线启动前再问一次；一旦达到，剩下的线不再启动，输出列出它们（`not started  L2 L3: the quota line was reached ...`），已经开了的继续跑，退出 1。
 - **因额度用尽而结束的运行**：一次运行最后一个 `rate_limit_event` 的 `status`（事件的或某个窗口的）是 `allowed`、`allowed_warning` 以外的字符串时，运行结束的摘要写
   `  quota    USED UP: claude reported status rejected for five_hour; resets 2026-12-13 17:00 UTC; continue with: pai round launch LANE --headless --resume --max-budget-usd N --write --round-file F`。
@@ -570,7 +579,7 @@ pai round resume [ROUND.json | --round-file ROUND.json] [--lock-wait SECONDS] [-
 
 ### status、--now、resume
 
-`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`；之后的 `pause --now` 如果停掉了会话，会重新记录它）。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
+`status --json` 总是带 `paused` 和 `paused_at`，以及 `pending`、`done`、`resume_plan`（没暂停时为空）。暂停期间 `pending` 和 `done` 按各 lane 现在的状态读出来；`resume_plan` 是暂停时记下的顺序（`order`、`lane`、`action`：`accept`、`wait`、`send`、`restart` 或 `start`，`why`，`commands`；之后的 `pause --now` 如果停掉了会话，会重新记录它）。只要这一轮里有 lane 跑过无头，没启动过的 lane 的恢复命令就是 `pai round launch LANE --headless --detach --write`，不是开窗口的写法（`--paste-prompt`）。有 `DONE` 的无头 lane 只有在队列里没有 `doing` 条目时才是 `accept`；有的话，`pause`、`wait`、`report`、`brief`、`night` 都说“有 DONE，但队列里还有 N 条 doing”，不算完成。`pause` 是原样存下的记录，其中的列表是暂停那一刻的（之后的 `pause --now` 如果停掉了会话，会重新记录它们）。
 
 `--now` 另外在发完停下指令之后，对每条 Claude 还在运行的 lane 走一遍 [`pai round stop`](#pai-round-stop)，检查一项不少。所以它只会结束已封存且空闲的会话，别的都不动：**它不打断、不杀掉正在跑的 lane**。这样的 lane（以及正在无头运行、停在弹窗上、输入框有没发出的草稿、没有封存 checkpoint、或 queue 里有进行中条目（更早封存的 checkpoint 盖不住它）的 lane）列为 `NOT STOPPED`，这一轮保持暂停，退出码 1；等它封存、queue 里没有进行中的条目后再跑一次 `pause --now --write`。
 
@@ -812,7 +821,7 @@ D4 把每个改过的测试文件和 base、和上一个 checkpoint 的补丁比
 pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json]
 ```
 
-把这条 lane 的 NEXT-PR.md，按 `pai/prompts/next-pr.md` 规定的形状（`## Branch`；带 `### Commit N`、
+把这条 lane 的 NEXT-PR.md（取最新 checkpoint 里的；无头 lane 没有 checkpoint 文件夹，把它交在 `DONE` 旁边，就读那个；`--next-pr FILE` 可指定别的文件），按 `pai/prompts/next-pr.md` 规定的形状（`## Branch`；带 `### Commit N`、
 `git add list:` + 每行一个路径、`Commit message:` 的 `## Commits`；`## PR body`；较旧的单行形式 `` 1. `message` `` + `git add …` 仍然能解析），变成第 N 个 commit 的 `pai worktree preview` 计划：
 - 路径恰好是那个 commit 的；一个文件夹代表它下面的文件；
 - commit message、作为 PR 标题的第一个 commit 的 subject，以及正文草稿都来自
@@ -828,6 +837,10 @@ pai round prplan LANE [--commit N] [--next-pr FILE] [--offline] [--out PLAN.json
 owner 的事：`pai worktree publish PLAN.json --expect-plan SHA --yes --draft|--ready`。
 
 ## pai round web
+
+```
+pai round web [ROUND.json | --round-file ROUND.json] [--port N] [--no-browser]
+```
 
 浏览器里只读的 board；见 `docs/WORKSPACE.md`。
 
@@ -1173,6 +1186,7 @@ queue、以及 lane 自己的 `input/`。命令会打印这份清单，和这条
 - `<REVLANE 工作目录>/input` 已存在（从不替换）；
 - REVLANE 或 LANE 不在这一轮里，或者 REVLANE 就是 LANE；
 - 没有 spec：轮次没有提示文件，或者里面没有标题点名这条线（用 `--spec FILE`）。
+  只用 `LANES.toml`、没给 `--prompt` 建的轮次没有提示文件：把这条线自己的 worker 提示 `<工作目录>/prompts/LANE.txt` 当 `--spec` 给它（拒绝信息里会写出这个文件）。
 
 **权限与失败。** 结果先在目标旁边用临时名建好，设成只读（文件 0444，可执行的 0555；目录 0555），再改名为 `input`；失败会删掉临时目录，不留半个目录。
 拒绝时退出码 1。只用标准库，不联网。

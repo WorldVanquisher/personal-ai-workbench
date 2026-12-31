@@ -201,9 +201,11 @@ def facts(ln, row):
     started = bool(cp) or headless or any(e.get("kind") == "launch" for e in ln.get("events") or []) or \
         any(q.get(k) for k in ("done", "prototype", "doing", "blocked")) or bool(row.get("agent_pid"))
     import round_wait  # a headless lane hands in with DONE after a clean run, not with a sealed checkpoint
-    handed_in = headless and round_wait.hl_state(ln)["state"] == "done"
+    hs = round_wait.hl_state(ln) if headless else None
+    handed_in = bool(hs) and hs["state"] == "done" and not q.get("doing")  # DONE with an item still `doing`: not finished
     return {"working": working(row), "sealed": ok, "checkpoint": cp, "started": bool(started), "headless": headless,
             "live": bool(row.get("agent_pid")), "handed_in": handed_in,
+            "done_file": bool(hs) and hs["state"] == "done",
             "done": not working(row) and (handed_in or (ok and not q.get("doing")))}
 
 
@@ -234,10 +236,12 @@ def _more(f, row):
     return None if f["checkpoint"].startswith(("final", "cp-final")) else "%s is not a final checkpoint" % f["checkpoint"]
 
 
-def step(ln, row):
-    """What resuming this lane takes, from its state now: {"lane", "action", "why", "commands"}."""
+def step(ln, row, headless_round=False):
+    """What resuming this lane takes, from its state now: {"lane", "action", "why", "commands"}. HEADLESS_ROUND: another lane
+    of the round ran headless, so a lane that never started is started headless too (as `pai round launch` of a batch does)."""
     f = facts(ln, row)
     name = ln["name"]
+    q_doing = (row.get("queue") or {}).get("doing") or 0
     if f["working"]:
         why = "Claude waits on a dialog (%s): only the owner answers it" % row.get("dialog") \
             if row.get("state") == "blocked-on-dialog" else "still working: let it finish, then collect"
@@ -251,12 +255,15 @@ def step(ln, row):
         commands = ["pai round collect --accept --lane %s" % name] + (_start_again(ln, row, f) if more else [])
     elif f["started"]:
         action = "send" if f["live"] else "restart"
-        why = "unfinished: %s" % ("no sealed checkpoint" if not f["sealed"] else "the queue has an item in progress")
+        why = "unfinished: %s" % ("DONE is there, but the queue has %d item(s) still doing" % q_doing if f["done_file"]
+                                  else "no sealed checkpoint" if not f["sealed"] else "the queue has an item in progress")
         if row.get("state") == "owner-draft":
             why += "; the input box holds unsent text"
         commands = _start_again(ln, row, f)
     else:
-        action, why, commands = "start", "never started", ["pai round launch %s --paste-prompt --write" % name]
+        action, why = "start", "never started"
+        commands = ["pai round launch %s --headless --detach --write   (--max-budget-usd N unless round.toml has one; pai round wait %s "
+                    "waits for it)" % (name, name)] if headless_round else ["pai round launch %s --paste-prompt --write" % name]
     return {"lane": name, "action": action, "why": why, "commands": commands}
 
 
@@ -320,7 +327,9 @@ def pending_and_done(r, rows):
 
 def resume_plan(r, rows):
     """The order to resume in: accept what is finished, wait for what still works, then continue and start lanes."""
-    steps = [step(ln, row) for ln, row in zip(r["lanes"], rows)]
+    import round_wait
+    hl = round_wait.hl_any(r)
+    steps = [step(ln, row, hl) for ln, row in zip(r["lanes"], rows)]
     steps.sort(key=lambda s: ORDER.index(s["action"]))  # stable: ROUND.json's order within a kind
     return [dict(s, order=i) for i, s in enumerate(steps, 1)]
 
@@ -686,7 +695,9 @@ def resume(r, write=False, log=print, lock_wait=None, cfg=None):
         log("  not paused; nothing to resume")
         return 0
     rows = rs.status(r)
-    now = {ln["name"]: step(ln, row) for ln, row in zip(r["lanes"], rows)}
+    import round_wait
+    hl = round_wait.hl_any(r)
+    now = {ln["name"]: step(ln, row, hl) for ln, row in zip(r["lanes"], rows)}
     log("  paused   since %s (%s)" % (rec.get("paused_at"), rec.get("mode")))
     if write:
         done = []

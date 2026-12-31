@@ -392,6 +392,16 @@ def hl_any(r):
     return any(hl_is(ln) for ln in r["lanes"])
 
 
+def _doing(ln):
+    """How many items of the lane's queue are still `doing` (0 when there is no queue or it cannot be read)."""
+    try:
+        import round_status
+        q = round_status.queue_totals(ln.get("work_dir") or "", ln.get("queue")) or {}
+        return int(q.get("doing") or 0)
+    except Exception:  # noqa: BLE001  a queue that cannot be read must not break a status line
+        return 0
+
+
 def hl_state(ln):
     evs = [e for e in ln.get("events") or [] if isinstance(e, dict)]
     ev = last_run(ln)
@@ -415,6 +425,7 @@ def hl_state(ln):
     else:
         s = "done" if done else "no-done"
     out["state"] = s
+    out["doing"] = _doing(ln) if s == "done" else 0  # DONE is there, but the queue still has items in progress
     out["unknown_cost"] = bool(ev) and ev.get("cost_usd") is None
     return out
 
@@ -436,6 +447,12 @@ def hl_summary(r):
     return {"lanes": lanes, "count": count, "names": names}
 
 
+def doing_text(st):
+    """', but N item(s) in its queue are still marked doing' for a lane that has DONE and unfinished items, else ''."""
+    n = st.get("doing") or 0
+    return ", but %d item(s) in its queue are still marked doing" % n if n else ""
+
+
 def hl_text(name, st):
     """One lane in a few English words: `okdone: headless done (exit 0, DONE)`."""
     s = st["state"]
@@ -453,4 +470,4 @@ def hl_text(name, st):
         return "%s: headless exit %s%s, %s" % (name, st["exit"], cost, "DONE there" if st["done"] else "no DONE")
     if s == "no-done":
         return "%s: headless exit 0%s, no DONE" % (name, cost)
-    return "%s: headless done (exit %s%s, DONE)" % (name, st["exit"] if st["exit"] is not None else "-", cost)
+    return "%s: headless done (exit %s%s, DONE)%s" % (name, st["exit"] if st["exit"] is not None else "-", cost, doing_text(st))

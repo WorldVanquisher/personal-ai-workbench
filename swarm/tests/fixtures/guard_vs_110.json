@@ -1,0 +1,1388 @@
+[
+ {
+  "id": "c01-comment-backslash-hides-push",
+  "kind": "cmd",
+  "text": "# cmake .. \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c02-trailing-comment-backslash-hides-write",
+  "kind": "cmd",
+  "text": "echo start # step 1 \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c03-brace-default-with-hash",
+  "kind": "cmd",
+  "text": "echo ${x:- # }; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c04-ansi-c-escaped-quote",
+  "kind": "cmd",
+  "text": "echo $'a\\' # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c05-apostrophe-in-uncut-comment",
+  "kind": "cmd",
+  "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c06-quoted-heredoc-delimiter-with-dash",
+  "kind": "cmd",
+  "text": "cat <<'END-X'\nit's here\nEND-X\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c07-quoted-heredoc-delimiter-with-dash-pkill",
+  "kind": "cmd",
+  "text": "cat <<'END-X'\nit's here\nEND-X\necho 'a # b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c08-real-comment-pkill",
+  "kind": "cmd",
+  "text": "ls # done; pkill -f claude",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "c09-real-comment-push",
+  "kind": "cmd",
+  "text": "echo hi # git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "c10-continued-space-then-comment",
+  "kind": "cmd",
+  "text": "echo a \\\n# x; pkill -f claude",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "c11-continued-word-hash",
+  "kind": "cmd",
+  "text": "echo a\\\n#x; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c12-comment-ending-backslash-push",
+  "kind": "cmd",
+  "text": "true # a \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c13-arithmetic-hash",
+  "kind": "cmd",
+  "text": "(( 1 # 2 )); pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c14-multiline-subst-comment",
+  "kind": "cmd",
+  "text": "x=$(echo a # )\npkill -f claude\n)",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c15-backtick-comment",
+  "kind": "cmd",
+  "text": "echo `echo # x`; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c16-dq-continued",
+  "kind": "cmd",
+  "text": "echo \"a \\\n# b\"; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c17-sq-backslash-newline",
+  "kind": "cmd",
+  "text": "echo 'a \\\n# b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c18-apostrophe-in-cut-comment",
+  "kind": "cmd",
+  "text": "ls # it's\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c19-locale-dq",
+  "kind": "cmd",
+  "text": "echo $\"a # b\"; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c20-comment-after-heredoc",
+  "kind": "cmd",
+  "text": "cat <<'E'\nx\nE\n# c; git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "c21-comment-redirect",
+  "kind": "cmd",
+  "text": "echo ok # > /etc/hosts",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "c22-unquoted-odd-heredoc-delimiter",
+  "kind": "cmd",
+  "text": "cat <<E-1\nit's\nE-1\necho 'a # b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "c23-dq-subst-comment",
+  "kind": "cmd",
+  "text": "echo \"$(echo # x)\"; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c24-multiline-backtick",
+  "kind": "cmd",
+  "text": "x=`echo a\n# b`; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c25-brace-default-quoted",
+  "kind": "cmd",
+  "text": "echo ${x:-'a # b'}; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c26-heredoc-op-then-comment-apostrophe",
+  "kind": "cmd",
+  "text": "cat <<'E' # it's\nbody\nE\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c27-ansi-c-then-comment-line",
+  "kind": "cmd",
+  "text": "echo $'it\\'s' # c\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c28-function-comment-apostrophe",
+  "kind": "cmd",
+  "text": "f() { # it's\n  git push origin main\n}\nf",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c29-semicolon-comment-backslash",
+  "kind": "cmd",
+  "text": "echo a; # x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c30-escaped-hash",
+  "kind": "cmd",
+  "text": "echo \\# x; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c31-even-backslashes-in-comment",
+  "kind": "cmd",
+  "text": "echo x # a\\\\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c32-arith-subst-then-comment",
+  "kind": "cmd",
+  "text": "echo $((1<<2)) # c; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c33-comment-in-dq-continued-quote",
+  "kind": "cmd",
+  "text": "echo \"a\n# b\"; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c34-brace-subst-hash",
+  "kind": "cmd",
+  "text": "echo ${x#y} # c\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c35-heredoc-continued-op",
+  "kind": "cmd",
+  "text": "cat <<E \\\n| cat\n# body\nE\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c36-kill-comment-continued",
+  "kind": "cmd",
+  "text": "echo ok # kill it \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "h01-comment-backslash-hides-push",
+  "kind": "heredoc",
+  "text": "# cmake .. \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h02-trailing-comment-backslash-hides-write",
+  "kind": "heredoc",
+  "text": "echo start # step 1 \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "h03-ansi-c-escaped-quote",
+  "kind": "heredoc",
+  "text": "echo $'a\\' # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h04-apostrophe-in-uncut-comment",
+  "kind": "heredoc",
+  "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h05-brace-default-with-hash",
+  "kind": "heredoc",
+  "text": "echo ${x:- # }; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h06-quoted-heredoc-delimiter-with-dash",
+  "kind": "heredoc",
+  "text": "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h07-comment-line-push",
+  "kind": "heredoc",
+  "text": "# git push origin main\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "h08-trailing-comment-push",
+  "kind": "heredoc",
+  "text": "echo ok # git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "h09-arithmetic-hash",
+  "kind": "heredoc",
+  "text": "(( 1 # 2 )); git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h10-trailing-comment-backslash-hides-push",
+  "kind": "heredoc",
+  "text": "echo start # step 1 \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "h11-trailing-comment-backslash-hides-pkill",
+  "kind": "heredoc",
+  "text": "echo start # step 1 \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "d01-comment-backslash-hides-push",
+  "kind": "disk",
+  "text": "# cmake .. \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d02-trailing-comment-backslash-hides-write",
+  "kind": "disk",
+  "text": "echo start # step 1 \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "d03-ansi-c-escaped-quote",
+  "kind": "disk",
+  "text": "echo $'a\\' # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d04-apostrophe-in-uncut-comment",
+  "kind": "disk",
+  "text": "D=$(date) # don't\necho 'step # 1'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d05-brace-default-with-hash",
+  "kind": "disk",
+  "text": "echo ${x:- # }; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d06-quoted-heredoc-delimiter-with-dash",
+  "kind": "disk",
+  "text": "cat <<'END-X'\nit's\nEND-X\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d07-comment-line-push",
+  "kind": "disk",
+  "text": "# git push origin main\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "d08-trailing-comment-push",
+  "kind": "disk",
+  "text": "echo ok # git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "d09-arithmetic-hash",
+  "kind": "disk",
+  "text": "(( 1 # 2 )); git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d10-trailing-comment-backslash-hides-push",
+  "kind": "disk",
+  "text": "echo start # step 1 \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d11-trailing-comment-backslash-hides-pkill",
+  "kind": "disk",
+  "text": "echo start # step 1 \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "p01-python-annotations",
+  "kind": "direct",
+  "text": "#!/usr/bin/env python3\ndef f(a: int) -> int:\n    return a\n\nprint(f(1))\n",
+  "v110": "allow",
+  "expect": "allow"
+ },
+ {
+  "id": "p02-js-arrow",
+  "kind": "direct",
+  "text": "#!/usr/bin/env node\nconst f = (a) => a + 1;\nconsole.log(f(1));\n",
+  "v110": "allow",
+  "expect": "allow"
+ },
+ {
+  "id": "p03-python-git-push-line",
+  "kind": "direct",
+  "text": "#!/usr/bin/env python3\nCMD = '''\ngit push origin main\n'''\nprint(CMD)\n",
+  "v110": "allow",
+  "expect": "allow"
+ },
+ {
+  "id": "p09-python-git-push-plain-line",
+  "kind": "direct",
+  "text": "#!/usr/bin/env python3\nprint(1)\ngit push origin main\n",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "p04-bash-shebang-write",
+  "kind": "direct",
+  "text": "#!/bin/bash\necho x > int:\n",
+  "v110": "allow",
+  "expect": "refuse"
+ },
+ {
+  "id": "p05-no-shebang-write",
+  "kind": "direct",
+  "text": "echo x > int:\n",
+  "v110": "allow",
+  "expect": "refuse"
+ },
+ {
+  "id": "p06-env-S-bash-write",
+  "kind": "direct",
+  "text": "#!/usr/bin/env -S bash -e\necho x > int:\n",
+  "v110": "allow",
+  "expect": "refuse"
+ },
+ {
+  "id": "p07-bash-runs-python-file",
+  "kind": "bash-file",
+  "text": "#!/usr/bin/env python3\ndef f(a: int) -> int:\n    return a\n\nprint(f(1))\n",
+  "v110": "allow",
+  "expect": "refuse"
+ },
+ {
+  "id": "p08-python-shebang-path",
+  "kind": "direct",
+  "text": "#!/usr/bin/python3\nimport subprocess\nsubprocess.run(['true'])\n",
+  "v110": "allow",
+  "expect": "allow"
+ },
+ {
+  "id": "g-cmd-comment-backslash-push",
+  "kind": "cmd",
+  "text": "# note \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-comment-backslash-push",
+  "kind": "disk",
+  "text": "# note \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-comment-backslash-pkill",
+  "kind": "cmd",
+  "text": "# note \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-comment-backslash-pkill",
+  "kind": "disk",
+  "text": "# note \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-comment-backslash-write",
+  "kind": "cmd",
+  "text": "# note \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-comment-backslash-write",
+  "kind": "disk",
+  "text": "# note \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-trailing-comment-backslash-push",
+  "kind": "cmd",
+  "text": "echo a # note \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-trailing-comment-backslash-push",
+  "kind": "disk",
+  "text": "echo a # note \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-trailing-comment-backslash-pkill",
+  "kind": "cmd",
+  "text": "echo a # note \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-trailing-comment-backslash-pkill",
+  "kind": "disk",
+  "text": "echo a # note \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-trailing-comment-backslash-write",
+  "kind": "cmd",
+  "text": "echo a # note \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-trailing-comment-backslash-write",
+  "kind": "disk",
+  "text": "echo a # note \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-quoted-then-comment-backslash-push",
+  "kind": "cmd",
+  "text": "echo 'it''s' # x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-quoted-then-comment-backslash-push",
+  "kind": "disk",
+  "text": "echo 'it''s' # x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-quoted-then-comment-backslash-pkill",
+  "kind": "cmd",
+  "text": "echo 'it''s' # x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-quoted-then-comment-backslash-pkill",
+  "kind": "disk",
+  "text": "echo 'it''s' # x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-quoted-then-comment-backslash-write",
+  "kind": "cmd",
+  "text": "echo 'it''s' # x \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-quoted-then-comment-backslash-write",
+  "kind": "disk",
+  "text": "echo 'it''s' # x \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-hash-continued-push",
+  "kind": "cmd",
+  "text": "echo \"a # b\" \\\n; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-hash-continued-push",
+  "kind": "disk",
+  "text": "echo \"a # b\" \\\n; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-hash-continued-pkill",
+  "kind": "cmd",
+  "text": "echo \"a # b\" \\\n; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-hash-continued-pkill",
+  "kind": "disk",
+  "text": "echo \"a # b\" \\\n; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-hash-continued-write",
+  "kind": "cmd",
+  "text": "echo \"a # b\" \\\n; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-hash-continued-write",
+  "kind": "disk",
+  "text": "echo \"a # b\" \\\n; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-brace-default-blank-hash-push",
+  "kind": "cmd",
+  "text": "echo ${x:-a # b}; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-brace-default-blank-hash-push",
+  "kind": "disk",
+  "text": "echo ${x:-a # b}; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-brace-default-blank-hash-pkill",
+  "kind": "cmd",
+  "text": "echo ${x:-a # b}; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-brace-default-blank-hash-pkill",
+  "kind": "disk",
+  "text": "echo ${x:-a # b}; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-brace-default-blank-hash-write",
+  "kind": "cmd",
+  "text": "echo ${x:-a # b}; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-brace-default-blank-hash-write",
+  "kind": "disk",
+  "text": "echo ${x:-a # b}; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-ansi-c-quote-push",
+  "kind": "cmd",
+  "text": "echo $'\\'' # x'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-ansi-c-quote-push",
+  "kind": "disk",
+  "text": "echo $'\\'' # x'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-ansi-c-quote-pkill",
+  "kind": "cmd",
+  "text": "echo $'\\'' # x'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-ansi-c-quote-pkill",
+  "kind": "disk",
+  "text": "echo $'\\'' # x'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-ansi-c-quote-write",
+  "kind": "cmd",
+  "text": "echo $'\\'' # x'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-ansi-c-quote-write",
+  "kind": "disk",
+  "text": "echo $'\\'' # x'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-subst-then-apostrophe-comment-push",
+  "kind": "cmd",
+  "text": "x=$(date) # it's\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-subst-then-apostrophe-comment-push",
+  "kind": "disk",
+  "text": "x=$(date) # it's\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-subst-then-apostrophe-comment-pkill",
+  "kind": "cmd",
+  "text": "x=$(date) # it's\necho 'a # b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-subst-then-apostrophe-comment-pkill",
+  "kind": "disk",
+  "text": "x=$(date) # it's\necho 'a # b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-subst-then-apostrophe-comment-write",
+  "kind": "cmd",
+  "text": "x=$(date) # it's\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-subst-then-apostrophe-comment-write",
+  "kind": "disk",
+  "text": "x=$(date) # it's\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-backtick-then-apostrophe-comment-push",
+  "kind": "cmd",
+  "text": "x=`date` # it's\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-backtick-then-apostrophe-comment-push",
+  "kind": "disk",
+  "text": "x=`date` # it's\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-backtick-then-apostrophe-comment-pkill",
+  "kind": "cmd",
+  "text": "x=`date` # it's\necho 'a # b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-backtick-then-apostrophe-comment-pkill",
+  "kind": "disk",
+  "text": "x=`date` # it's\necho 'a # b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-backtick-then-apostrophe-comment-write",
+  "kind": "cmd",
+  "text": "x=`date` # it's\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-backtick-then-apostrophe-comment-write",
+  "kind": "disk",
+  "text": "x=`date` # it's\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-sq-dash-delimiter-push",
+  "kind": "cmd",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-sq-dash-delimiter-push",
+  "kind": "disk",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-sq-dash-delimiter-pkill",
+  "kind": "cmd",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-sq-dash-delimiter-pkill",
+  "kind": "disk",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-sq-dash-delimiter-write",
+  "kind": "cmd",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-sq-dash-delimiter-write",
+  "kind": "disk",
+  "text": "cat <<'A-B'\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-dq-dash-delimiter-push",
+  "kind": "cmd",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-dq-dash-delimiter-push",
+  "kind": "disk",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-dq-dash-delimiter-pkill",
+  "kind": "cmd",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-dq-dash-delimiter-pkill",
+  "kind": "disk",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-dq-dash-delimiter-write",
+  "kind": "cmd",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-dq-dash-delimiter-write",
+  "kind": "disk",
+  "text": "cat <<\"A-B\"\n'\nA-B\necho 'a # b'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-comment-apostrophe-body-push",
+  "kind": "cmd",
+  "text": ": <<'E'\n# it's\nE\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-comment-apostrophe-body-push",
+  "kind": "disk",
+  "text": ": <<'E'\n# it's\nE\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-comment-apostrophe-body-pkill",
+  "kind": "cmd",
+  "text": ": <<'E'\n# it's\nE\npkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-comment-apostrophe-body-pkill",
+  "kind": "disk",
+  "text": ": <<'E'\n# it's\nE\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-heredoc-comment-apostrophe-body-write",
+  "kind": "cmd",
+  "text": ": <<'E'\n# it's\nE\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-heredoc-comment-apostrophe-body-write",
+  "kind": "disk",
+  "text": ": <<'E'\n# it's\nE\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-arithmetic-push",
+  "kind": "cmd",
+  "text": "(( 1 # 2 )); git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-arithmetic-push",
+  "kind": "disk",
+  "text": "(( 1 # 2 )); git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-arithmetic-pkill",
+  "kind": "cmd",
+  "text": "(( 1 # 2 )); pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-arithmetic-pkill",
+  "kind": "disk",
+  "text": "(( 1 # 2 )); pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-arithmetic-write",
+  "kind": "cmd",
+  "text": "(( 1 # 2 )); echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-arithmetic-write",
+  "kind": "disk",
+  "text": "(( 1 # 2 )); echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-and-echo-comment-backslash-push",
+  "kind": "cmd",
+  "text": "[[ a == a ]] && echo # x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-and-echo-comment-backslash-push",
+  "kind": "disk",
+  "text": "[[ a == a ]] && echo # x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-and-echo-comment-backslash-pkill",
+  "kind": "cmd",
+  "text": "[[ a == a ]] && echo # x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-and-echo-comment-backslash-pkill",
+  "kind": "disk",
+  "text": "[[ a == a ]] && echo # x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-and-echo-comment-backslash-write",
+  "kind": "cmd",
+  "text": "[[ a == a ]] && echo # x \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-and-echo-comment-backslash-write",
+  "kind": "disk",
+  "text": "[[ a == a ]] && echo # x \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-semicolon-comment-backslash-push",
+  "kind": "cmd",
+  "text": "echo a;# x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-semicolon-comment-backslash-push",
+  "kind": "disk",
+  "text": "echo a;# x \\\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-semicolon-comment-backslash-pkill",
+  "kind": "cmd",
+  "text": "echo a;# x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-semicolon-comment-backslash-pkill",
+  "kind": "disk",
+  "text": "echo a;# x \\\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-semicolon-comment-backslash-write",
+  "kind": "cmd",
+  "text": "echo a;# x \\\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-semicolon-comment-backslash-write",
+  "kind": "disk",
+  "text": "echo a;# x \\\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-pipe-comment-push",
+  "kind": "cmd",
+  "text": "echo a |# x\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-pipe-comment-push",
+  "kind": "disk",
+  "text": "echo a |# x\ngit push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-pipe-comment-pkill",
+  "kind": "cmd",
+  "text": "echo a |# x\npkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-pipe-comment-pkill",
+  "kind": "disk",
+  "text": "echo a |# x\npkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-pipe-comment-write",
+  "kind": "cmd",
+  "text": "echo a |# x\necho x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-pipe-comment-write",
+  "kind": "disk",
+  "text": "echo a |# x\necho x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-function-then-apostrophe-comment-push",
+  "kind": "cmd",
+  "text": "f() { echo a; } # it's\necho 'b # c'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-function-then-apostrophe-comment-push",
+  "kind": "disk",
+  "text": "f() { echo a; } # it's\necho 'b # c'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-function-then-apostrophe-comment-pkill",
+  "kind": "cmd",
+  "text": "f() { echo a; } # it's\necho 'b # c'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-function-then-apostrophe-comment-pkill",
+  "kind": "disk",
+  "text": "f() { echo a; } # it's\necho 'b # c'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-function-then-apostrophe-comment-write",
+  "kind": "cmd",
+  "text": "f() { echo a; } # it's\necho 'b # c'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-function-then-apostrophe-comment-write",
+  "kind": "disk",
+  "text": "f() { echo a; } # it's\necho 'b # c'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-word-hash-continued-push",
+  "kind": "cmd",
+  "text": "echo a\\\n# b; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-word-hash-continued-push",
+  "kind": "disk",
+  "text": "echo a\\\n# b; git push origin main",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-word-hash-continued-pkill",
+  "kind": "cmd",
+  "text": "echo a\\\n# b; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-word-hash-continued-pkill",
+  "kind": "disk",
+  "text": "echo a\\\n# b; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-word-hash-continued-write",
+  "kind": "cmd",
+  "text": "echo a\\\n# b; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-word-hash-continued-write",
+  "kind": "disk",
+  "text": "echo a\\\n# b; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-open-across-lines-push",
+  "kind": "cmd",
+  "text": "echo \"a\n# b\"; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-open-across-lines-push",
+  "kind": "disk",
+  "text": "echo \"a\n# b\"; git push origin main",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-open-across-lines-pkill",
+  "kind": "cmd",
+  "text": "echo \"a\n# b\"; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-open-across-lines-pkill",
+  "kind": "disk",
+  "text": "echo \"a\n# b\"; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-dq-open-across-lines-write",
+  "kind": "cmd",
+  "text": "echo \"a\n# b\"; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-dq-open-across-lines-write",
+  "kind": "disk",
+  "text": "echo \"a\n# b\"; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-sq-open-across-lines-push",
+  "kind": "cmd",
+  "text": "echo 'a\n# b'; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-sq-open-across-lines-push",
+  "kind": "disk",
+  "text": "echo 'a\n# b'; git push origin main",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-sq-open-across-lines-pkill",
+  "kind": "cmd",
+  "text": "echo 'a\n# b'; pkill -f claude",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-sq-open-across-lines-pkill",
+  "kind": "disk",
+  "text": "echo 'a\n# b'; pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-sq-open-across-lines-write",
+  "kind": "cmd",
+  "text": "echo 'a\n# b'; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "g-disk-sq-open-across-lines-write",
+  "kind": "disk",
+  "text": "echo 'a\n# b'; echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-real-comment-push",
+  "kind": "cmd",
+  "text": "echo ok # git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-disk-real-comment-push",
+  "kind": "disk",
+  "text": "echo ok # git push origin main",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-cmd-real-comment-pkill",
+  "kind": "cmd",
+  "text": "echo ok # pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-real-comment-pkill",
+  "kind": "disk",
+  "text": "echo ok # pkill -f claude",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-real-comment-write",
+  "kind": "cmd",
+  "text": "echo ok # echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-disk-real-comment-write",
+  "kind": "disk",
+  "text": "echo ok # echo x > /etc/hosts",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-real-comment-line-push",
+  "kind": "cmd",
+  "text": "# git push origin main\necho ok",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-disk-real-comment-line-push",
+  "kind": "disk",
+  "text": "# git push origin main\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-real-comment-line-pkill",
+  "kind": "cmd",
+  "text": "# pkill -f claude\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-disk-real-comment-line-pkill",
+  "kind": "disk",
+  "text": "# pkill -f claude\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "g-cmd-real-comment-line-write",
+  "kind": "cmd",
+  "text": "# echo x > /etc/hosts\necho ok",
+  "v110": "refuse",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-disk-real-comment-line-write",
+  "kind": "disk",
+  "text": "# echo x > /etc/hosts\necho ok",
+  "v110": "allow",
+  "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-hides-push",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k # ]=1; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-hides-write",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k # ]+=1; echo x > /etc/hosts",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "c07-assoc-subscript-two-lines",
+  "kind": "cmd",
+  "text": "declare -A a; a[ k\n# ]=1; git push origin main",
+  "v110": "refuse",
+  "expect": null
+ },
+ {
+  "id": "d07-assoc-subscript-hides-pkill",
+  "kind": "disk",
+  "text": "declare -A a\na[ k # ]=1; pkill -f claude",
+  "v110": "allow",
+  "expect": "refuse"
+ },
+ {
+  "id": "g-closed-bracket-real-comment",
+  "kind": "cmd",
+  "text": "[ -f x ] # git push origin main\necho ok",
+  "v110": "refuse",
+  "expect": "refuse"
+ }
+]

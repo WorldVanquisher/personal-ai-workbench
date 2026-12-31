@@ -347,8 +347,10 @@ class Launch(unittest.TestCase):
         self.assertEqual([e["state"] for e in rl.load_records(self.ln)["entries"].values()], ["typed"])
 
     def test_next_without_restart(self):
-        with self.assertRaises(rnd.RoundError):
+        with self.assertRaises(rnd.RoundError) as c:
             rl.next_message(self.r, self.ln)
+        # P33B: a lane that never started has nothing to resume from; the message must say what to do instead
+        self.assertIn("pai round launch %s" % self.ln["name"], str(c.exception))
 
 
 class LaunchTmux36(Launch):

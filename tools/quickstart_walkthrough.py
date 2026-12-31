@@ -110,6 +110,11 @@ def main(argv=None):
         return oa.sh(["bash", "-ic", cmd], env, cwd=cwd, timeout=timeout)
     try:
         en, zh = blocks(os.path.join(ROOT, "QUICKSTART.md")), blocks(os.path.join(ROOT, "QUICKSTART.zh-CN.md"))
+        # The archive install (no uv) is a block of its own; this tool installs with uv, so it only compares the two languages.
+        en_archive, zh_archive = ([b for b in bs if "bin/pai install" in b] for bs in (en, zh))
+        en, zh = ([b for b in bs if "bin/pai install" not in b] for bs in (en, zh))
+        step("0. the archive install block is the same in both languages",
+             len(en_archive) == 1 and [commands(b) for b in en_archive] == [commands(b) for b in zh_archive], (en_archive, zh_archive))
         step("0. QUICKSTART.zh-CN.md has exactly the same commands", [commands(b) for b in en] == [commands(b) for b in zh],
              (en, zh))
         install = commands(en[0])

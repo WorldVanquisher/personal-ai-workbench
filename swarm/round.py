@@ -34,7 +34,8 @@
 
 Every command that reads a round takes its ROUND.json (or state folder) both ways: positionally (`status ROUND.json`,
 `next LANE ROUND.json`) or as --round-file; both given and different is a usage error (exit 2). Without either: $PAI_ROUND,
-else the newest open round in the vault. Only new, receipt and route take no round file.
+else the newest open round in the vault. Only new, receipt and route take no round file; night takes round names (or ROUND.json
+files) positionally, any number of them, and no --round-file.
 
 A round is described by one file, ROUND.json (format pai-round/1, see docs/ROUND.md), kept with
 the round's other state in the vault: <vault>/Agent Inbox/<ROUND>/. Every command reads that file;
@@ -630,8 +631,9 @@ def core_plan(r, key=None, skip=False):
     out["path"] = core.config_path()
     out["args"] = {"repo": r["repo"], "vault": r["vault"], "memory": "%s/%s" % (INBOX, r["round"]), "inbox": INBOX,
                    "note": "`pai round new` for round %s (R7-RUL-033)" % r["round"]}
-    out["command"] = "pai init %s --repo %s --vault %s --memory %s --inbox %s --config %s --write" % (
-        key, r["repo"], r["vault"], out["args"]["memory"], INBOX, out["path"])
+    import shlex  # --config belongs to `pai` itself (before `init`), and "Agent Inbox" has a space: quote every word
+    out["command"] = "pai --config %s init %s --repo %s --vault %s --memory %s --inbox %s --write" % tuple(shlex.quote(x) for x in (
+        out["path"], key, r["repo"], r["vault"], out["args"]["memory"], INBOX))
     if skip:
         return out
     res = initcfg.core_project(out["path"], key, **out["args"])
@@ -1008,6 +1010,15 @@ class RoundParser(argparse.ArgumentParser):
         return p
 
 
+
+def _percent_arg(text):
+    """A percent as the quota line prints it: `92` or `92%` (the range is checked later, with a message of its own)."""
+    return float(text[:-1] if text.endswith("%") else text)
+
+
+_percent_arg.__name__ = "percent"  # argparse names the type in its error: "invalid percent value: '92%%'", not "invalid _percent_arg value"
+
+
 def parser():
     ap = RoundParser(prog="pai round", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help="round configuration (default $PAI_ROUND_CONFIG, $PAI_ROUND_HOME/round.toml or "
@@ -1081,9 +1092,9 @@ def parser():
                     "budget cap; stays in the foreground and records the cost (swarm/round_headless.py)")
     la.add_argument("--max-budget-usd", type=float, help="with --headless: the run's cap in US dollars (required, or "
                     "max_budget_usd under [headless] in round.toml)")
-    la.add_argument("--stop-at-5h", type=float, metavar="PERCENT", help="with --headless: refuse to start when the newest unexpired "
+    la.add_argument("--stop-at-5h", type=_percent_arg, metavar="PERCENT", help="with --headless: refuse to start when the newest unexpired "
                     "5-hour reading in the round's headless logs is at or above PERCENT (claude's figure for the whole account)")
-    la.add_argument("--stop-at-week", type=float, metavar="PERCENT", help="with --headless: the same for the weekly reading")
+    la.add_argument("--stop-at-week", type=_percent_arg, metavar="PERCENT", help="with --headless: the same for the weekly reading")
     la.add_argument("--resume", action="store_true", help="with --headless: continue the lane's last headless session")
     la.add_argument("--timeout", type=float, help="with --headless: kill the run after SECONDS (default 7200)")
     la.add_argument("--grace", type=float, help="with --headless: after --timeout or an interrupt, SECONDS between SIGTERM and "

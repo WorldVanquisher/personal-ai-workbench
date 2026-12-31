@@ -12,7 +12,9 @@
 # tmux starts windows through $SHELL, and uid 65534's login shell is nologin.
 # No secrets, nothing published.
 set -eu
-apt-get update -qq > /dev/null
+# An unrelated source failing (a 403 from a third-party repository) makes `apt-get update` exit non-zero
+# although the lists were refreshed: retry once, then go on. The install below stays a hard failure.
+apt-get update -qq > /dev/null || apt-get update -qq > /dev/null || echo "apt-get update failed twice; installing from the lists present"
 apt-get install -y -qq --no-install-recommends git tmux procps python3 > /dev/null
 mkdir -p /work/tripwire
 cp -R /src /work/src

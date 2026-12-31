@@ -50,17 +50,17 @@
 
 ```sh
 mkdir -p ~/Downloads && cd ~/Downloads
-U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.1.0
-curl -fLO "$U/pai-workbench-1.1.0.tar.gz" && curl -fLO "$U/pai-workbench-1.1.0.tar.gz.sha256"
-sha256sum -c pai-workbench-1.1.0.tar.gz.sha256     # macOS：shasum -a 256 -c …
-tar -xzf pai-workbench-1.1.0.tar.gz
-pai-workbench-1.1.0/bin/pai install
+U=https://github.com/WorldVanquisher/personal-ai-workbench/releases/download/v1.1.1
+curl -fLO "$U/pai-workbench-1.1.1.tar.gz" && curl -fLO "$U/pai-workbench-1.1.1.tar.gz.sha256"
+sha256sum -c pai-workbench-1.1.1.tar.gz.sha256     # macOS：shasum -a 256 -c …
+tar -xzf pai-workbench-1.1.1.tar.gz
+pai-workbench-1.1.1/bin/pai install
 ```
 
 预期：
 
-- 先看到 `pai-workbench-1.1.0.tar.gz: OK`；
-- 然后 `install` 打印 `N files match SHA256SUMS`（N 随版本不同）、版本目录（`~/.local/share/pai-workbench/versions/1.1.0`）和启动器（`~/.local/bin/pai`）。
+- 先看到 `pai-workbench-1.1.1.tar.gz: OK`；
+- 然后 `install` 打印 `N files match SHA256SUMS`（N 随版本不同）、版本目录（`~/.local/share/pai-workbench/versions/1.1.1`）和启动器（`~/.local/bin/pai`）。
 
 如果它说 **`~/.local/bin is not on PATH`**，就运行它打印的这两行：
 
@@ -80,7 +80,7 @@ export PATH="$HOME/.local/bin:$PATH"                          # 当前这个终�
 **B1，用 [uv](https://docs.astral.sh/uv/)：**
 
 ```sh
-uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 ```
 
 成功时显示 `Installed 1 executable: pai`。如果 uv 提示它的 bin 目录不在 PATH 里，运行 `uv tool update-shell`，然后开一个新终端。
@@ -89,11 +89,11 @@ uv tool install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.
 
 ```sh
 python3 -m venv ~/.venvs/pai
-~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.0
+~/.venvs/pai/bin/pip install git+https://github.com/WorldVanquisher/personal-ai-workbench@v1.1.1
 mkdir -p ~/.local/bin && ln -s ~/.venvs/pai/bin/pai ~/.local/bin/pai
 ```
 
-成功时，pip 的最后一行是 `Successfully installed pai-workbench-1.1.0`，`ln` 什么都不输出。`~/.local/bin` 必须在 PATH 里，用方式 A 里那两行 `PATH` 命令；这种方式不会替你打印它们。
+成功时，pip 的最后一行是 `Successfully installed pai-workbench-1.1.1`，`ln` 什么都不输出。`~/.local/bin` 必须在 PATH 里，用方式 A 里那两行 `PATH` 命令；这种方式不会替你打印它们。
 
 B2 出错时：
 
@@ -107,7 +107,7 @@ B2 出错时：
 pai --version
 ```
 
-预期：`pai 1.1.0`。如果看到 **`pai: command not found`**，开一个新终端，或者运行上面那行 `export PATH=…`。
+预期：`pai 1.1.1`。如果看到 **`pai: command not found`**，开一个新终端，或者运行上面那行 `export PATH=…`。
 
 ## 2a. 一个带远端的 Git 仓库
 
@@ -125,6 +125,24 @@ pai 要在一个 Git checkout 里运行，而且它的 `origin` 上要有基准�
   ```sh
   mkdir -p ~/code/practice && cd ~/code/practice
   ```
+
+- **一个有文件、但还不是 Git 仓库的文件夹**（静态网站、Go 或 JavaScript 项目、一些脚本）：先自己 `git init`，先写好 `.gitignore`（`.env` 这类密钥、`node_modules/`、构建产物），看一眼 `git status`，只 `git add` 你要保留的文件，再 `git commit`。如果让 `pai init` 来建仓库，它的第一次提交只包含它自己的起始文件（`AGENTS.md`、`CLAUDE.md`、`.env.example`、`.gitignore`），而 agent 的 worktree 是从这次提交建出来的，里面就没有你的文件。你的项目不需要是 Python，也不需要有测试。
+
+  然后，在 `pai init`（第 5 步）之后、第一个 round 之前，提交它写的文件（这两行 `pai init` 会打印出来）：
+
+  ```sh
+  git add AGENTS.md CLAUDE.md .env.example .gitignore
+  git commit -m "pai init"
+  ```
+
+  只有 `pai init` 打印了 `created local remote … as origin` 这一行时才推：这时 `origin` 是 pai 在本机建的一个文件夹，文件夹里已经有提交时它是空的，第一次 `pai round new` 会停下，报 `cannot read origin/main with git ls-remote: the remote has no branch main`。先用 `git remote -v` 看一下（那个文件夹在 `~/.local/share/pai/remotes/` 下面），再把你的分支推上去（分支不叫 main 的话，推你的分支名）：
+
+  ```sh
+  git remote -v
+  git push -u origin main
+  ```
+
+  如果 `origin` 是你自己的远端（GitHub 或别的服务器），不要做这一步推送。pai 从不替你推：如果第一个 round 说远端没有 `main` 分支，要不要、什么时候把 `main` 推上去由你决定；这个分支到远端之前，round 开不起来。
 
 在新机器上，先确认 git 知道你的名字，不然 `pai init` 会在第一次提交之前停下，并打印下面这两行。每一行要么显示你已经设好的值，要么设一个（换成你自己的）：
 
@@ -239,6 +257,8 @@ vault  ~/.local/share/pai/vault   (pai's own folder)
 
 **现在就设一个检查。** 没有检查时，`pai pr` 什么都不会发布，会报 `BLOCKED no approved check is configured`。检查是在每次 `pai run` 开始时复制进去的，所以之后再加的检查，要到**下一次** `pai run` 才生效。检查的名字用 `test`（第 7 步的预期输出用的就是这个名字）。练习仓库里没有测试，所以 `test=test -f CONTRIBUTING.md` 只检查 worker 有没有建出第 6 步要的那个文件；你自己的项目里，填跑测试的那条命令（`make test`、`npm test`、`pytest` 等）。
 
+**项目里没有测试？** 检查不一定是测试：它是你批准的任意一条命令，worker 的改动可以接受时它以 0 退出。名字保持 `test`，命令用你的项目里最严的那一条，例如 `test=make build`、`test=npm run build`、`test=go build ./...`，或者 `test=sh -n scripts/deploy.sh`（只检查一个脚本的语法）。pai 把你写的这几个词当作一个程序和它的参数来运行，**不是**一行 shell：`pai init` 接受 `test=make build && sh -n x.sh` 而不报警告，但会把 `&&` 当成 `make` 的又一个参数存起来。要跑两条命令或用管道，请包一层：`--check "test=sh -c 'make build && sh -n scripts/deploy.sh'"`。在 `Review check` 那个问题里答 `-`（不设），或者不给检查，都会让 `pai pr` 一直 BLOCKED；命令行上的 `--check -` 不被接受（`pai init` 会回答 "a review check looks like NAME=COMMAND"）。`pai init` 写进 `AGENTS.md` 的 `Tests:` 一行和它下面的"测试通过才算完成"这句话，对不是测试的检查就不准了：把那一行改成你的命令；`AGENTS.md` 是你的文件。
+
 预期的结尾：
 
 ```
@@ -299,7 +319,7 @@ pai status
 
 每条命令会显示什么：
 
-- `task new … --write`：先显示笔记内容，然后是 `saved. Next: pai run --dry-run`。不加 `--write` 只是预览；已经存在的笔记永远不会被覆盖。
+- `task new … --write`：先显示笔记内容，然后是 `saved. Next: pai run --dry-run --workers 1   (then pai run --workers 1)`（只有一条 todo 笔记时；有两条或更多 todo 笔记时建议的是不带 `--workers 1` 的 `pai run --dry-run`）。不加 `--write` 只是预览；已经存在的笔记永远不会被覆盖。
 - `run --dry-run`：显示 `lane a  claude (rc)  worktree …/practice-pai-lanes/a (new directory: the agent will ask for folder trust)` 和 `DRY RUN: nothing was fetched, created, written or started`。它打印的 run ID 不会沿用，正式运行时会换一个新的。
 - `run --workers 1 --yes`：`--yes` 表示直接接受 dry run 显示的那个计划，不再问你确认；它永远不会替你回答 agent 的文件夹信任提示。先显示 `started a …`，然后每条 lane 是下面两种情况之一：
   - `task: delivered`：worker 已经收到任务，去第 7 步。
